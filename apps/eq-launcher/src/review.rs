@@ -227,7 +227,10 @@ impl Review {
                                     expected.size, actual.size
                                 ));
                             }
-                            ui.add(egui::Label::new(line).truncate()).on_hover_ui(|ui| {
+                            let row = egui::Label::new(line)
+                                .truncate()
+                                .show_tooltip_when_elided(false);
+                            ui.add(row).on_hover_ui(|ui| {
                                 ui.strong(&f.path);
                                 if let Some(e) = details {
                                     ui.label(format!(

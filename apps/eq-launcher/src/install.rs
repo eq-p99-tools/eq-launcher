@@ -408,8 +408,7 @@ impl Wizard {
                 }
                 if let Some(parent) = &self.parent {
                     let path = parent.join(&self.name).display().to_string();
-                    ui.add(egui::Label::new(egui::RichText::new(&path).color(MUTED)).truncate())
-                        .on_hover_text(path);
+                    ui.add(egui::Label::new(egui::RichText::new(path).color(MUTED)).truncate());
                 } else {
                     ui.colored_label(MUTED, "Setup stops if this folder already exists.");
                 }

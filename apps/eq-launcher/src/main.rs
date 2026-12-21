@@ -462,8 +462,7 @@ fn entry(
                     ui.set_min_width(info_width);
                     ui.add_space(3.);
                     ui.label(RichText::new(title).size(22.).strong());
-                    ui.add(egui::Label::new(RichText::new(detail).color(MUTED)).truncate())
-                        .on_hover_text(detail);
+                    ui.add(egui::Label::new(RichText::new(detail).color(MUTED)).truncate());
                 },
             );
             let mut button = egui::Button::new(action);

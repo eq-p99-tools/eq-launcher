@@ -226,7 +226,7 @@ impl Sharing {
                     ui.colored_label(MUTED, "To change this later, open More and choose Seeding.");
                 } else {
                     let path = self.root.display().to_string();
-                    ui.add(egui::Label::new(RichText::new(&path).color(MUTED)).truncate()).on_hover_text(path);
+                    ui.add(egui::Label::new(RichText::new(path).color(MUTED)).truncate());
                     ui.label(&self.status);
                 }
                 if let Some(error) = &self.error {

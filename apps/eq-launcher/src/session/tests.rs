@@ -4,6 +4,44 @@ use anyhow::Context;
 use std::{fs, process::Command};
 
 #[test]
+fn truncated_install_path_shows_one_full_tooltip() {
+    let ctx = egui::Context::default();
+    theme(&ctx);
+    let path = Path::new("Games/EverQuest/Titanium/Long installation name");
+    let frame = |time, events| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_max_width(110.);
+                Session::path_line(ui, path);
+            },
+        );
+        out.textures_delta.clear();
+        out
+    };
+    let pos = frame(0., vec![])
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.elided => Some(t.visual_bounding_rect().center()),
+            _ => None,
+        })
+        .expect("the fixture must truncate the installation path");
+    let _ = frame(0.1, vec![egui::Event::PointerMoved(pos)]);
+    let _ = frame(1., vec![]);
+    let _ = frame(1.1, vec![]);
+    let shown = frame(1.2, vec![]);
+    let full = shown.shapes.iter().filter(|s| {
+        matches!(&s.shape, egui::Shape::Text(t) if !t.galley.elided && t.galley.text() == path.to_string_lossy())
+    });
+    assert_eq!(full.count(), 1);
+}
+
+#[test]
 fn proxy_choice_preserves_play_layout_and_has_no_setup_dialog() {
     if !crate::proxy_setup::SUPPORTED {
         return;

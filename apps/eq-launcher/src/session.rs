@@ -411,8 +411,7 @@ impl Session {
 
     fn path_line(ui: &mut Ui, path: &Path) {
         let text = path.display().to_string();
-        ui.add(egui::Label::new(egui::RichText::new(&text).color(MUTED)).truncate())
-            .on_hover_text(text);
+        ui.add(egui::Label::new(egui::RichText::new(text).color(MUTED)).truncate());
     }
 
     fn client_ui(&mut self, ui: &mut Ui) {
@@ -608,8 +607,7 @@ impl Session {
                             Action::Files
                         };
                     }
-                    ui.add(egui::Label::new(egui::RichText::new(health).color(MUTED)).truncate())
-                        .on_hover_text(health);
+                    ui.add(egui::Label::new(egui::RichText::new(health).color(MUTED)).truncate());
                 })
             });
         });

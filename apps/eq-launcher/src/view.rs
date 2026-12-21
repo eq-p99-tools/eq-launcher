@@ -94,8 +94,7 @@ pub fn storage(
         };
         let path = volume.directory.display().to_string();
         let label = display_path(&path);
-        ui.add(egui::Label::new(RichText::new(&label).color(MUTED)).truncate())
-            .on_hover_text(label);
+        ui.add(egui::Label::new(RichText::new(label).color(MUTED)).truncate());
         ui.colored_label(
             MINT,
             format!(
@@ -139,8 +138,7 @@ fn download_summary(
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.colored_label(MUTED, capacity(*size));
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(egui::Label::new(name).truncate())
-                            .on_hover_text(name);
+                        ui.add(egui::Label::new(name).truncate());
                     });
                 });
             });
@@ -192,8 +190,7 @@ fn download_summary(
                     } else {
                         file.path.clone()
                     };
-                    ui.add(egui::Label::new(&text).truncate())
-                        .on_hover_text(text);
+                    ui.add(egui::Label::new(text).truncate());
                 }
             });
     });
@@ -211,8 +208,7 @@ fn skipped_files(ui: &mut Ui, skipped: &[String]) {
                 .max_height(115.)
                 .show_rows(ui, 22., skipped.len(), |ui, range| {
                     for reason in &skipped[range] {
-                        ui.add(egui::Label::new(reason).truncate())
-                            .on_hover_text(reason);
+                        ui.add(egui::Label::new(reason).truncate());
                     }
                 });
         },
@@ -602,8 +598,7 @@ pub fn folder(ui: &mut Ui, label: &str, path: &mut Option<PathBuf>) -> bool {
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
                     ui.set_min_width(space);
-                    ui.add(egui::Label::new(RichText::new(&text).color(MUTED)).truncate())
-                        .on_hover_text(&text);
+                    ui.add(egui::Label::new(RichText::new(text).color(MUTED)).truncate());
                 },
             );
             if ui
