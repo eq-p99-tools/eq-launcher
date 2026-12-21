@@ -1034,22 +1034,21 @@ impl Launcher {
                         );
                         texture_list(ui, plan);
                         storage(ui, plan.budgets(), None);
-                        if primary(
-                            ui,
-                            "Review graphics change",
-                            self.ready_graphics().is_some(),
-                        ) {
+                        let action = "Review graphics change";
+                        if review_footer(ui, action, |ui| {
+                            primary(ui, action, self.ready_graphics().is_some())
+                        }) {
                             self.request_confirmation();
                         }
                     }
                 }
                 Some(Outcome::Torrent(preview)) => {
+                    if let Some(check) = &mut self.versions {
+                        check.draw(ui);
+                    }
                     torrent_issues(ui, preview);
                     if !preview.plan.additions().is_empty() {
                         self.review_download(ui, false);
-                    }
-                    if let Some(check) = &mut self.versions {
-                        check.draw(ui);
                     }
                 }
                 Some(Outcome::Packs(plan)) => {

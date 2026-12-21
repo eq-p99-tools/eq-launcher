@@ -456,6 +456,35 @@ fn button(out: &egui::FullOutput, name: &str) -> egui::Pos2 {
         .unwrap_or_else(|| panic!("missing {name}"))
 }
 
+#[test]
+fn expanded_disc_list_and_requirements_keep_review_visible() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = crate::Launcher::new()?;
+    let ctx = egui::Context::default();
+    theme(&ctx);
+    ctx.all_styles_mut(|s| s.animation_time = 0.);
+    let mut wizard = Wizard::with_preferences(Ok(temp.path().join("transfers.json")));
+    wizard.media = Media::Isos(
+        (1..=5)
+            .map(|n| temp.path().join(format!("{n}.iso")))
+            .collect(),
+    );
+    wizard.parent = Some(temp.path().to_owned());
+    app.install = Some(wizard);
+    for label in ["Selected disc images (5)", "Profiles and requirements"] {
+        for _ in 0..4 {
+            render_compact(&mut app, &ctx, vec![]);
+        }
+        click(&mut app, &ctx, label);
+        for _ in 0..4 {
+            render_compact(&mut app, &ctx, vec![]);
+        }
+        let out = render_compact(&mut app, &ctx, vec![]);
+        crate::tests::assert_button_visible(&out, crate::DEFAULT_SIZE, "Review installation");
+    }
+    Ok(())
+}
+
 fn click(app: &mut crate::Launcher, ctx: &egui::Context, name: &str) {
     let pos = button(&render_compact(app, ctx, vec![]), name);
     let mut events = vec![egui::Event::PointerMoved(pos)];

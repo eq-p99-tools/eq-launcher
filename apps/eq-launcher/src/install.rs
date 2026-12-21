@@ -376,9 +376,9 @@ impl Wizard {
                     }
                     Media::Isos(paths) => {
                         ui.collapsing(format!("Selected disc images ({})", paths.len()), |ui| {
-                            for path in paths {
-                                ui.label(path.display().to_string());
-                            }
+                            review_files(ui, "selected discs", paths.len(), |i| {
+                                paths[i].display().to_string()
+                            });
                         });
                     }
                     Media::Choose | Media::Cds(_) => (),
@@ -442,7 +442,7 @@ impl Wizard {
         } else {
             None
         };
-        ui.horizontal_wrapped(|ui| {
+        review_footer(ui, "Review installation", |ui| {
             if primary(ui, "Review installation", needed.is_none()) {
                 self.message = None;
                 if let Err(err) = self.start_review() {
@@ -473,7 +473,7 @@ impl Wizard {
                 "Remove the {} partial ZIP and its checkpoint from this folder.",
                 capacity(review.bytes())
             ));
-            ui.add(egui::Label::new(review.cache_directory().display().to_string()).wrap());
+            ui.add(egui::Label::new(review.cache_directory().display().to_string()).truncate());
             ui.label("Setup will need to download the ZIP again. Local media stays untouched.");
             ui.horizontal(|ui| {
                 let cancel = ui.button("Cancel");

@@ -216,20 +216,32 @@ fn download_summary(
     ui.collapsing("Files to install", |ui| {
         let replacing: std::collections::HashSet<_> = modified.iter().map(|f| &f.path).collect();
         let files = plan.additions();
-        egui::ScrollArea::vertical()
-            .id_salt("planned files")
-            .max_height(150.)
-            .show_rows(ui, 20., files.len(), |ui, rows| {
-                for file in &files[rows] {
-                    let text = if replacing.contains(&file.path) {
-                        format!("Replace  ·  {}", file.path)
-                    } else {
-                        file.path.clone()
-                    };
-                    ui.add(egui::Label::new(text).truncate());
-                }
-            });
+        review_files(ui, "planned files", files.len(), |index| {
+            let file = &files[index];
+            if replacing.contains(&file.path) {
+                format!("Replace  ·  {}", file.path)
+            } else {
+                file.path.clone()
+            }
+        });
     });
+}
+
+/// Constrain long lists to their own viewport and lay out only visible rows.
+pub fn review_files(ui: &mut Ui, id: &str, count: usize, text: impl Fn(usize) -> String) {
+    let height = ui.text_style_height(&egui::TextStyle::Body);
+    // Don't let the current page offset determine the list height. Short
+    // lists still shrink to fit, even when reopened near the bottom edge.
+    let list_height = 150.;
+    egui::ScrollArea::vertical()
+        .id_salt(id)
+        .min_scrolled_height(list_height)
+        .max_height(list_height)
+        .show_rows(ui, height, count, |ui, rows| {
+            for index in rows {
+                ui.add(egui::Label::new(text(index)).truncate());
+            }
+        });
 }
 
 fn skipped_files(ui: &mut Ui, skipped: &[String]) {
@@ -238,16 +250,7 @@ fn skipped_files(ui: &mut Ui, skipped: &[String]) {
     }
     ui.collapsing(
         RichText::new(format!("Files that can’t be installed ({})", skipped.len())).color(GOLD),
-        |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("skipped")
-                .max_height(115.)
-                .show_rows(ui, 22., skipped.len(), |ui, range| {
-                    for reason in &skipped[range] {
-                        ui.add(egui::Label::new(reason).truncate());
-                    }
-                });
-        },
+        |ui| review_files(ui, "skipped", skipped.len(), |i| skipped[i].clone()),
     );
 }
 
@@ -290,7 +293,7 @@ pub fn torrent_issues(ui: &mut Ui, preview: &crate::torrents::Preview) {
 }
 
 pub fn download_actions(ui: &mut Ui, action: &str, ready: bool) -> Option<bool> {
-    let row = ui.horizontal(|ui| {
+    review_footer(ui, action, |ui| {
         let cancel = ui.button("Cancel");
         let approve = ui.add_enabled(
             ready,
@@ -305,24 +308,30 @@ pub fn download_actions(ui: &mut Ui, action: &str, ready: bool) -> Option<bool> 
         } else {
             None
         }
-    });
-    // A larger window can reset the containing scroll area's offset. Keep
-    // visible actions in view as it shrinks, without overriding manual scroll.
-    let size = ui.ctx().content_rect().size();
-    let id = ui.id().with(("download actions", action));
-    let visible = ui.clip_rect().contains_rect(row.response.rect);
+    })
+}
+
+/// The lists scroll independently. Follow the footer as details open, but
+/// let the player scroll back up to edit the form without snapping back.
+pub fn review_footer<R>(ui: &mut Ui, action: &str, buttons: impl FnOnce(&mut Ui) -> R) -> R {
+    let row = ui.horizontal_wrapped(buttons);
+    let rect = row.response.rect;
+    let id = ui.id().with(("review footer", action));
+    // Measure relative to the card, independent of the outer scroll offset.
+    let layout = (
+        ui.ctx().content_rect().size(),
+        rect.bottom() - ui.min_rect().top(),
+    );
     let previous = ui.data_mut(|data| {
-        let last = data.get_temp::<(egui::Vec2, bool)>(id);
-        data.insert_temp(id, (size, visible));
+        let last = data.get_temp::<(egui::Vec2, f32)>(id);
+        data.insert_temp(id, layout);
         last
     });
-    if !visible && previous.is_some_and(|(old, shown)| shown && (size.y < old.y || size.x < old.x))
-    {
-        ui.scroll_to_rect_animation(
-            row.response.rect.expand(15.),
-            None,
-            egui::style::ScrollAnimation::none(),
-        );
+    let padded = rect.expand2(egui::vec2(0., ui.spacing().window_margin.bottomf()));
+    if previous != Some(layout) && padded.bottom() > ui.clip_rect().bottom() {
+        ui.scroll_to_rect_animation(padded, None, egui::style::ScrollAnimation::none());
+        ui.ctx()
+            .request_discard("Keep the review actions visible as details expand");
     }
     row.inner
 }
@@ -380,14 +389,8 @@ pub fn transfer_fields(
 }
 
 pub fn texture_list(ui: &mut Ui, plan: &graphics::Plan) {
-    egui::ScrollArea::vertical()
-        .id_salt("graphics files")
-        .max_height(140.)
-        .show(ui, |ui| {
-            for change in plan.changes() {
-                ui.label(change);
-            }
-        });
+    let changes = plan.changes();
+    review_files(ui, "graphics files", changes.len(), |i| changes[i].clone());
 }
 
 pub fn confirm_graphics(ctx: &egui::Context, plan: &graphics::Plan) -> Option<bool> {

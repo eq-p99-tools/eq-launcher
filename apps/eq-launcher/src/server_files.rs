@@ -267,21 +267,17 @@ impl Updates {
             }
             if let Some(plan) = &self.panel.reviewed {
                 ui.label("These files will change. Login routing is preserved.");
-                egui::ScrollArea::vertical()
-                    .id_salt("p99 changes")
-                    .max_height(140.)
-                    .show(ui, |ui| {
-                        for file in plan.changes() {
-                            ui.label(file);
-                        }
-                    });
+                let changes = plan.changes();
+                review_files(ui, "p99 changes", changes.len(), |i| changes[i].clone());
                 storage(ui, plan.budgets(), None);
-                if primary(ui, "Review update", proxy_closed && !self.confirm) {
-                    self.confirm = true;
-                }
-                if !self.confirm && ui.button("Discard update").clicked() {
-                    self.panel = Panel::default();
-                }
+                review_footer(ui, "Review update", |ui| {
+                    if primary(ui, "Review update", proxy_closed && !self.confirm) {
+                        self.confirm = true;
+                    }
+                    if !self.confirm && ui.button("Discard update").clicked() {
+                        self.panel = Panel::default();
+                    }
+                });
             }
         });
         if self.confirm

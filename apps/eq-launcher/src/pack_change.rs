@@ -113,14 +113,7 @@ impl Plan {
         for (name, changes) in [("Maps", maps), ("Graphics", graphics)] {
             if !changes.is_empty() {
                 egui::CollapsingHeader::new(format!("{name} ({})", changes.len())).show(ui, |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt(name)
-                        .max_height(140.)
-                        .show_rows(ui, 22., changes.len(), |ui, range| {
-                            for item in &changes[range] {
-                                ui.label(item);
-                            }
-                        });
+                    review_files(ui, name, changes.len(), |i| changes[i].clone());
                 });
             }
         }

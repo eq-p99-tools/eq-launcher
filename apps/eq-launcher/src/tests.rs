@@ -424,6 +424,76 @@ pub(super) fn assert_button_visible(out: &egui::FullOutput, size: egui::Vec2, la
 }
 
 #[test]
+fn scrolling_long_reviews_moves_only_the_file_list() {
+    use egui::{Event, MouseWheelUnit, TouchPhase, pos2, vec2};
+    for action in [
+        "Download and repair",
+        "Download and install",
+        "Apply changes",
+    ] {
+        let ctx = egui::Context::default();
+        theme(&ctx);
+        let frame = |count, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, DEFAULT_SIZE)),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.add_space(DEFAULT_SIZE.y - 130.);
+                    card(ui, |ui| {
+                        review_files(ui, "test files", count, |i| format!("File {i}"));
+                        assert_eq!(download_actions(ui, action, true), None);
+                    });
+                });
+            });
+            out.textures_delta.clear();
+            out
+        };
+        let position = |out: &egui::FullOutput, name: &str| {
+            out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t)
+                    if t.galley.text() == name
+                        && s.clip_rect.contains_rect(t.visual_bounding_rect()) =>
+                {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+        };
+        frame(1, vec![]);
+        for _ in 0..4 {
+            frame(1000, vec![]);
+        }
+        let before = frame(1000, vec![]);
+        let start = position(&before, "File 0").unwrap();
+        let pointer = Event::PointerMoved(pos2(start.x, start.y + 40.));
+        frame(1000, vec![pointer]);
+        frame(
+            1000,
+            vec![Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: vec2(0., -100.),
+                phase: TouchPhase::Move,
+                modifiers: Default::default(),
+            }],
+        );
+        for _ in 0..8 {
+            frame(1000, vec![]);
+        }
+        let after = frame(1000, vec![]);
+        assert!(position(&after, "File 0").is_none());
+        assert!(position(&after, "File 6").is_some());
+        for label in ["Cancel", action] {
+            assert_button_visible(&before, DEFAULT_SIZE, label);
+            assert_button_visible(&after, DEFAULT_SIZE, label);
+            assert_eq!(position(&before, label), position(&after, label));
+        }
+    }
+}
+
+#[test]
 fn download_review_actions_stay_visible_after_shrinking() -> Result<()> {
     for (packs, action) in [
         (true, "Download and install"),
@@ -759,6 +829,17 @@ fn keyboard_verifies_and_previews_repairs_with_one_folder() -> Result<()> {
             })
         };
         assert!(shows("Download and repair") && shows("Files to install"));
+        activate(&mut app, "Files to install", 0);
+        for _ in 0..5 {
+            frame(&mut app, &ctx, None);
+        }
+        let expanded = frame(&mut app, &ctx, None);
+        assert!(expanded.shapes.iter().any(|s| matches!(
+            &s.shape, egui::Shape::Text(t) if t.galley.text().ends_with("classic.dat")
+            && s.clip_rect.contains_rect(t.visual_bounding_rect())
+        )));
+        assert_button_visible(&expanded, DEFAULT_SIZE, "Cancel");
+        assert_button_visible(&expanded, DEFAULT_SIZE, "Download and repair");
         assert_eq!(
             out.shapes.iter().any(|s| matches!(
                 &s.shape,
