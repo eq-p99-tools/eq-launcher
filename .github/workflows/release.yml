@@ -94,7 +94,7 @@ jobs:
           $hash = (Get-FileHash -LiteralPath bin/eq-launcher.exe -Algorithm SHA256).Hash
           "sha256=$hash" >> $env:GITHUB_OUTPUT
       - if: runner.os == 'Windows'
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned-launcher-windows
           path: bin/eq-launcher.exe
@@ -106,7 +106,7 @@ jobs:
           export NOTICES="$PWD/notices"
           bash tools/package_appimage.sh bin/eq-launcher "$PWD/out/eq-launcher-$TAG-linux-x64.AppImage"
       - if: runner.os == 'macOS'
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: thin-${{ matrix.target }}
           path: |
@@ -115,7 +115,7 @@ jobs:
           if-no-files-found: error
           retention-days: 3
       - if: runner.os == 'Linux'
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-${{ runner.os }}
           path: out/
@@ -165,7 +165,7 @@ jobs:
           $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
           "sha256=$hash" >> $env:GITHUB_OUTPUT
           "Signed Windows launcher SHA-256 $hash" >> $env:GITHUB_STEP_SUMMARY
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed-launcher-windows
           path: ${{ runner.temp }}/unsigned/eq-launcher.exe
@@ -214,7 +214,7 @@ jobs:
               if hashlib.sha256(archive.read(exe)).hexdigest().upper() != os.environ['EXPECTED']:
                   raise SystemExit("Signed executable changed")
           PY
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-Windows
           path: out/eq-launcher-${{ env.TAG }}-windows-x64.zip
@@ -268,7 +268,7 @@ jobs:
           APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
         run: |
           NOTICES="$PWD/notices" bash tools/package_dmg.sh verify "$RUNNER_TEMP/eq-volume" "$PWD/out/eq-launcher-$TAG-macos-universal.dmg"
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-macOS
           path: out/
