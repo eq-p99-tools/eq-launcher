@@ -58,20 +58,24 @@ The checker refuses to export its assets for the signed index.
 
 For each newer stable release, verify the tag, source commit, inherited
 Cargo version, successful Windows signing and Linux smoke jobs, and the
-GitHub attestations independently. Keep the seven assets in their own
-directory. `SHA256SUMS` must cover these six files in order, with lowercase
+GitHub attestations independently. After 0.1.1, also verify Developer ID
+signing, notarization and both native installation jobs. Take the matching
+Mac receipt SHA-256 from their trusted summaries. Keep all eight assets
+in their own directory. `SHA256SUMS` covers seven files in order, with lowercase
 hex, two spaces, the basename and an LF on each line.
 
 1. `eq-client-vX.Y.Z-x86_64-pc-windows-msvc.exe`
 2. `eq-client-vX.Y.Z-x86_64-unknown-linux-gnu.AppImage`
-3. `LICENSE`
-4. `THIRD-PARTY-NOTICES.md`
-5. `SOURCE_COMMIT`
-6. `eq-client-release.json`
+3. `eq-client-vX.Y.Z-universal-apple-darwin.dmg` (omit for 0.1.1)
+4. `LICENSE`
+5. `THIRD-PARTY-NOTICES.md`
+6. `SOURCE_COMMIT`
+7. `eq-client-release.json`
 
 The [offline checker](check_release.py) reproduces the client collector's
-exact JSON from the expected run identity and measured bytes. Each download
-is itself the installed executable. The checker never starts either file.
+exact JSON from the expected run identity and measured bytes. It binds the installed
+universal app to the measured DMG through the native receipt. It never
+mounts images or starts a downloaded executable.
 
 Use the reviewed build's version, commit and run ID in these shell commands.
 Run the first command only on the trusted build output. Preserve the exact
@@ -82,13 +86,17 @@ that digest as `RECORD_SHA256` for the downloaded draft or public release.
 set -- --product eq-client --tag "v$VERSION" --version "$VERSION" \
   --commit "$COMMIT" --run-id "$RUN_ID" \
   --target x86_64-pc-windows-msvc --target x86_64-unknown-linux-gnu
+if [ "$VERSION" != 0.1.1 ]; then
+  set -- "$@" --target universal-apple-darwin --mac-record-sha256 "$MAC_RECORD_SHA256"
+fi
 python3 tools/check_release.py "$BUILD" "$@" --record > "$RECORD"
 python3 tools/check_release.py "$DOWNLOAD" "$@" \
   --provenance "$RECORD" --provenance-sha256 "$RECORD_SHA256" --ma-index-assets
 ```
 
 The second command prints the unsigned `release` and `assets` fields for
-review. Both targets use the same launch arguments.
+review. Only the Windows and Linux executables are exported. The verified
+disk image stays in the complete build record and out of the update index.
 
 ## Publishing an update
 
@@ -101,10 +109,9 @@ review. Both targets use the same launch arguments.
 
    The current schema recognizes raw macOS target names but has no DMG
    installer. P99 Login Proxy has its own signed resource list and DMG
-   installer. Keep managed MA Client installs on macOS disabled until a package-aware
-   release format records the DMG size and SHA-256, the expected app
-   bundle and executable paths, and the installed executable size and
-   SHA-256. A universal executable has one digest for the entire file.
+   installer. Keep managed MA Client installs on macOS disabled until the
+   signed update index and installer can use both package and executable
+   records. A universal executable has one digest for the entire file.
    Never put a DMG hash in an executable field.
 
 2. Prepare `ma-client/ma-client-index.json` in the data repository. Use the

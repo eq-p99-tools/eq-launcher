@@ -11,6 +11,7 @@ import unittest
 SCRIPT = Path(__file__).with_name("check_release.py")
 WINDOWS = "x86_64-pc-windows-msvc"
 LINUX = "x86_64-unknown-linux-gnu"
+MAC = "universal-apple-darwin"
 
 
 def sha(data):
@@ -123,6 +124,61 @@ class CheckRelease(unittest.TestCase):
         }, indent=2)
         self.meta.write_bytes((raw + "\n").encode())
         self.checksums(*self.ordered)
+
+    def universal_release(self):
+        self.ma_release("0.1.2")
+        self.dmg = self.assets / f"eq-client-v0.1.2-{MAC}.dmg"
+        self.dmg.write_bytes(b"sample" + b"koly".ljust(512, b"\0"))
+        self.ordered.insert(2, self.dmg)
+        self.args += ["--target", MAC]
+        self.mac_receipt()
+
+    def mac_receipt(self):
+        doc = json.loads(self.meta.read_bytes())
+        package = {
+            "target": MAC, "triples": ["aarch64-apple-darwin", "x86_64-apple-darwin"],
+            "format": "dmg", "name": self.dmg.name, "size": self.dmg.stat().st_size,
+            "sha256": sha(self.dmg.read_bytes()),
+        }
+        exe = {"path": "Marginal Advantage.app/Contents/MacOS/eq-client",
+               "size": 13, "sha256": sha(b"installed app")}
+        receipt = {"commit": self.commit, "package": package, "executable": exe}
+        self.pin = ["--mac-record-sha256", sha((json.dumps(receipt, indent=2) + "\n").encode())]
+        doc["assets"][2:] = [{**package, "executable": exe}]
+        self.meta.write_bytes((json.dumps(doc, indent=2) + "\n").encode())
+        self.checksums(*self.ordered)
+
+    def test_universal_release_verifies_all_packages_and_exports_only_direct_downloads(self):
+        self.universal_release()
+        self.call("--record", reason=b"receipt")
+        self.args += self.pin
+        flags = self.pinned()
+        rows = json.loads(self.record.read_bytes())["assets"]
+        self.assertEqual([r["target"] for r in rows], [WINDOWS, LINUX, MAC])
+        self.assertEqual(rows[2]["sha256"], sha(self.dmg.read_bytes()))
+        index = json.loads(self.call(*flags, "--ma-index-assets", valid=True))
+        self.assertEqual(index, {"release": "0.1.2", "assets": rows[:2]})
+
+    def test_mac_receipt_rejects_substituted_executable_or_dmg_despite_rewritten_sums(self):
+        self.universal_release()
+        self.args += self.pin
+        self.meta.write_bytes(self.meta.read_bytes().replace(
+            sha(b"installed app").encode(), sha(b"other app").encode()))
+        self.checksums(*self.ordered)
+        self.call("--record", reason=b"receipt")
+        self.dmg.write_bytes(b"new" + self.dmg.read_bytes())
+        self.mac_receipt()
+        self.call("--record", reason=b"receipt")
+        self.dmg.write_bytes(b"wrong".ljust(512, b"\0"))
+        self.mac_receipt()
+        self.args[-1] = self.pin[-1]
+        self.call("--record", reason=b"UDIF")
+
+    def test_new_ma_release_cannot_omit_mac_or_add_it_to_an_older_inventory(self):
+        self.ma_release("0.1.2")
+        self.call("--record", reason=b"target set")
+        self.args[1], self.args[3] = "v0.1.1", "0.1.1"
+        self.call("--record", "--target", MAC, reason=b"target set")
 
     def test_ma_index_requires_external_provenance(self):
         self.call(*self.pinned(), "--ma-index-assets")

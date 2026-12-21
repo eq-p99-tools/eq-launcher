@@ -20,6 +20,7 @@ import sys
 
 WINDOWS = "x86_64-pc-windows-msvc"
 LINUX = "x86_64-unknown-linux-gnu"
+MAC = "universal-apple-darwin"
 COMPANIONS = ("LICENSE", "SHA256SUMS", "SOURCE_COMMIT", "THIRD-PARTY-NOTICES.md")
 NUMBER = r"(?:0|[1-9][0-9]*)"
 STABLE = rf"{NUMBER}\.{NUMBER}\.{NUMBER}"
@@ -60,6 +61,10 @@ def check_header(stream, target):
         flags = int.from_bytes(pe[22:24], "little")
         require(pe[:6] == b"PE\0\0\x64\x86" and pe[24:] == b"\x0b\x02"
                 and flags & 2 and not flags & 0x2000, "expected x64 PE32+ executable")
+    elif target == MAC:
+        require(stream.seek(0, os.SEEK_END) >= 512, "short UDIF disk image")
+        stream.seek(-512, os.SEEK_END)
+        require(stream.read(4) == b"koly", "expected UDIF disk image")
     else:
         require(len(head) == 64 and head[:7] == b"\x7fELF\x02\x01\x01"
                 and head[16:18] in (b"\x02\0", b"\x03\0") and head[18:20] == b"\x3e\0",
@@ -114,8 +119,31 @@ def ma_layout(args):
     if args.version != "0.1.0":
         binaries[prefix + LINUX + ".AppImage"] = LINUX
         companions += (MA_METADATA,)
+    if version > (0, 1, 1):
+        binaries[prefix + MAC + ".dmg"] = MAC
     require(set(args.target) == set(binaries.values()), "wrong MA Client target set")
     return binaries, companions + ("SHA256SUMS",)
+
+
+def mac_package(args, raw, row):
+    package = {
+        "target": MAC, "triples": ["aarch64-apple-darwin", "x86_64-apple-darwin"],
+        "format": "dmg", "name": row["name"], "size": row["size"], "sha256": row["sha256"],
+    }
+    try:
+        exe = json.loads(raw)["assets"][2]["executable"]
+        size, digest = exe["size"], exe["sha256"]
+    except (KeyError, IndexError, TypeError, ValueError, RecursionError) as exc:
+        raise ValueError("invalid Mac executable metadata") from exc
+    require(type(size) is int and size > 0 and isinstance(digest, str)
+            and re.fullmatch("[0-9a-f]{64}", digest), "invalid Mac executable")
+    executable = {"path": "Marginal Advantage.app/Contents/MacOS/eq-client",
+                  "size": size, "sha256": digest}
+    receipt = {"commit": args.commit, "package": package, "executable": executable}
+    expected = (json.dumps(receipt, indent=2) + "\n").encode()
+    require(hashlib.sha256(expected).hexdigest() == args.mac_record_sha256,
+            "missing or incorrect native Mac receipt digest")
+    return {**package, "executable": executable}
 
 
 def check_ma_metadata(args, raw, assets):
@@ -124,6 +152,9 @@ def check_ma_metadata(args, raw, assets):
     packages = []
     for row in assets:
         target, name = row["target"], row["name"]
+        if target == MAC:
+            packages.append(mac_package(args, raw, row))
+            continue
         measured = {"size": row["size"], "sha256": row["sha256"]}
         packages.append({
             "target": target, "triples": [target],
@@ -148,9 +179,12 @@ def snapshot(args):
     if args.product == "eq-client":
         binaries, companions = ma_layout(args)
     else:
+        require(MAC not in args.target, "unexpected MA disk image target")
         binaries = {f"{args.product}-{args.tag}-{target}" + (".exe" if target == WINDOWS else ""):
                     target for target in sorted(args.target)}
         companions = COMPANIONS
+    if MAC not in args.target:
+        require(not getattr(args, "mac_record_sha256", None), "unexpected Mac receipt")
     root = args.directory.absolute()
     check_path(root, directory=True)
     names = set(binaries).union(companions)
@@ -197,7 +231,8 @@ def main():
     parser.add_argument("--product", choices=("eq-launcher", "eq-client"), default="eq-launcher")
     for option in ("--tag", "--version", "--commit", "--run-id"):
         parser.add_argument(option, required=True)
-    parser.add_argument("--target", choices=(WINDOWS, LINUX), action="append", required=True)
+    parser.add_argument("--target", choices=(WINDOWS, LINUX, MAC), action="append", required=True)
+    parser.add_argument("--mac-record-sha256", help="verified native MA installation receipt digest")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--record", action="store_true", help="emit trusted build record to stdout")
     mode.add_argument("--provenance", type=Path, help="external canonical JSON from --record")
@@ -221,7 +256,8 @@ def main():
         # Exact comparison also rejects duplicates, ambiguous JSON and extra fields.
         require(trusted == snapshot(args), "assets or release identity differ from trusted build")
         if args.ma_index_assets:
-            assets = json.loads(trusted)["assets"]
+            # The current update index installs direct executables only.
+            assets = [row for row in json.loads(trusted)["assets"] if row["target"] != MAC]
             print(json.dumps({"release": args.version, "assets": assets}, indent=2))
             return
         print("Draft matches the pinned build record.")
