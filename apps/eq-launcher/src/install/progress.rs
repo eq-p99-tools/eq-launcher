@@ -136,11 +136,7 @@ impl Step {
     fn amount(&self) -> String {
         // Media transfers are at least 500 KiB. Other counters count files.
         if self.total > 100_000 {
-            format!(
-                "{:.1} / {:.1} MiB",
-                self.done as f64 / 1048576.,
-                self.total as f64 / 1048576.
-            )
+            transfer_amount(self.done, self.total)
         } else {
             format!("{} / {} files", self.done, self.total)
         }

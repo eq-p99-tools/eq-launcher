@@ -940,7 +940,7 @@ impl Launcher {
                 });
                 if total > 0 {
                     let status = if job.download_bytes == Some(total) {
-                        format!("{:.1} / {:.1} MB", done as f64 / 1e6, total as f64 / 1e6)
+                        transfer_amount(done, total)
                     } else {
                         format!("{done} of {total} files")
                     };
@@ -976,7 +976,7 @@ impl Launcher {
                 Some(Outcome::Switched(result, count)) => {
                     ui.colored_label(
                         MINT,
-                        format!("Titanium packs updated. {count} files changed."),
+                        format!("Titanium packs updated. {} changed.", file_count(*count)),
                     );
                     if let Some(review) = &mut self.review {
                         review.draw(ui, result, 0);

@@ -40,11 +40,8 @@ pub(super) fn install_progress(
         });
         if total > 0 {
             ui.add(
-                egui::ProgressBar::new(done as f32 / total as f32).text(format!(
-                    "{:.1} / {:.1} MiB",
-                    done as f64 / 1048576.,
-                    total as f64 / 1048576.
-                )),
+                egui::ProgressBar::new(done as f32 / total as f32)
+                    .text(transfer_amount(done, total)),
             );
         }
     });
@@ -411,7 +408,12 @@ impl Session {
 
     fn path_line(ui: &mut Ui, path: &Path) {
         let text = path.display().to_string();
-        ui.add(egui::Label::new(egui::RichText::new(text).color(MUTED)).truncate());
+        let visible = ui.memory(|memory| memory.is_above_modal_layer(ui.layer_id()));
+        ui.add(
+            egui::Label::new(egui::RichText::new(text).color(MUTED))
+                .truncate()
+                .show_tooltip_when_elided(visible),
+        );
     }
 
     fn client_ui(&mut self, ui: &mut Ui) {

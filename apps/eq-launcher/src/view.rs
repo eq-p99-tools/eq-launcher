@@ -61,6 +61,42 @@ pub fn theme(ctx: &egui::Context) {
     });
 }
 
+pub fn file_count(count: usize) -> String {
+    match count {
+        1 => "1 file".to_owned(),
+        _ => format!("{count} files"),
+    }
+}
+
+#[test]
+fn only_one_file_is_singular() {
+    assert_eq!(file_count(0), "0 files");
+    assert_eq!(file_count(1), "1 file");
+    assert_eq!(file_count(2), "2 files");
+}
+
+pub fn transfer_amount(done: usize, total: usize) -> String {
+    // Use the total to keep one unit throughout the transfer, even at zero.
+    let (scale, unit) = match total {
+        0..1024 => return format!("{done} / {total} bytes"),
+        1024..1_048_576 => (1024., "KiB"),
+        _ => (1_048_576., "MiB"),
+    };
+    format!(
+        "{:.1} / {:.1} {unit}",
+        done as f64 / scale,
+        total as f64 / scale
+    )
+}
+
+#[test]
+fn small_transfer_totals_stay_visible_when_rounded() {
+    assert_eq!(transfer_amount(0, 93), "0 / 93 bytes");
+    assert_eq!(transfer_amount(512, 1024), "0.5 / 1.0 KiB");
+    assert_eq!(transfer_amount(0, 25_800), "0.0 / 25.2 KiB");
+    assert_eq!(transfer_amount(1 << 19, 1 << 20), "0.5 / 1.0 MiB");
+}
+
 pub fn capacity(bytes: u64) -> String {
     if bytes >= 1 << 30 {
         format!("{:.2} GiB", bytes as f64 / (1_u64 << 30) as f64)

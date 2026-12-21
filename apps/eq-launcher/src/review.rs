@@ -1,5 +1,5 @@
 //! Local overrides change the review list, never the scanner's evidence.
-use crate::view::{GOLD, MINT, MUTED, choice, state};
+use crate::view::{GOLD, MINT, MUTED, choice, file_count, state};
 use anyhow::{Context, Result};
 use eframe::egui::{self, RichText, Ui};
 use eq_install::{Entry, Finding, Report, Selection, State, allow::Rules};
@@ -98,7 +98,10 @@ impl Review {
         if added > 0 {
             ui.colored_label(
                 MINT,
-                format!("Repaired {added} files and checked the installation again."),
+                format!(
+                    "Repaired {} and checked the installation again.",
+                    file_count(added)
+                ),
             );
         }
         let mut different = Vec::new();

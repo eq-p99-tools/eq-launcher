@@ -18,6 +18,11 @@ fn truncated_install_path_shows_one_full_tooltip() {
             |ui| {
                 ui.set_max_width(110.);
                 Session::path_line(ui, path);
+                if time >= 2. {
+                    egui::Modal::new(egui::Id::new("download")).show(ui.ctx(), |ui| {
+                        ui.label("Downloading");
+                    });
+                }
             },
         );
         out.textures_delta.clear();
@@ -39,6 +44,13 @@ fn truncated_install_path_shows_one_full_tooltip() {
         matches!(&s.shape, egui::Shape::Text(t) if !t.galley.elided && t.galley.text() == path.to_string_lossy())
     });
     assert_eq!(full.count(), 1);
+
+    let _ = frame(2., vec![]);
+    let _ = frame(2.5, vec![]);
+    let blocked = frame(3., vec![]);
+    assert!(!blocked.shapes.iter().any(|s| {
+        matches!(&s.shape, egui::Shape::Text(t) if !t.galley.elided && t.galley.text() == path.to_string_lossy())
+    }));
 }
 
 #[test]
