@@ -5,14 +5,20 @@ Merges run CI. The tag is public immediately and the release stays a draft.
 Review the [shared release workflows](https://github.com/eq-p99-tools/release-workflows)
 and pin validation, signing and drafting to the same full commit.
 
+CI and tagged releases run on Windows and Linux by default. To restore
+macOS, set the repository Actions variable `ENABLE_MACOS` to `true`
+before running CI and tagging. That makes both Mac builds, signing and
+notarization mandatory for the draft. Leave the variable unset or set it
+to `false` to omit the DMG. Keep the setting unchanged throughout the run.
+
 1. Update the workspace version, lockfile and
    [release notes](DRAFT.md) together. Verify the signed data expiry
    dates and notices. Push a new protected `vX.Y.Z` or `vX.Y.Z-rc.N` tag
    matching the version on a reviewed main commit with passing CI.
 2. The workflow checks the selected revision and builds from the lockfile
-   on Windows, Linux, Apple silicon and Intel Mac runners. Every native
-   binary must report its source commit, target and version. Both Mac
-   builds go into one DMG. The packaging scripts check the final contents.
+   on Windows and Linux. When enabled, Apple silicon and Intel Mac builds
+   go into one DMG. Every native binary must report its source commit,
+   target and version. The packaging scripts check the final contents.
 3. The verification job downloads these packages, computes SHA-256 and
    issues GitHub build attestations. Only the draft job has repository
    write permission. It checks the source revision, the main CI result
@@ -28,8 +34,9 @@ and pin validation, signing and drafting to the same full commit.
 Obtain COMMIT and TAG independently from the reviewed build. Use the
 shared workflow pin at that commit for WORKFLOW_SHA. For RC1 use its
 original workflow and main source ref instead.
-Run this in a directory containing only the three packages, `SHA256SUMS`
-and `SOURCE_COMMIT` with a current GitHub CLI and GNU checksum utilities.
+Run this with a current GitHub CLI and GNU checksum utilities. The directory
+must contain only the Windows ZIP, Linux AppImage, `SHA256SUMS`,
+`SOURCE_COMMIT` and, when enabled, the universal DMG.
 
 ```bash
 set -euo pipefail
@@ -133,9 +140,11 @@ launcher signing key separate from the data, MA Client and Apple keys.
 Keep private keys out of Actions, release assets and both repositories.
 
 1. Verify the source commit, release workflow, build run and attestations
-   as above. Download exactly the five reviewed assets into a clean folder.
-   Mount the verified DMG read-only on macOS, check the app signature and
-   use its `Contents/MacOS/eq-launcher` as the inner executable below.
+   as above. Download the complete reviewed asset set into a clean folder.
+   For a Mac release, mount the verified DMG read-only on macOS, check the
+   app signature and use its `Contents/MacOS/eq-launcher` as the inner
+   executable. Replace `--no-macos` below with `--mac-executable "$inner"`.
+   A two-platform index offers no update to Mac installations.
 2. Prepare the index outside the download folder. Use a fresh increasing
    integer for every revision, even renewals. The validity window is 30 days.
    For a private trial use `--channel preview`. Never publish a preview index
@@ -144,18 +153,19 @@ Keep private keys out of Actions, release assets and both repositories.
    ```sh
    python3 -I tools/launcher_index.py "$assets" --release "$version" \
      --commit "$commit" --version "$sequence" --channel stable \
-     --mac-executable "$inner" --output launcher-index.json
+     --no-macos --output launcher-index.json
    ```
 
-3. Review the three sizes, filenames, package and inner hashes and the
+3. Review all sizes, filenames, package and inner hashes and the
    full commit. Sign the exact unchanged JSON bytes offline with the
    Ed25519 identity named by `key_id`. Use the detached raw signature.
    Before rotating keys, ship the replacement public key in a trusted build.
-4. For a preview rehearsal, copy the index pair next to the five artifacts.
+4. For a preview rehearsal, copy the index pair next to the reviewed artifacts.
    Set `LAUNCHER_TRIAL` to that directory and run
    `cargo test --locked -p eq-install --lib rehearse_signed_upgrade -- --ignored`.
-   This checks all package hashes and stages the native artifact without
-   running it. Exercise a fresh install and an upgrade in a disposable profile.
+   On each included platform, this checks all package hashes and stages
+   the native artifact without running it. Exercise a fresh install and
+   an upgrade in a disposable profile.
 5. After release approval, publish the exact reviewed draft bytes. Verify
    the published downloads again before committing the stable index and
    signature together in the data repository. A mismatched, expired or

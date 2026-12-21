@@ -23,7 +23,7 @@ pub struct Package {
 pub struct Release {
     pub release: String,
     pub commit: String,
-    pub assets: [Package; 3],
+    pub assets: Vec<Package>,
 }
 
 pub fn verify(policy: &Policy<'_>, doc: &[u8], sig: &[u8]) -> Result<(Release, u64, Checkpoint)> {
@@ -38,7 +38,13 @@ pub fn verify(policy: &Policy<'_>, doc: &[u8], sig: &[u8]) -> Result<(Release, u
                 .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
         "Invalid launcher source revision"
     );
-    for suffix in [WINDOWS, LINUX, MAC] {
+    // The DMG is optional. Require each expected package exactly once.
+    let required: &[&str] = match release.assets.len() {
+        2 => &[WINDOWS, LINUX],
+        3 => &[WINDOWS, LINUX, MAC],
+        _ => anyhow::bail!("Unexpected launcher package count"),
+    };
+    for &suffix in required {
         let asset = release
             .assets
             .iter()
@@ -83,6 +89,25 @@ mod tests {
         let sig = key.sign(&original);
         let (_, _, prior) = verify(&policy, &original, sig.as_ref())?;
         policy.previous = Some(&prior);
+        let [win, linux, mac] = [&doc["assets"][0], &doc["assets"][1], &doc["assets"][2]];
+        let mut desktop = doc.clone();
+        desktop["version"] = json!(3);
+        desktop["assets"] = json!([win, linux]);
+        let bytes = serde_json::to_vec(&desktop)?;
+        let (release, _, _) = verify(&policy, &bytes, key.sign(&bytes).as_ref())?;
+        assert_eq!(release.assets.len(), 2);
+        for assets in [
+            json!([win]),
+            json!([win, win]),
+            json!([win, mac]),
+            json!([linux, mac]),
+            json!([win, linux, linux]),
+            json!([win, linux, mac, mac]),
+        ] {
+            desktop["assets"] = assets;
+            let invalid = serde_json::to_vec(&desktop)?;
+            assert!(verify(&policy, &invalid, key.sign(&invalid).as_ref()).is_err());
+        }
         for (path, value) in [
             ("/version", json!(1)),
             ("/commit", json!("bad")),

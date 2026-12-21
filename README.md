@@ -458,4 +458,6 @@ cargo build --workspace --locked
 
 Work in isolated checkouts with one Cargo target directory per checkout.
 Set `CARGO_TARGET_DIR` to the checkout's own `target` if a parent Cargo
-configuration would otherwise share build artifacts. CI covers Windows, Linux and macOS.
+configuration would otherwise share build artifacts. CI and tagged releases
+cover Windows and Linux. Set the repository variable `ENABLE_MACOS` to `true`
+to include macOS checks and a signed universal DMG in [release drafts](.github/RELEASE.md).

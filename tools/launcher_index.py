@@ -3,7 +3,8 @@
 
 First verify the GitHub attestations against the expected source commit, tag
 and release workflow. Supply the verified universal eq-launcher executable
-from that same DMG. Keep all inputs quiescent. This tool neither authenticates
+from that same DMG, or pass --no-macos for a Windows and Linux release.
+Keep all inputs quiescent. This tool neither authenticates
 the release nor mounts, executes, signs or publishes anything.
 """
 
@@ -108,7 +109,8 @@ def mac_digest(path):
 
 def build(args):
     validate_identity(args)
-    names = [f"eq-launcher-v{args.release}-{suffix}" for suffix in SUFFIXES]
+    suffixes = SUFFIXES[:2] if args.no_macos else SUFFIXES
+    names = [f"eq-launcher-v{args.release}-{suffix}" for suffix in suffixes]
     root = args.directory
     require({p.name for p in root.iterdir()} == {*names, "SHA256SUMS", "SOURCE_COMMIT"},
             "unexpected or missing assets")
@@ -154,7 +156,10 @@ def main():
     parser.add_argument("--channel", required=True, choices=("stable", "preview"))
     for name in ("--release", "--version", "--commit"):
         parser.add_argument(name, required=True)
-    parser.add_argument("--mac-executable", type=Path, required=True)
+    mac = parser.add_mutually_exclusive_group(required=True)
+    mac.add_argument("--mac-executable", type=Path)
+    mac.add_argument("--no-macos", action="store_true",
+                     help="require exactly the Windows and Linux packages")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:

@@ -139,11 +139,14 @@ pub fn check(control: &Control<'_>) -> Result<Option<Offer>> {
     {
         return Ok(None);
     }
-    let package = release
+    let Some(package) = release
         .assets
         .into_iter()
         .find(|a| a.name.ends_with(suffix))
-        .context("Missing launcher package")?;
+    else {
+        // A verified Windows and Linux release has no update for a Mac.
+        return Ok(None);
+    };
     Ok(Some(Offer {
         release: release.release,
         package,

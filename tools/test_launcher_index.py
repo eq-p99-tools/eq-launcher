@@ -58,10 +58,12 @@ class LauncherIndex(unittest.TestCase):
         self.sums.write_bytes(b"".join(
             f"{sha(path.read_bytes())}  {path.name}\n".encode() for path in self.assets))
 
-    def call(self, *, valid=False, release=RELEASE, commit=COMMIT, version="11", channel="preview"):
+    def call(self, *, valid=False, release=RELEASE, commit=COMMIT, version="11", channel="preview",
+             macos=True):
+        mac_args = ["--mac-executable", self.mac] if macos else ["--no-macos"]
         result = subprocess.run(
             [sys.executable, "-I", "-B", SCRIPT, self.files, "--release", release, "--commit", commit,
-             "--version", version, "--channel", channel, "--mac-executable", self.mac,
+             "--version", version, "--channel", channel, *mac_args,
              "--output", self.output], capture_output=True)
         if valid:
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -84,6 +86,17 @@ class LauncherIndex(unittest.TestCase):
                                       channel="preview", release=RELEASE, commit=COMMIT,
                                       assets=entries))
         self.assertEqual(len(list(self.files.iterdir())), 5)
+
+    def test_windows_linux_only_requires_explicit_choice_and_exact_checksums(self):
+        self.call(macos=False)  # The DMG must be absent.
+        self.assets.pop().unlink()
+        self.call(macos=False)  # Stale DMG entry in SHA256SUMS.
+        self.checksums()
+        self.call()  # A requested Mac release cannot silently lose its DMG.
+        result = self.call(valid=True, macos=False)
+        self.assertEqual([a["name"] for a in result["assets"]], [p.name for p in self.assets])
+        self.assertEqual([a["executable_sha256"] for a in result["assets"]],
+                         [sha(WINDOWS), sha(LINUX)])
 
     def test_stable_and_index_bounds(self):
         for version in ("0", "-1", "18446744073709551616", "1_2"):

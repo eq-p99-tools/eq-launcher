@@ -14,7 +14,7 @@
 
 ### Installation
 
-* Extract the Windows ZIP and run `eq-launcher.exe`. On Linux, make the AppImage executable. On macOS, open the signed and notarized DMG and drag **EQ Launcher** into Applications. Titanium requires Wine on Linux and macOS.
+* Extract the Windows ZIP and run `eq-launcher.exe`. On Linux, make the AppImage executable. Titanium requires Wine on Linux.
 * Choose an existing EQ folder or install Titanium from Internet Archive, local ISOs or CDs. If the five ISOs are together, select any one of them. Seeding is checked by default. Uncheck it during setup if you don’t want to share verified files over BitTorrent.
 
 [Source](https://github.com/eq-p99-tools/eq-launcher/tree/COMMIT_HERE) · [Build and provenance](https://github.com/eq-p99-tools/eq-launcher/actions/runs/BUILD_HERE) · [Tests](https://github.com/eq-p99-tools/eq-launcher/actions/runs/TEST_HERE) · [Verify your download](https://github.com/eq-p99-tools/eq-launcher/blob/COMMIT_HERE/.github/RELEASE.md) · [Full changelog](https://github.com/eq-p99-tools/eq-launcher/compare/v0.1.0-rc.7...TAG_HERE)
