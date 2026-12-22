@@ -166,10 +166,74 @@ fn switch_preview_rejects_unsafe_cache_directory() -> Result<()> {
 }
 
 #[test]
+fn combined_review_defers_only_exact_signed_downloads_and_checks_targets_before_writing()
+-> Result<()> {
+    let (_dir, root, manifest) = setup(SERVER)?;
+    let source = Entry {
+        path: "graphics/packs/bright/a.s3d".into(),
+        component: "bright".into(),
+        kind: Kind::Skin,
+        size: 3,
+        sha256: sha256(b"bbb"),
+    };
+    let mut doc: serde_json::Value = serde_json::from_slice(&manifest)?;
+    doc["profiles"].as_array_mut().unwrap().insert(
+        0,
+        json!({
+            "id":"primary", "server":"eqemu", "executable":"native",
+            "components":["graphics-stock"], "optional":["bright"]
+        }),
+    );
+    doc["components"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"bright","graphics":true}));
+    doc["files"].as_array_mut().unwrap().push(json!(source));
+    let bytes = serde_json::to_vec(&doc)?;
+    let file = root.path.join(&source.path);
+    fs::remove_file(&file)?;
+    let preview =
+        |downloads: &[Entry]| pack_plan(&root.path, &bytes, Some("bright"), downloads, &control());
+    assert!(preview(&[]).is_err());
+    let mut wrong = source.clone();
+    wrong.sha256 = sha256(b"bad");
+    assert!(preview(&[wrong]).is_err());
+    let expected = std::slice::from_ref(&source);
+    let (plan, _, archives) = preview(expected)?;
+    assert_eq!(plan.changes().len(), 1);
+    assert!(recheck(&plan, &control()).is_err());
+    assert!(apply(&plan, &control()).is_err());
+    fs::write(&file, b"bad")?;
+    assert!(preview(expected).is_err());
+    assert!(apply(&plan, &control()).is_err());
+    let active = root.path.join("a.s3d");
+    assert_eq!(fs::read(&active)?, b"aaa");
+    fs::write(&file, b"bbb")?;
+    fs::write(&active, b"mod")?;
+    assert!(recheck(&plan, &control()).is_err());
+    assert!(apply(&plan, &control()).is_err());
+    assert!(!root.path.join(CACHE).exists());
+    assert_eq!(fs::read(&active)?, b"mod");
+    fs::write(&active, b"aaa")?;
+    recheck(&plan, &control())?;
+    assert_eq!(apply(&plan, &control())?, 1);
+    verify_files(&root, &archives, 0, &control())?;
+    assert_eq!(fs::read(&active)?, b"bbb");
+    assert_eq!(
+        fs::read(root.path.join(CACHE).join("original/a.s3d"))?,
+        b"aaa"
+    );
+    let (restore, _, _) = pack_plan(&root.path, &bytes, None, &[], &control())?;
+    assert_eq!(apply(&restore, &control())?, 1);
+    assert_eq!(fs::read(&active)?, b"aaa");
+    Ok(())
+}
+
+#[test]
 fn automatic_pack_switch_uses_installed_cache_and_restores_both_profiles() -> Result<()> {
     for profile in [STOCK, SERVER] {
         let (_dir, root, manifest) = setup(profile)?;
-        let preview = |pack| pack_plan(&root.path, &manifest, pack, &control());
+        let preview = |pack| pack_plan(&root.path, &manifest, pack, &[], &control());
         assert_eq!(active_pack(&root.path)?, None);
         let (plan, found, archives) = preview(Some("bright"))?;
         assert_eq!(found, profile);
@@ -196,7 +260,7 @@ fn automatic_pack_switch_uses_installed_cache_and_restores_both_profiles() -> Re
 #[test]
 fn automatic_pack_switch_refuses_unknown_missing_or_mixed_inputs() -> Result<()> {
     let (_dir, root, manifest) = setup(SERVER)?;
-    let preview = |pack| pack_plan(&root.path, &manifest, pack, &control());
+    let preview = |pack| pack_plan(&root.path, &manifest, pack, &[], &control());
     for id in ["../bright", "legacy-bright", "unknown", "dark"] {
         assert!(preview(Some(id)).is_err(), "{id}");
     }
@@ -214,7 +278,7 @@ fn last_pack_is_advisory_and_does_not_override_file_checks() -> Result<()> {
     fs::create_dir(root.path.join(CACHE))?;
     fs::write(root.path.join(CACHE).join("active.json"), b"obsolete")?;
     assert_eq!(active_pack(&root.path)?, None);
-    let preview = || pack_plan(&root.path, &manifest, Some("bright"), &control());
+    let preview = || pack_plan(&root.path, &manifest, Some("bright"), &[], &control());
     let (plan, _, archives) = preview()?;
     let receipt = root.path.join(RECEIPT);
     fs::write(&receipt, br#"{"version":1,"pack":"../unsafe"}"#)?;

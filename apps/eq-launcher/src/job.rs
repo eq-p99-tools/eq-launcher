@@ -16,6 +16,16 @@ use std::{
     thread,
 };
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Phase {
+    #[default]
+    Preparing,
+    Downloading(String),
+    Verifying,
+    Installing(String),
+    Checking,
+}
+
 pub enum Request {
     Scan,
     PreviewTorrent(crate::torrents::Bundle),
@@ -50,6 +60,7 @@ pub enum Outcome {
     Inventory(Box<Result<crate::torrents::Bundle>>, Downloads),
     Torrent(Box<crate::torrents::Preview>),
     Scanned(Report, usize),
+    PacksInstalled(Report, usize),
     Installed(Report),
     Packs(Box<crate::https_packs::Preview>),
     Graphics(graphics::Plan),
@@ -58,16 +69,22 @@ pub enum Outcome {
     Switched(Report, usize),
 }
 
+struct RunOptions<'a> {
+    include_damaged: bool,
+    approved: Option<&'a crate::torrents::Bundle>,
+    activation: Activation,
+}
+
 impl Request {
     pub fn label(&self) -> &'static str {
         match self {
             Self::PreviewTorrent(_) => "Checking files and free space",
-            Self::ApplyTorrent(_) => "Downloading from peers",
+            Self::ApplyTorrent(_) => "Looking for someone sharing these files",
             Self::Scan => "Checking installation",
             Self::PreviewSwitch => "Checking Titanium packs and saved originals",
             Self::ApplySwitch(_) => "Applying Titanium packs",
             Self::PreviewPacks(_) => "Checking installed packs and free space",
-            Self::ApplyPacks(_) => "Downloading and verifying packs over HTTPS",
+            Self::ApplyPacks(_) => "Preparing pack downloads",
             Self::PreviewGraphics(..) => "Checking textures, saved originals and packs",
             Self::ApplyGraphics(_) => "Switching graphics and checking installation",
         }
@@ -78,18 +95,23 @@ impl Request {
         root: PathBuf,
         selection: Selection,
         control: &Control<'_>,
-        include_damaged: bool,
-        approved: Option<&crate::torrents::Bundle>,
-        activation: Activation,
+        options: RunOptions<'_>,
+        status: &dyn Fn(Phase),
     ) -> Result<(Outcome, Option<Selection>)> {
+        let RunOptions {
+            include_damaged,
+            approved,
+            activation,
+        } = options;
         let preview_switch = || -> Result<_> {
             Ok((
-                Outcome::Switch(activation.preview(&root, approved, control)?),
+                Outcome::Switch(activation.preview(&root, approved, &[], control)?),
                 None,
             ))
         };
-        let after_download = matches!(&self, Self::ApplyPacks(_) | Self::ApplyTorrent(_));
-        let switched = matches!(&self, Self::ApplySwitch(_));
+        let switched = matches!(&self, Self::ApplySwitch(_))
+            || matches!(&self, Self::ApplyPacks(p) if p.titanium.is_some());
+        let packs = matches!(&self, Self::ApplyPacks(_));
         let graphics_changed = matches!(&self, Self::ApplyGraphics(_));
         let added = match self {
             Self::PreviewTorrent(bundle) => {
@@ -98,12 +120,12 @@ impl Request {
                     bundle.preview(&root, &staging, &selection, control, include_damaged)?;
                 return Ok((Outcome::Torrent(Box::new(preview)), None));
             }
-            Self::ApplyTorrent(preview) => preview.apply(control)?,
+            Self::ApplyTorrent(preview) => preview.apply_with_status(control, status)?,
             Self::PreviewGraphics(choice) => {
                 let plan = match choice {
                     GraphicsChoice::Signed { profile, extras } => {
                         let Some(crate::torrents::Bundle::Signed(data)) = approved else {
-                            anyhow::bail!("Refresh downloads before changing graphics.");
+                            anyhow::bail!("Refresh the download list before changing graphics.");
                         };
                         anyhow::ensure!(
                             eq_install::manifest::resolve(data.manifest(), &profile, &extras)?
@@ -121,27 +143,37 @@ impl Request {
             Self::ApplyGraphics(plan) => graphics::apply(&plan, control)?,
             Self::PreviewPacks(bundle) => {
                 let staging = eq_install::config_dir()?.join("staging");
-                let preview =
-                    crate::https_packs::preview(bundle, &root, &staging, &selection, control)?;
-                if activation.pending()
-                    && preview.plan.additions().is_empty()
-                    && preview.unresolved().is_empty()
-                {
+                let preview = crate::https_packs::preview(
+                    bundle,
+                    &root,
+                    &staging,
+                    &selection,
+                    &activation,
+                    control,
+                )?;
+                // Unrelated custom files do not prevent installing cached packs.
+                // The switch preview validates its own sources and destinations.
+                if activation.pending() && preview.plan.additions().is_empty() {
                     return preview_switch();
                 }
                 return Ok((Outcome::Packs(Box::new(preview)), None));
             }
-            Self::ApplyPacks(preview) => preview.apply(control)?,
+            Self::ApplyPacks(preview) => preview.apply(&root, control, status)?,
             Self::Scan => 0,
-            Self::ApplySwitch(plan) => plan.apply(&root, control)?,
+            Self::ApplySwitch(plan) => plan.apply(&root, control, status)?,
             Self::PreviewSwitch => return preview_switch(),
         };
-        if after_download && activation.pending() {
-            return preview_switch();
-        }
-        let (report, expected) = scan::inspect_for_review(&root, selection, control)?;
+        status(Phase::Checking);
+        let (report, expected) = scan::inspect_for_review_with_packs(
+            &root,
+            selection,
+            approved.map(crate::torrents::Bundle::manifest),
+            control,
+        )?;
         let outcome = if switched {
             Outcome::Switched(report, added)
+        } else if packs {
+            Outcome::PacksInstalled(report, added)
         } else if graphics_changed {
             Outcome::GraphicsApplied(report, added)
         } else {
@@ -151,17 +183,24 @@ impl Request {
     }
 }
 
-type Completion = (Outcome, Vec<String>, Option<Selection>);
+type Completion = (Outcome, Vec<String>, Option<crate::review::Review>);
 
 pub struct Job {
     pub label: &'static str,
     pub download_bytes: Option<usize>,
+    pub repairing: bool,
+    pub installing_packs: bool,
+    phase: Arc<std::sync::Mutex<Phase>>,
     cancel: Arc<AtomicBool>,
     progress: Arc<std::sync::Mutex<(usize, usize)>>,
     pub result: mpsc::Receiver<Result<Completion>>,
 }
 
 impl Job {
+    pub fn phase(&self) -> Phase {
+        self.phase.lock().unwrap().clone()
+    }
+
     pub fn cancelled(&self) -> bool {
         self.cancel.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -172,7 +211,7 @@ impl Job {
         profile: String,
         ma: bool,
     ) -> Self {
-        Self::spawn("Looking for installed packs", None, move |control| {
+        Self::spawn("Looking for installed packs", None, move |control, _| {
             bundle.recheck(control)?;
             let found = eq_install::manifest::detect::packs(
                 &root,
@@ -186,7 +225,7 @@ impl Job {
     }
 
     pub fn inventory() -> Self {
-        Self::spawn("Checking signed file lists", None, |control| {
+        Self::spawn("Checking signed file lists", None, |control, _| {
             // A failed list cannot enable its downloads or disable unrelated
             // sources. Each worker verifies its own cache when offline.
             let cancel = control.cancel;
@@ -230,40 +269,65 @@ impl Job {
         root: PathBuf,
         selection: Selection,
         include_damaged: bool,
-        approved: Option<crate::torrents::Bundle>,
+        bundle: Option<crate::torrents::Bundle>,
+        from_catalog: bool,
         activation: Activation,
     ) -> Self {
-        let label = request.label();
+        let approved = bundle.as_ref().filter(|_| from_catalog);
+        let repairing = matches!(request, Request::ApplyTorrent(_));
+        let installing_packs = matches!(request, Request::ApplyPacks(_) | Request::ApplySwitch(_));
+        let label = if matches!(request, Request::Scan) && approved.is_some() {
+            "Checking selected files"
+        } else {
+            request.label()
+        };
         let download_bytes = match &request {
             Request::ApplyPacks(preview) => usize::try_from(preview.download_bytes()).ok(),
             Request::ApplyTorrent(preview) => usize::try_from(preview.plan.bytes()).ok(),
             _ => None,
         };
-        Self::spawn(label, download_bytes, move |control| {
-            if let Some(bundle) = &approved {
+        let mut job = Self::spawn(label, download_bytes, move |control, status| {
+            let approved = bundle.as_ref().filter(|_| from_catalog);
+            if let Some(bundle) = approved {
                 bundle.recheck(control)?;
             }
             let (outcome, expected) = request.run(
                 root.clone(),
                 selection,
                 control,
-                include_damaged,
-                approved.as_ref(),
-                activation,
+                RunOptions {
+                    include_damaged,
+                    approved,
+                    activation,
+                },
+                status,
             )?;
             let unfinished = repair::pending_with_control(&root, control)?;
-            Ok((outcome, unfinished, expected))
-        })
+            // Reading local rules, signed pack history and the torrent catalog
+            // can involve several megabytes of data. Keep it off the UI thread.
+            let review = expected.map(|selection| {
+                let mut review =
+                    crate::review::Review::load(crate::review::config_path(), &root, selection);
+                review.limit_repairs(bundle.as_ref(), control);
+                review
+            });
+            Ok((outcome, unfinished, review))
+        });
+        job.repairing = repairing;
+        job.installing_packs = installing_packs;
+        job
     }
 
     fn spawn(
         label: &'static str,
         download_bytes: Option<usize>,
-        task: impl FnOnce(&Control<'_>) -> Result<Completion> + Send + 'static,
+        task: impl FnOnce(&Control<'_>, &dyn Fn(Phase)) -> Result<Completion> + Send + 'static,
     ) -> Self {
         let (tx, result) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let progress = Arc::new(std::sync::Mutex::new((0, 0)));
+        let phase = Arc::new(std::sync::Mutex::new(Phase::default()));
+        let current = phase.clone();
         let state = progress.clone();
         let flag = cancel.clone();
         thread::spawn(move || {
@@ -273,11 +337,14 @@ impl Job {
                     *state.lock().unwrap() = (n, total);
                 },
             };
-            let _ = tx.send(task(&control));
+            let _ = tx.send(task(&control, &|next| *current.lock().unwrap() = next));
         });
         Self {
             label,
             download_bytes,
+            repairing: false,
+            installing_packs: false,
+            phase,
             cancel,
             progress,
             result,

@@ -77,18 +77,20 @@ files, the MA Client and the login proxy alone.
    establish publisher authenticity.
 2. Choose an existing parent folder and a new folder name. Even an empty
    existing destination is refused. Use a trusted, private local volume.
-3. **Include P99 Files** starts checked when the signed list includes a
+3. **Include Project 1999 files** starts checked when the signed list includes a
    release. Clear the box for stock Titanium.
-4. Select **Review installation** to see what will be installed, the
-   destination, download size and disk space. Review downloads no game
-   or server files. Cancel to change the selection.
-   Approve **Download and install** or **Install from media** to continue.
-5. Follow each step on its own progress card. Setup checks any selected
-   P99 package, then verifies and stages the game, including the original
-   executable, then checks every file before moving the folder into place.
+4. Select **Review installation** to check the destination, disk space and
+   what setup will install. **Download** shows what still needs to come
+   from the internet. Even with local discs, you may need the Project 1999
+   files. Choose **Cancel** to make changes. Setup waits for you to choose
+   **Download and install** or **Install from media** before it starts.
+5. Follow the progress cards. The five discs share one bar, with 20% for
+   each disc. Setup checks the selected server files and the game files,
+   including the original executable, before moving the folder into place.
    No images are mounted and no programs from the media are executed.
-   Choose **Continue to Play & SSO** or **Verify installed files**. For later
-   checks select **Verify files** on Play. The launcher uses the local
+6. Choose **Continue to Play** to select your client and sign-in options.
+   **Verify again (optional)** repeats the file check. For later checks
+   select **Verify files** on Play. The launcher uses the local
    `Titanium.inventory.json` from the installation. It records
    the installed bytes locally and is unsigned. Protect it from changes.
 
@@ -113,15 +115,16 @@ review, choose **Review saved ZIP**, check the cache location, then choose
 
 ### Transfer limits
 
-Use **Transfer limits** in **Files & packs**, in **More** on Play, or
-directly in **New Titanium installation**. Enter a speed in decimal
-megabytes per second or zero for unlimited,
-the default. The launcher saves completed edits for this user on this computer.
+Open **More → Transfer limits** on Play or **Transfer limits** in
+**Files & packs**. The same controls appear in **New Titanium installation**.
+Enter a download speed in decimal megabytes per second or zero for unlimited,
+the default. Press Enter or finish dragging to save. Changes apply to new
+transfers for this user on this computer.
 The limit paces the application’s data reads. Short
 bursts, protocol overhead and traffic from other apps can still affect
 the speed measured at your router. Local media extraction is unaffected.
 
-The torrent connection setting defaults to 50 simultaneous peers. If you
+**Max torrent connections** defaults to 50 simultaneous peers. If you
 change the limits, preview pending downloads again. The torrent
 engine supports up to 4,294 MB/s and caps larger saved HTTP limits at that
 value. Saving transfer limits never enables uploads.
@@ -129,9 +132,9 @@ value. Saving transfer limits never enables uploads.
 ### Help other players
 
 With a verified catalog, choosing an EQ folder or completing
-a new install opens **Help other players**. **Allow seeding while the
-launcher is open** starts checked. Choose **Save choice** to confirm or
-clear the checkbox first to decline. **Not now**, Escape and closing the
+a new install opens **Help other players**. **Share files while the
+launcher is open** starts checked. Choose **Enable sharing** to confirm or
+clear the checkbox and choose **Keep sharing off**. **Not now**, Escape and closing the
 window leave sharing off. Existing installations without a decision stay
 off. Change the choice for the current installation under **More → Seeding**.
 
@@ -139,8 +142,9 @@ Seeding uses upload bandwidth and exposes your IP address and the torrent
 identifiers to the public swarm. Only complete, verified layers from the
 current folder qualify. The launcher checks them in the background, skips
 incomplete or modified layers and rechecks each block it reads for upload.
-It does not change router settings or install a service. Closing the launcher
-stops its seeding session. These settings are independent of any external
+While sharing, the launcher requests a temporary port mapping on routers
+that support UPnP. Closing the launcher stops seeding and lets the mapping
+expire. These settings are independent of any external
 torrent client. The download speed setting does not limit upload speed.
 
 Setup leaves prerequisites, registry configuration, login and game launch
@@ -173,14 +177,17 @@ recovery from `.eq-launcher-p99-v*-backup-*`. Do not delete backups.
 
 ## Returning to an installation
 
-After choosing a game folder or completing setup, the launcher opens
-directly to **Play EverQuest** on subsequent starts. **Verify files**
-starts a read-only checksum scan using the installed inventory and selected options.
-The launcher finds the inventory automatically. An unmanaged installation
-can still launch. Verification requires a matching inventory.
-**More** lets you open **Files & packs**, change the game folder
-or select **Install another copy**. Cancelling setup
-keeps the previous selection.
+On the home screen, choose **Use existing folder → Choose folder** and
+select your EverQuest directory. After choosing a folder or completing setup,
+the launcher opens **Play EverQuest** directly on subsequent starts.
+**Installation health** shows the last scan in this session. Choose
+**Verify files** to check the installation. If you see **Manage files**,
+open it to check the folder and available file lists. You can still launch
+an existing installation without a launcher inventory.
+
+Under **More**, use **Switch game folder** for another existing installation
+or **Install another copy** for a new one. Cancelling setup keeps the
+previous selection.
 
 The launcher saves just the local game folder in `installation.json`
 under the per-user configuration directory. If the drive is unavailable,
@@ -191,8 +198,8 @@ Opening the launcher does not start a game scan, the proxy or the game.
 ### When an option is greyed out
 
 The launcher checks signed download lists at startup. Choose **More →
-Refresh downloads** on Play to check again. MA Client, P99 Login Proxy,
-Internet Archive and P99 Files need an enabled entry for your system.
+Refresh download list** on Play to check again. MA Client, P99 Login Proxy,
+Internet Archive and Project 1999 files need an enabled entry for your system.
 Local ISOs, physical CDs and Titanium Client remain available independently.
 
 If a saved client or proxy becomes unavailable, the launcher keeps your
@@ -202,15 +209,15 @@ manages its own updates after it starts.
 
 ## Play and optional SSO
 
-Under **Play EverQuest**, use **Choose folder** to open an installation.
-If a folder is already selected, Play opens directly. **Titanium Client**
+On **Play EverQuest**, choose your game client. **Titanium Client**
 starts with `eqgame.exe patchme`. Linux and macOS require Wine.
 Selecting **MA Client** asks you to accept the third-party client risk
 before switching. You could lose access to your characters or accounts.
-Cancel keeps your current selection. On Windows x64 the launcher downloads
-the client if needed, verifies its size and SHA-256 and keeps it in the
-per-user launcher directory when you switch back to Titanium. The client
-requires the Windows x64 Visual C++ runtime. **More → MA Client options**
+**Accept and install** downloads the client if needed. **Accept and use**
+switches to an existing copy. **Cancel** keeps your current selection.
+The launcher verifies a managed download's size and SHA-256 and keeps it in the
+per-user launcher directory when you switch back to Titanium. On Windows
+the client requires the x64 Visual C++ runtime. **More → MA Client options**
 provides local executable selection and recovery.
 
 The launcher checks the [signed release channel](tools/MA_CLIENT_RELEASES.md)
@@ -222,7 +229,7 @@ Project 1999 opens the interactive login screen by default. Choose
 
 ### Install maps for MA Client
 
-Install Brewall’s or Good’s maps under **Zones & packs**. Each pack goes
+Install Brewall’s or Good’s maps under **More → Files & packs**. Each pack goes
 in its own `maps/packs/<id>/` folder. MA Client 0.1.1 requires command-line
 selection. When running the client directly, use `--map-pack brewalls` or
 `--map-pack goods`. Repeat the option in drawing order to use both.
@@ -239,7 +246,9 @@ respects transfer limits and verifies downloads. It preserves existing
 files and verifies a changed proxy against the published release before
 starting it. A running proxy is reused. The proxy manages its own setup,
 login routing and updates. The launcher requests tray startup even on the
-first run. No saved proxy configuration is required.
+first run. No saved proxy configuration is required. **Running** means
+the proxy is open. Check its tray menu for your sign-in status. MA Client's
+**Offline viewer** skips sign-in and does not use the proxy.
 
 Uncheck **Use P99 Login Proxy** to ask a compatible proxy started by this
 launcher session to quit through its normal tray cleanup. A standalone
@@ -254,53 +263,53 @@ Keep the game folder trusted and close the game before modifying files.
 
 ## Check or repair an existing installation
 
-1. Open **Manage files** or **More → Files & packs** and choose one
-   installation folder. **Files & packs** follows the client selected on
-   Play. For a full scan of a launcher-managed installation, use **Verify files**
-   on Play.
-   The first pack scan checks for existing content in that folder. It selects
-   packs when at least 90% of their own files match by path, size and checksum.
-   The shared Titanium files are always checked. They do not count toward any
-   pack's score. Project 1999 uses the same rule, based on the files in its
-   ZIP except personal settings. A dash means a detected pack is included.
-   Click once to turn it off and again to select it with a checkmark.
-   Your choices take priority. If two Titanium
-   packs in a category match, choose one yourself.
-   Detection never downloads or switches packs. For maps and graphics copied
-   directly into a Titanium folder, the scan checks the installed files in
-   place. To reinstall a loose pack, choose it again and review the changes.
-2. **Verify files** opens **Scan results**. Select **Back to Files & packs**
-   to edit your selection. Only the file list scrolls on the results screen.
-   Application versions appear separately. Use **Update** to install a newer
-   verified P99 Login Proxy or launcher-managed MA Client. Close the program
-   first. Local MA Client executables are updated manually. An unknown version
-   or unavailable update check never authorizes a replacement.
-   **Preview repair** deals with game files only. Kunark and Velious are
-   selected by default. Add Luclin if needed. Both clients can install
-   multiple UI skins. Choose the active skin in the game.
-3. Choose packs and select **Review changes** for a Titanium switch or
-   **Install packs**. Review download sizes and free space. Expand **Files
-   to install** to inspect paths. Choose **Download and install** to approve.
-   The launcher uses HTTPS for approved ZIPs and individual graphics files.
-   It verifies archives and selected files and preserves existing files.
-4. Use **Preview repair** for torrent repairs. Inspect additions, peak
-   space and unresolved issues. Repair fills missing files and offers updates
-   for selected pack files that match a previously verified version. Local
-   edits to maps and UI skins are preserved.
-   **Include modified files** also previews replacements for eligible game
-   data and signed graphics pack files with a different size or SHA-256.
-   This can include intentional edits. Review the list before approving. Ignored changes are skipped.
-   Setup backs up originals before replacing them.
-5. Expand **Files to install** to inspect paths and replacements.
+1. For a launcher-managed installation, choose **Verify files** on Play
+   to check the installed inventory. To check specific zones and packs,
+   open **More → Files & packs** on Play or **Manage files** on the home
+   screen. Check the folder and choose the content to scan. Classic is
+   always included. Kunark and Velious start checked. Add Luclin if needed.
+   Clearing a box leaves installed files in place.
+2. In **Files & packs**, choose **Verify files**. The first scan detects
+   existing packs. Both a dash and a checkmark mean a pack is included.
+   Click a dashed box once to turn it off and again to select it explicitly.
+   Your choices take priority. Scanning never downloads or switches packs.
+3. In **Scan results**, review **Differences**. You can
+   [keep intentional edits](#reviewing-local-overrides)
+   or leave them for later. **Back to Files & packs** or Escape returns to
+   your selection. **View last scan** reopens the results while they are
+   available. Run **Verify files** again after changing your selection.
+4. Choose **Preview repair** from the results or **Files & packs**. This
+   checks for missing files and updates to selected pack files that match
+   a previously verified version. To review replacements for edited game
+   data or graphics pack files, check **Include modified files** first.
+   Repair preserves ignored changes and personal edits to maps and UI skins.
+5. Check the download size and free space. Expand **Files to install** to
+   see exactly what will change. **Replace** marks files that will be backed
+   up and replaced. Look under **Files that can’t be installed** for any
+   unresolved issues. The preview count on Scan results is an estimate.
+   The final **Repair** button shows how many files you can repair.
    **Cancel** or Escape closes the preview without writing.
-   Choose **Download and repair** to proceed. The app
-   checks each staged file and scans the destination again. Repeat the preview
-   after interruption. Files already added remain in place. Completed files
-   cached from an interrupted torrent transfer are checked against the
-   newly approved list. Incomplete or outdated files download again.
+6. Close the game and choose **Repair** to start. The launcher looks for
+   peers, checks the downloads, installs the approved files and scans again.
+   Review any remaining differences. After an interruption, **Try again**
+   opens a fresh preview. Files already added stay in place. The launcher
+   checks cached files against the newly approved list and downloads
+   incomplete or outdated files again.
 
-**Verify files** in **Files & packs** checks the selected zones and packs.
-A pack selection cannot install the game engine.
+**Applications** lists installed versions separately. Close the program
+and choose **Update** to install a newer verified P99 Login Proxy or
+launcher-managed MA Client. Use **Check again** if offered after a failed
+check. Update local MA Client executables manually. Game file repair
+leaves these programs alone.
+
+**Pack detection** includes a pack when at least 90% of its own files match
+by path, size and checksum. Shared Titanium files are checked separately.
+For Project 1999 the launcher checks the ZIP contents except personal
+settings. If two Titanium packs in a category match, choose one yourself.
+Maps and graphics copied directly into a Titanium folder are checked in
+place. To reinstall one of those packs, follow its link back to **Files &
+packs**, select it again and review the changes.
+
 The launcher checks the signed file list before previewing staging space. After confirmation,
 the tracker, DHT and peers can see your IP and requested torrent identifiers.
 The repair downloader exchanges metadata and peer addresses. File uploads
@@ -354,11 +363,21 @@ writers. Space checks cannot reserve a drive against other programs. A crash can
 
 ## Installing maps and graphics
 
+Open **More → Files & packs** on Play. The choices follow your selected
+game client. Choose packs and select **Install packs** to preview downloads
+and any changes to Titanium files. Review free space and expand **Files to
+install** to see the paths. Close the game and choose **Install** once to
+approve the whole plan. The launcher downloads new packs over HTTPS and
+checks the files before installing them. If installation stops after files
+have changed, choose **Verify files** before reviewing the remaining changes.
+Packs include add-ons only. You still need the game to play.
+
 Brewall's and Good's maps, DuxaUI, Rustle and Rustle 4K have HTTPS
 archives in the current catalog. Each UI skin has a separate folder.
-Installing one leaves the active interface unchanged. The signed list
-provides the EQ Classic HD ZIP and individual Highres 4X HD assets from
-Google Drive. Only the listed graphics files are installed.
+Both clients can have multiple UI skins installed. Choose the active skin
+in the game. The signed list provides the EQ Classic HD ZIP and individual
+Highres 4X HD assets from Google Drive. Only the listed graphics files are
+installed.
 
 ### MA Client
 
@@ -370,14 +389,16 @@ started separately. The launcher passes no pack arguments.
 
 ### Titanium Client
 
-1. Choose one map set and one graphics set in **Files & packs**. Select
-   **Stock maps** or **Original graphics** to restore saved files.
-2. Choose **Review changes**. If a download is needed, approve it first.
-   The launcher checks the installed graphics against the stock and P99
-   inventories automatically. It preserves server-specific replacements.
-3. Close the game. Expand the map or graphics list to check the files,
-   then choose **Apply changes**. The launcher saves originals before
-   copying verified files into the locations Titanium reads.
+Choose one map set and one graphics set in **Files & packs**. On the
+preview, expand the lists under **Titanium files** to see what will be
+copied into your game folder. **Install** covers both the downloads and
+the switch. The launcher checks the stock and P99 inventories, preserves
+server-specific replacements and saves the originals first.
+
+To switch back, select **Stock maps** or **Original graphics**. For a
+restore alone, choose **Restore originals**, review the list and confirm
+with **Restore originals**. If you also select a new pack, the combined
+plan uses **Install packs** and **Install**.
 
 Keep the downloaded packs and the `.eq-launcher-maps` and
 `.eq-launcher-graphics` backup directories to switch back offline.
@@ -399,7 +420,7 @@ You can keep your edits, ignore specific changes or review a repair.
 
 Open **Differences** to see missing, unreadable and modified files. Hover
 over a file name to compare sizes and SHA-256 checksums. Select your edits
-and choose **Ignore selected**, or use **Ignore all modified** to keep all
+and choose **Ignore selected**, or use **Ignore all** to keep all
 the edits in this scan. To undo that choice, open **Ignored changes**,
 select files and choose **Stop ignoring**. Missing and unreadable files
 remain visible.

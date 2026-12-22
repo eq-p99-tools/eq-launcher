@@ -193,6 +193,12 @@ pub fn set_auto_update(enabled: bool) -> Result<()> {
 pub fn current(control: &Control<'_>) -> Result<Option<(Asset, PathBuf)>> {
     ma_store::current(&root()?, control)
 }
+
+/// Presence hint for the consent prompt only. Does not verify or select the client.
+pub fn has_installation() -> Result<bool> {
+    ma_store::has_installation(&root()?)
+}
+
 pub fn previous() -> Result<Option<Asset>> {
     ma_store::previous(&root()?)
 }

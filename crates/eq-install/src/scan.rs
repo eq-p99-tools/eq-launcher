@@ -180,6 +180,26 @@ pub fn inspect_for_review(
     inspect_tree(root, selected, control, false)
 }
 
+/// Use the active Titanium projection only for display. Resolve it after any
+/// approved changes, then apply the installed server overlay as usual.
+pub fn inspect_for_review_with_packs(
+    root: &Path,
+    mut selected: Selection,
+    manifest: Option<&[u8]>,
+    control: &Control<'_>,
+) -> Result<(Report, Selection)> {
+    check(control)?;
+    if let Some(json) = manifest {
+        let mut active = crate::manifest::detect::managed_graphics(root, json, &selected)?;
+        for file in &mut selected.files {
+            if let Some(projected) = active.remove(&file.path) {
+                *file = projected;
+            }
+        }
+    }
+    inspect_for_review(root, selected, control)
+}
+
 /// Verify the initial configuration too before the player can customize it.
 pub(crate) fn inspect_staged(
     root: &Path,

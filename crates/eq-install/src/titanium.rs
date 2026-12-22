@@ -79,6 +79,12 @@ const DISCS: [(&str, u64, &str); 5] = [
     ),
 ];
 
+/// The archive reports cumulative bytes in this order. Use the actual sizes
+/// to show an equal share of progress for each disc image.
+pub fn disc_image_sizes() -> [u64; 5] {
+    DISCS.map(|(_, bytes, _)| bytes)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
     Archive,

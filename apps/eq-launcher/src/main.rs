@@ -570,6 +570,7 @@ struct Launcher {
     confirming: bool,
     review: Option<review::Review>,
     error: Option<String>,
+    retry_repair: bool,
 }
 
 impl Launcher {
@@ -601,6 +602,7 @@ impl Launcher {
             confirming: false,
             review: None,
             error: None,
+            retry_repair: false,
         })
     }
 
@@ -642,6 +644,7 @@ impl Launcher {
 
     fn start_checked(&mut self, request: Request) {
         self.scan_open = false;
+        self.retry_repair = false;
         self.versions = None;
         self.unfinished.clear();
         self.files = true;
@@ -691,11 +694,6 @@ impl Launcher {
                 {
                     sharing.refresh();
                 }
-                let pin = if self.catalog.name == torrents::NAME {
-                    self.bundle.clone()
-                } else {
-                    None
-                };
                 if self.preferences.is_some()
                     && matches!(
                         &request,
@@ -717,7 +715,8 @@ impl Launcher {
                     target,
                     selection,
                     self.include_damaged,
-                    pin,
+                    self.bundle.clone(),
+                    self.catalog.name == torrents::NAME,
                     self.catalog.activation(),
                 ));
                 self.reveal_results = true;
@@ -807,11 +806,23 @@ impl Launcher {
 
     fn review_download(&mut self, ui: &mut Ui, packs: bool) {
         let (label, ready) = if packs {
-            ("Download and install", self.ready_packs().is_some())
+            ("Install".to_string(), self.ready_packs().is_some())
         } else {
-            ("Download and repair", self.ready_torrent().is_some())
+            let preview = self.ready_torrent();
+            let label = preview.map_or_else(
+                || "Repair".to_string(),
+                |p| {
+                    let entries = p.plan.additions();
+                    if entries.len() == 1 && entries[0].kind == Kind::Map {
+                        "Repair 1 map".into()
+                    } else {
+                        format!("Repair {}", file_count(entries.len()))
+                    }
+                },
+            );
+            (label, preview.is_some())
         };
-        let Some(approved) = download_actions(ui, label, ready) else {
+        let Some(approved) = download_actions(ui, &label, ready) else {
             return;
         };
         if !approved {
@@ -846,14 +857,8 @@ impl Launcher {
                 }
                 return;
             }
-            Ok(Ok((result, pending, expected))) => {
-                self.review = self
-                    .target
-                    .as_deref()
-                    .zip(expected)
-                    .map(|(target, selection)| {
-                        review::Review::load(review::config_path(), target, selection)
-                    });
+            Ok(Ok((result, pending, review))) => {
+                self.review = review;
                 self.scan_open = self.review.is_some();
                 self.unfinished = pending;
                 if matches!(result, Outcome::Switched(..)) {
@@ -868,14 +873,40 @@ impl Launcher {
                     other => other,
                 });
             }
-            Ok(Err(e)) => {
-                self.error = Some(format!(
-                    "{e:#}. Check the folders and preview again before retrying."
-                ))
-            }
-            Err(TryRecvError::Disconnected) => {
-                self.error =
-                    Some("The operation stopped. Scan again to check the current files.".into())
+            failure @ (Ok(Err(_)) | Err(TryRecvError::Disconnected)) => {
+                let reason = if let Ok(Err(error)) = failure {
+                    format!("{error:#}")
+                } else {
+                    "The operation stopped.".into()
+                };
+                if job.repairing {
+                    self.retry_repair = true;
+                    let message = match job.phase() {
+                        job::Phase::Checking => {
+                            "The repair finished, but the final check stopped. Verify files before playing."
+                        }
+                        job::Phase::Installing(_) => {
+                            "Some files may have changed. Check the remaining repairs before playing."
+                        }
+                        _ => "No game files changed. You can return to Play or try again.",
+                    };
+                    self.error = Some(format!("{message}\n{reason}"));
+                } else if job.installing_packs {
+                    let message = match job.phase() {
+                        job::Phase::Checking => {
+                            "Installation finished. Verify files to check the result."
+                        }
+                        job::Phase::Installing(_) => {
+                            "Some files may have changed. Verify files, then review the remaining changes."
+                        }
+                        _ => "No game files changed. Choose Install packs to try again.",
+                    };
+                    self.error = Some(format!("{message}\n{reason}"));
+                } else {
+                    self.error = Some(format!(
+                        "{reason}\nCheck the folder and review the changes again."
+                    ));
+                }
             }
             Err(TryRecvError::Empty) => return,
         }
@@ -920,6 +951,14 @@ impl Launcher {
             }
             ui.separator();
             self.inventory_status(ui);
+            if self.catalog.name == torrents::NAME {
+                field(ui, "", |ui| {
+                    ui.colored_label(
+                        MUTED,
+                        "Classic is included. Clearing a box leaves installed files in place.",
+                    )
+                });
+            }
             match self.catalog.controls(ui) {
                 Ok(c) => changed |= c,
                 Err(e) => {
@@ -944,6 +983,8 @@ impl Launcher {
             if changed {
                 self.confirming = false;
                 self.output = None;
+                self.review = None;
+                self.retry_repair = false;
                 self.error = None;
             }
         });
@@ -972,14 +1013,30 @@ impl Launcher {
                             .is_some_and(|d| d.projected.contains_key(&o.id))
                         && o.publisher.as_ref().is_some_and(|p| p.downloadable())
                 });
-            let switching = self.catalog.activation().pending();
+            if self.review.is_some()
+                && self.output.is_some()
+                && ui.button("View last scan").clicked()
+            {
+                self.scan_open = true;
+                if self.preferences.is_some()
+                    && let Some(root) = self.target.clone()
+                {
+                    self.versions = Some(versions::Check::start(
+                        root.clone(),
+                        self.session.manual_client(&root),
+                        self.session.downloads,
+                    ));
+                }
+            }
+            let activation = self.catalog.activation();
+            let switching = activation.pending();
             if let Some(bundle) = &self.bundle {
                 let bundle = bundle.clone();
                 if ui
                     .add_enabled(
                         ready && (packs || switching),
-                        egui::Button::new(if switching {
-                            "Review changes"
+                        egui::Button::new(if activation.restoring() && !packs {
+                            "Restore originals"
                         } else {
                             "Install packs"
                         })
@@ -1042,21 +1099,36 @@ impl Launcher {
             let (done, total) = job.progress();
             ui.horizontal(|ui| {
                 ui.spinner();
-                let checking = job.download_bytes == Some(total) && done == total && total > 0;
-                ui.strong(if self.closing {
-                    "Cancelling and cleaning up"
-                } else if checking {
-                    "Verifying downloaded files"
-                } else if job.download_bytes.is_some()
-                    && job.download_bytes != Some(total)
+                let phase = job.phase();
+                let bytes = job.download_bytes == Some(total)
                     && total > 0
-                {
-                    "Installing and checking files"
+                    && matches!(
+                        phase,
+                        job::Phase::Preparing | job::Phase::Downloading(_) | job::Phase::Verifying
+                    );
+                let label = if self.closing || job.cancelled() {
+                    "Cancelling and cleaning up".into()
                 } else {
-                    job.label
-                });
+                    match phase {
+                        job::Phase::Preparing if job.repairing && bytes && done == total => {
+                            "Download complete · Checking files".into()
+                        }
+                        job::Phase::Preparing if job.repairing && bytes && done > 0 => {
+                            "Downloading repair files".into()
+                        }
+                        job::Phase::Preparing => job.label.to_string(),
+                        job::Phase::Downloading(name) => format!("Downloading {name}"),
+                        job::Phase::Verifying => "Download complete · Checking files".into(),
+                        job::Phase::Installing(name) => format!("Installing {name}"),
+                        job::Phase::Checking if job.download_bytes.is_some() => {
+                            "Download complete · Checking installed files".into()
+                        }
+                        job::Phase::Checking => job.label.to_string(),
+                    }
+                };
+                ui.add(egui::Label::new(RichText::new(label).strong()).truncate());
                 if total > 0 {
-                    let status = if job.download_bytes == Some(total) {
+                    let status = if bytes {
                         transfer_amount(done, total)
                     } else {
                         format!("{done} of {total} files")
@@ -1078,7 +1150,22 @@ impl Launcher {
             }
             ui.ctx().request_repaint_after(Duration::from_millis(80));
         } else if let Some(error) = &self.error {
-            ui.colored_label(egui::Color32::LIGHT_RED, error);
+            if self.retry_repair {
+                let (message, reason) = error.split_once('\n').unwrap_or((error, ""));
+                ui.colored_label(GOLD, message);
+                if let Some(bundle) = self.bundle.clone()
+                    && ui
+                        .button("Try again")
+                        .on_hover_text("Check the files again and review a fresh repair plan.")
+                        .clicked()
+                {
+                    self.start(Request::PreviewTorrent(bundle));
+                    return;
+                }
+                ui.collapsing("Details", |ui| ui.label(reason));
+            } else {
+                ui.colored_label(egui::Color32::LIGHT_RED, error);
+            }
         } else {
             match &mut self.output {
                 None | Some(Outcome::Inventory(..) | Outcome::Detected(_)) => {}
@@ -1092,6 +1179,7 @@ impl Launcher {
                 }
                 Some(
                     Outcome::Scanned(..)
+                    | Outcome::PacksInstalled(..)
                     | Outcome::Installed(..)
                     | Outcome::GraphicsApplied(..)
                     | Outcome::Switched(..),
@@ -1154,6 +1242,7 @@ impl Launcher {
     }
 
     fn set_inventory(&mut self, root: &Path) {
+        self.retry_repair = false;
         self.include_damaged = false;
         self.unfinished.clear();
         self.output = None;
@@ -1235,6 +1324,7 @@ impl Launcher {
         match &self.output {
             Some(
                 Outcome::Scanned(report, _)
+                | Outcome::PacksInstalled(report, _)
                 | Outcome::GraphicsApplied(report, _)
                 | Outcome::Switched(report, _)
                 | Outcome::Installed(report),
@@ -1278,8 +1368,8 @@ impl Launcher {
         if entry(
             ui,
             Icon::Play,
-            "Play EverQuest",
-            "Choose your EQ folder to set up Play and SSO.",
+            "Use existing folder",
+            "Choose the folder where EverQuest is installed.",
             "Choose folder",
             true,
         ) {
@@ -1290,7 +1380,7 @@ impl Launcher {
             ui,
             Icon::Disc,
             "Install Titanium",
-            "Use Internet Archive, local ISOs or CDs.",
+            "Get the game online or use your own discs.",
             "New install",
             false,
         ) {
@@ -1381,13 +1471,29 @@ impl Launcher {
         }
         let (report, notice) = match self.output.as_ref() {
             Some(Outcome::Scanned(report, 0) | Outcome::Installed(report)) => (report, None),
-            Some(Outcome::Scanned(report, n)) => (
-                report,
-                Some(format!(
-                    "Repaired {} and checked the installation again.",
-                    file_count(*n)
-                )),
-            ),
+            Some(Outcome::Scanned(report, n)) => {
+                let clean = self.unfinished.is_empty()
+                    && report.findings.iter().all(|f| {
+                        matches!(
+                            f.state,
+                            eq_install::State::Verified
+                                | eq_install::State::Excluded
+                                | eq_install::State::Unexpected
+                        ) || self.review.as_ref().is_some_and(|r| r.ignored(f))
+                    });
+                let summary = if clean {
+                    "No issues left in this selection"
+                } else {
+                    "Review the remaining differences"
+                };
+                (
+                    report,
+                    Some(format!("{} repaired · {summary}", file_count(*n))),
+                )
+            }
+            Some(Outcome::PacksInstalled(report, n)) => {
+                (report, Some(format!("{} installed", file_count(*n))))
+            }
             Some(Outcome::Switched(report, n)) => (
                 report,
                 Some(format!(
@@ -1457,7 +1563,17 @@ impl Launcher {
                     differences.remove(file.path.as_str());
                 }
                 if differences.len() < before {
-                    ui.colored_label(MUTED, format!("To fix {} files, select the pack again in Files & packs and review the changes.", option.label));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(MUTED, "To reinstall these files, select");
+                        if ui
+                            .add_enabled(!updating, egui::Link::new(&option.label))
+                            .clicked()
+                        {
+                            self.scan_open = false;
+                            self.versions = None;
+                        }
+                        ui.colored_label(MUTED, "again in Files & packs.");
+                    });
                 }
             }
             can_repair &= !differences.is_empty();

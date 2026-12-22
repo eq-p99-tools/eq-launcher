@@ -73,7 +73,7 @@ impl Version {
         (from != to && self.app != App::Local).then_some((from, to))
     }
 
-    fn draw(&self, ui: &mut Ui) -> bool {
+    fn draw(&self, ui: &mut Ui, just_updated: bool) -> bool {
         ui.horizontal(|ui| {
             ui.set_height(view::BUTTON_HEIGHT);
             column(ui, 184., self.app.name());
@@ -83,7 +83,15 @@ impl Version {
                 let (color, status) = match (&self.installed, &self.latest) {
                     (None, _) => (MUTED, "Couldn’t verify this app".to_owned()),
                     (_, None) => (MUTED, "Update check unavailable".to_owned()),
-                    (Some(a), Some(b)) if a == b => (MINT, "Up to date".to_owned()),
+                    (Some(a), Some(b)) if a == b => (
+                        MINT,
+                        if just_updated {
+                            "Updated just now"
+                        } else {
+                            "Up to date"
+                        }
+                        .to_owned(),
+                    ),
                     (_, Some(b)) if self.app == App::Local => {
                         (MUTED, format!("{b} available · Update manually"))
                     }
@@ -126,6 +134,7 @@ pub struct Check {
     pending: Option<thread::JoinHandle<Vec<Version>>>,
     versions: Vec<Version>,
     transfer: Option<Transfer>,
+    updated: Option<(App, std::time::Instant)>,
     message: Option<String>,
 }
 
@@ -172,6 +181,7 @@ impl Check {
             pending,
             versions: vec![],
             transfer: None,
+            updated: None,
             message,
         }
     }
@@ -232,7 +242,13 @@ impl Check {
             });
             for version in &self.versions {
                 ui.push_id(version.app.name(), |ui| {
-                    if version.draw(ui) {
+                    let recent = self.updated.is_some_and(|(app, at)| {
+                        app == version.app && at.elapsed() < Duration::from_secs(5)
+                    });
+                    if recent {
+                        ui.ctx().request_repaint_after(Duration::from_millis(300));
+                    }
+                    if version.draw(ui, recent) {
                         request = Some(version.clone());
                     }
                 });
@@ -294,6 +310,7 @@ impl Check {
                     session.managed_updated(path);
                 }
                 row.installed = row.latest.clone();
+                self.updated = Some((app, std::time::Instant::now()));
             }
             Err(e) => {
                 row.latest = None;

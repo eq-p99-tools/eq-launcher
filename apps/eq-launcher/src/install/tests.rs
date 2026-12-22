@@ -118,6 +118,7 @@ fn review_uses_metadata_only_and_cancel_does_not_download() -> Result<()> {
     }
     let plan = wizard.plan.as_ref().unwrap();
     assert_eq!(plan.download_bytes(), titanium::ZIP_SIZE + release.size);
+    assert!(download_summary(plan).ends_with("Titanium and Project 1999 files"));
     assert!(plan.p99_package().is_none() && wizard.worker.is_none());
     let mut app = crate::Launcher::new()?;
     app.install = Some(wizard);
@@ -129,6 +130,7 @@ fn review_uses_metadata_only_and_cancel_does_not_download() -> Result<()> {
     let out = render_compact(&mut app, &ctx, vec![]);
     for label in [
         "Install to",
+        "Titanium from Internet Archive",
         "Project 1999 files (v123456)",
         "Disk space",
         "Download and install",
@@ -415,6 +417,46 @@ fn render_compact(
 }
 
 #[test]
+fn local_disc_review_describes_only_the_server_download() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let parent = temp.path().canonicalize()?;
+    let plan = match titanium::preview(&parent.join("Game"), Source::Cds(parent.clone())) {
+        Ok(plan) => plan,
+        Err(err) if err.to_string().contains("Insufficient disk space") => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    assert_eq!(media_summary(plan.source()), "Titanium from 5 CDs");
+    assert_eq!(download_summary(&plan), "None needed");
+    let release = crate::server_files::synthetic_release();
+    let plan = plan.request_p99(release)?;
+    if plan.download_bytes() == 0 {
+        // A recognized copy in the working directory needs no transfer.
+        assert_eq!(download_summary(&plan), "None needed");
+    } else {
+        assert!(download_summary(&plan).ends_with("Project 1999 files only"));
+    }
+    assert!(!plan.destination().exists());
+    Ok(())
+}
+
+#[test]
+fn completed_install_offers_play_and_optional_verification() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = crate::Launcher::new()?;
+    let mut wizard = Wizard::with_preferences(Ok(temp.path().join("transfers.json")));
+    wizard.installed = Some(temp.path().to_owned());
+    app.install = Some(wizard);
+    let ctx = egui::Context::default();
+    theme(&ctx);
+    render_compact(&mut app, &ctx, vec![]);
+    let out = render_compact(&mut app, &ctx, vec![]);
+    for label in ["Continue to Play", "Verify again (optional)"] {
+        crate::tests::assert_button_visible(&out, crate::DEFAULT_SIZE, label);
+    }
+    Ok(())
+}
+
+#[test]
 fn compact_install_shows_the_whole_review_button_for_each_medium() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let mut app = crate::Launcher::new()?;
@@ -471,7 +513,7 @@ fn expanded_disc_list_and_requirements_keep_review_visible() -> Result<()> {
     );
     wizard.parent = Some(temp.path().to_owned());
     app.install = Some(wizard);
-    for label in ["Selected disc images (5)", "Profiles and requirements"] {
+    for label in ["Selected disc images (5)", "Setup requirements"] {
         for _ in 0..4 {
             render_compact(&mut app, &ctx, vec![]);
         }
@@ -508,7 +550,7 @@ fn compact_limits_open_on_play_and_files_and_share_setup_settings() -> Result<()
     click(&mut app, &ctx, "Transfer limits");
     let menu = render_compact(&mut app, &ctx, vec![]);
     button(&menu, "Download");
-    button(&menu, "Torrent peers");
+    button(&menu, "Max torrent connections");
 
     // Keep all edits under the synthetic preference directory.
     let ctx = egui::Context::default();
@@ -524,7 +566,7 @@ fn compact_limits_open_on_play_and_files_and_share_setup_settings() -> Result<()
     app.file_limits = Some(Editor::load(Ok(path.clone())));
     let open = render_compact(&mut app, &ctx, vec![]);
     button(&open, "Download");
-    button(&open, "Torrent peers");
+    button(&open, "Max torrent connections");
     click(&mut app, &ctx, "Unlimited");
     render_compact(&mut app, &ctx, vec![egui::Event::Text("36".into())]);
     render_compact(
@@ -558,7 +600,7 @@ fn disabled_downloads_ignore_clicks_and_keep_local_media_on_refresh() -> Result<
     render_compact(&mut app, &ctx, vec![]);
     for label in [
         "Internet Archive",
-        "Include P99 Files",
+        "Include Project 1999 files",
         "Review installation",
     ] {
         click(&mut app, &ctx, label);
@@ -607,7 +649,7 @@ fn compact_media_and_inline_limits_persist_without_starting_installation() -> Re
         "Physical CDs",
         "Download",
         "Unlimited",
-        "Torrent peers",
+        "Max torrent connections",
         "50",
         "Review installation",
     ] {
@@ -645,7 +687,7 @@ fn compact_media_and_inline_limits_persist_without_starting_installation() -> Re
         .set_availability(true, Some(crate::server_files::synthetic_release()));
     assert!(app.install.as_ref().unwrap().p99);
     render_compact(&mut app, &ctx, vec![]);
-    click(&mut app, &ctx, "Include P99 Files");
+    click(&mut app, &ctx, "Include Project 1999 files");
     assert!(!app.install.as_ref().unwrap().p99);
     click(&mut app, &ctx, "Physical CDs");
     assert!(matches!(
@@ -753,7 +795,10 @@ fn cd_prompts_reuse_the_first_drive_allow_new_mounts_and_cancel_cleanly() -> Res
     }
     assert_eq!(handle.join().unwrap(), (next.clone(), next));
     let wizard = app.install.as_ref().unwrap();
-    assert_eq!(wizard.message.as_deref(), Some("Installation cancelled."));
+    assert_eq!(
+        wizard.message.as_deref(),
+        Some("Installation cancelled. You can start again later with the same discs.")
+    );
     assert!(wizard.installed.is_none());
     Ok(())
 }

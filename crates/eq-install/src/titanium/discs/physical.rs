@@ -122,6 +122,7 @@ impl Cabinet {
             let n = (end - pos).min(BLOCK - start);
             buf.extend_from_slice(&self.block[start..start + n]);
             pos += n;
+            (control.progress)(pos, self.size);
         }
         Ok(())
     }
@@ -153,14 +154,23 @@ fn media(
         paths.len() == expected.len(),
         "Required Titanium files are missing"
     );
-    expected
-        .iter()
-        .zip(pins)
-        .map(|(&(name, size), pin)| {
-            Cabinet::open(&paths[name], size as usize, pin, control)
-                .with_context(|| format!("Cannot verify {name}"))
-        })
-        .collect()
+    // Disc one has several cabinets. Count their first pass together, then
+    // the second pass over the game cabinet, so progress never restarts.
+    let total = expected.iter().map(|&(_, n)| n as usize).sum::<usize>();
+    let mut verified = 0;
+    let mut cabinets = Vec::with_capacity(expected.len());
+    for (&(name, size), pin) in expected.iter().zip(pins) {
+        let progress = Control {
+            cancel: control.cancel,
+            progress: &|done, _| (control.progress)(verified + done, total),
+        };
+        cabinets.push(
+            Cabinet::open(&paths[name], size as usize, pin, &progress)
+                .with_context(|| format!("Cannot verify {name}"))?,
+        );
+        verified += size as usize;
+    }
+    Ok(cabinets)
 }
 
 fn request(
@@ -273,7 +283,6 @@ impl Output {
             out.flush()?;
             self.written += entry.size;
             self.entries.push(entry);
-            (control.progress)(self.entries.len(), FILES);
         }
         Ok(())
     }
@@ -346,19 +355,35 @@ pub(super) fn extract(
     for (i, expected) in DISCS.iter().enumerate() {
         let (current, rest) = pins.split_at(expected.len());
         pins = rest;
+        let check_bytes = expected.iter().map(|&(_, n)| n as usize).sum::<usize>();
+        let read_bytes = expected.last().context("Missing game cabinet")?.1 as usize;
+        let total = check_bytes + read_bytes;
+        let checking = Control {
+            cancel: control.cancel,
+            progress: &|done, _| (control.progress)(done, total),
+        };
         let mut media = request(i + 1, out.written, next, control, |root| {
-            media(root, expected, current, control)
+            media(root, expected, current, &checking)
         })?;
         let cabinet = media.pop().context("Missing game cabinet")?;
         if i == 0 {
             let mut bytes = Vec::new();
-            media[0].append(&mut bytes, 0, expected[0].1.into(), control)?;
+            let header = Control {
+                cancel: control.cancel,
+                progress: &|_, _| {},
+            };
+            media[0].append(&mut bytes, 0, expected[0].1.into(), &header)?;
             let header = parse_header_data(&bytes, None)?;
             pending = records(game_files(&header)?)?.into_iter().peekable();
         }
         let records =
             std::iter::from_fn(|| pending.next_if(|record| record.file.volume as usize == i + 2));
-        carry = volume(cabinet, records, carry, &mut out, control)?;
+        let reading = Control {
+            cancel: control.cancel,
+            progress: &|done, _| (control.progress)(check_bytes + done, total),
+        };
+        carry = volume(cabinet, records, carry, &mut out, &reading)?;
+        (control.progress)(total, total);
     }
     active(control)?;
     ensure!(

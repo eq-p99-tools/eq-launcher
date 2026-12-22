@@ -46,7 +46,48 @@ fn fixture(root: &Path) -> Result<Vec<u8>> {
 }
 
 fn plan(root: &Path, bytes: &[u8], pack: Option<&str>) -> Result<Plan> {
-    review(root, bytes, pack, &control(), Vec::new)
+    review(root, bytes, pack, &[], &control(), Vec::new)
+}
+
+#[test]
+fn deferred_source_must_arrive_exactly_and_preserve_reviewed_original() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let doc = fixture(root)?;
+    let selected = manifest::resolve(&doc, "main", &["one".into()])?;
+    let source = selected
+        .files
+        .iter()
+        .find(|e| e.path.ends_with("/qeynos.txt"))
+        .unwrap();
+    let cache = root.join(&source.path);
+    let original = root.join("maps/QEYNOS.TXT");
+    fs::remove_file(&cache)?;
+    let preview = |files: &[Entry]| review(root, &doc, Some("one"), files, &control(), Vec::new);
+    assert!(preview(&[]).is_err());
+    let mut wrong = source.clone();
+    wrong.component = "two".into();
+    assert!(preview(&[wrong]).is_err());
+    let expected = std::slice::from_ref(source);
+    let approved = preview(expected)?;
+    assert!(recheck(&approved, &control()).is_err());
+    assert!(apply(&approved, &control()).is_err());
+    fs::write(&cache, b"map BAD")?;
+    assert!(preview(expected).is_err());
+    assert!(apply(&approved, &control()).is_err());
+    fs::write(&cache, b"map one")?;
+    fs::write(&original, b"edited")?;
+    assert!(recheck(&approved, &control()).is_err());
+    assert!(apply(&approved, &control()).is_err());
+    assert!(!root.join(".eq-launcher-maps").exists());
+    assert_eq!(fs::read(&original)?, b"edited");
+    fs::write(&original, b"my map")?;
+    recheck(&approved, &control())?;
+    assert_eq!(apply(&approved, &control())?, 3);
+    assert_eq!(fs::read(&original)?, b"map one");
+    apply(&plan(root, &doc, None)?, &control())?;
+    assert_eq!(fs::read(original)?, b"my map");
+    Ok(())
 }
 
 #[test]

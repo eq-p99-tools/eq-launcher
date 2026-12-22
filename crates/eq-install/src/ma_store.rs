@@ -163,6 +163,19 @@ fn regular(path: &Path) -> Result<Option<u64>> {
     Ok(Some(meta.len()))
 }
 
+// For the Play confirmation label only. Never authorize launch or update
+// from metadata. The worker must still call current() to verify the bytes.
+pub(super) fn has_installation(root: &Path) -> Result<bool> {
+    let Some(pointer) = state(root)? else {
+        return Ok(false);
+    };
+    ensure!(
+        regular(&pointer.active.path(root))? == Some(pointer.active.size),
+        "Installed MA Client is missing or damaged. Check MA Client options in More."
+    );
+    Ok(true)
+}
+
 fn check_cancel(control: &Control<'_>) -> Result<()> {
     ensure!(!control.cancel.load(Ordering::Relaxed), "cancelled");
     Ok(())
@@ -406,6 +419,21 @@ mod tests {
             cancel: &STOP,
             progress: &|_, _| {},
         }
+    }
+
+    #[test]
+    fn installation_hint_does_not_replace_verification() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        assert!(!has_installation(root)?);
+        let exe = install(root, &asset("1.0.0", b"test"), &b"test"[..], &control())?;
+        assert!(has_installation(root)?);
+        fs::write(&exe, b"fake")?;
+        assert!(has_installation(root)?);
+        assert!(current(root, &control()).is_err());
+        fs::remove_file(exe)?;
+        assert!(has_installation(root).is_err());
+        Ok(())
     }
 
     #[test]

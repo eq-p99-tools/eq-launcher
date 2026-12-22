@@ -62,6 +62,7 @@ pub enum Action {
 }
 
 enum ClientSelection {
+    Install,
     Managed,
     Local(PathBuf, bool),
 }
@@ -87,6 +88,7 @@ pub struct Session {
     managed: Option<Job>,
     launch_after_proxy: bool,
     proxy_child: Option<Child>,
+    other_proxy: Option<crate::proxy_setup::Monitor>,
     proxy_quit_deadline: Option<Instant>,
     game: Option<Child>,
     message: Option<String>,
@@ -105,9 +107,11 @@ impl Session {
     // Never silently switch a saved client or bypass the selected login route.
     fn unavailable_selection(&self) -> Option<&'static str> {
         if self.native.is_some() && !self.downloads.ma {
-            Some("MA Client is unavailable. Select Titanium Client or refresh downloads.")
+            Some(
+                "MA Client is unavailable. Select Titanium Client or use More → Refresh download list.",
+            )
         } else if self.use_sso && !self.downloads.proxy {
-            Some("P99 Login Proxy is unavailable. Turn it off or refresh downloads.")
+            Some("P99 Login Proxy is unavailable. Turn it off or use More → Refresh download list.")
         } else {
             None
         }
@@ -257,6 +261,7 @@ impl Session {
         ensure!(self.downloads.proxy, "P99 Login Proxy is unavailable.");
         self.message = None;
         self.managed = Some(Job::managed(self.root.clone())?);
+        self.other_proxy = None;
         self.proxy_quit_deadline = None;
         self.launch_after_proxy = launch;
         Ok(())
@@ -266,6 +271,7 @@ impl Session {
     // or going offline must never stop an independent proxy.
     fn turn_off_proxy(&mut self) {
         self.use_sso = false;
+        self.other_proxy = None;
         let Some(child) = &mut self.proxy_child else {
             return;
         };
@@ -310,6 +316,8 @@ impl Session {
             Ok(child) => {
                 if let Some(child) = child {
                     self.proxy_child = Some(child);
+                } else if self.proxy_child.is_none() {
+                    self.other_proxy = Some(crate::proxy_setup::Monitor::detected());
                 }
                 if launch
                     && self.use_sso
@@ -338,6 +346,11 @@ impl Session {
         if self.proxy_child.is_none() {
             self.proxy_quit_deadline = None;
         }
+        if !self.use_sso {
+            self.other_proxy = None;
+        } else if let Some(monitor) = &mut self.other_proxy {
+            monitor.poll(ctx);
+        }
     }
 
     fn select_ma(&mut self, selection: ClientSelection) {
@@ -346,7 +359,13 @@ impl Session {
     }
 
     fn confirm_client(&mut self, ctx: &egui::Context) {
-        let Some(accept) = confirmation(ctx, "I accept the risk", |ui| {
+        let install = matches!(self.selection, Some(ClientSelection::Install));
+        let action = if install {
+            "Accept and install"
+        } else {
+            "Accept and use"
+        };
+        let Some(accept) = confirmation(ctx, action, |ui| {
             ui.heading("Use MA Client at your own risk");
             ui.add_space(8.);
             ui.colored_label(GOLD,"MA Client is a third-party client. Do not assume it or any other third-party client is safe.");
@@ -354,6 +373,12 @@ impl Session {
             ui.label("You could lose access to your characters or accounts, including through suspension or a permanent ban.");
             ui.add_space(8.);
             ui.strong("You accept all risk. We are in no way responsible for what happens to your characters or accounts.");
+            ui.add_space(8.);
+            ui.label(if install {
+                "The launcher will download and install MA Client. You can switch back to Titanium at any time."
+            } else {
+                "You can switch back to Titanium at any time."
+            });
         }) else {
             return;
         };
@@ -362,6 +387,9 @@ impl Session {
         };
         if accept {
             match selection {
+                ClientSelection::Install => {
+                    self.ma_dialog = Some(ma_client::Dialog::start(ma_client::Trigger::Install))
+                }
                 ClientSelection::Managed => {
                     self.ma_dialog = Some(ma_client::Dialog::start(ma_client::Trigger::Switch))
                 }
@@ -387,12 +415,13 @@ impl Session {
             Action::Stay | Action::Close => (),
             Action::Unavailable => {
                 self.downloads.ma = false;
-                self.message = Some("MA Client is unavailable. Refresh downloads in More.".into());
+                self.message =
+                    Some("MA Client is unavailable. Use More → Refresh download list.".into());
             }
             Action::Error(message) => self.message = Some(message),
             Action::Select(path, managed) => self.select_ma(ClientSelection::Local(path, managed)),
             Action::Managed(path, trigger, notice) => {
-                if trigger == Trigger::Switch {
+                if matches!(trigger, Trigger::Install | Trigger::Switch) {
                     self.select_client(path);
                     self.remember(Choice::Managed);
                 } else if self.managed_client {
@@ -414,19 +443,13 @@ impl Session {
     }
 
     fn path_line(ui: &mut Ui, path: &Path) {
-        let text = path.display().to_string();
-        let visible = ui.memory(|memory| memory.is_above_modal_layer(ui.layer_id()));
-        ui.add(
-            egui::Label::new(egui::RichText::new(text).color(MUTED))
-                .truncate()
-                .show_tooltip_when_elided(visible),
-        );
+        short_path(ui, path);
     }
 
     fn client_ui(&mut self, ui: &mut Ui) {
         field(ui, "Game client", |ui| {
             ui.horizontal_wrapped(|ui| {
-                if choice(ui, self.native.is_none(), TITANIUM_CLIENT).clicked() {
+                if choice(ui, self.native.is_none(), TITANIUM_CLIENT).on_hover_text("Use the original EverQuest client (eqgame.exe) in this game folder.").clicked() {
                     self.native = None;
                     self.remember(Choice::Original);
                     self.offline = false;
@@ -435,10 +458,15 @@ impl Session {
                     .add_enabled(self.downloads.ma, |ui: &mut Ui| {
                         choice(ui, self.is_ma(), MA_CLIENT)
                     })
+                    .on_hover_text("Use a third-party client for Project 1999 or explore zones offline. Downloads MA Client if needed.")
                     .on_disabled_hover_text("No MA Client download is available for this system.")
                     .clicked()
                 {
-                    self.select_ma(ClientSelection::Managed);
+                    match eq_install::ma_update::has_installation() {
+                        Ok(true) => self.select_ma(ClientSelection::Managed),
+                        Ok(false) => self.select_ma(ClientSelection::Install),
+                        Err(error) => self.message = Some(format!("Could not check MA Client. {error:#}")),
+                    }
                 }
             });
         });
@@ -448,7 +476,12 @@ impl Session {
                     if choice(ui, !self.offline, "Project 1999").clicked() {
                         self.offline = false;
                     }
-                    if choice(ui, self.offline, "Offline viewer").clicked() {
+                    if choice(ui, self.offline, "Offline viewer")
+                        .on_hover_text(
+                            "Explore zones without logging in. The P99 Login Proxy is not used.",
+                        )
+                        .clicked()
+                    {
                         self.offline = true;
                         self.use_sso = false;
                     }
@@ -459,6 +492,7 @@ impl Session {
 
     fn proxy_ui(&mut self, ui: &mut Ui) {
         field(ui, "Single sign-on", |ui| {
+            ui.horizontal(|ui| {
             let available = self.downloads.proxy && crate::proxy_setup::SUPPORTED;
             let quitting = self
                 .proxy_quit_deadline
@@ -468,11 +502,11 @@ impl Session {
                     available && !self.offline && !quitting,
                     egui::Checkbox::new(&mut self.use_sso, "Use P99 Login Proxy"),
                 )
-                .on_hover_text("Installs P99 Login Proxy in this EQ folder if missing and starts it if needed.")
+                .on_hover_text("Check to install P99 Login Proxy in this game folder if missing and start it in the tray for Project 1999 sign-in.")
                 .on_disabled_hover_text(if quitting {
                     "Waiting for P99 Login Proxy to quit."
                 } else if available {
-                    "Unavailable offline"
+                    "Offline viewer skips sign-in and does not use the proxy."
                 } else {
                     "No P99 Login Proxy download is available for this system."
                 })
@@ -484,14 +518,43 @@ impl Session {
                     self.finish_proxy(Err(error));
                 }
             }
-            if self.use_sso && !available && ui.button("Turn off proxy").clicked() {
-                self.turn_off_proxy();
+            if self.use_sso && !available {
+                if ui.button("Turn off proxy").clicked() {
+                    self.turn_off_proxy();
+                }
+            } else if let Some((label, color)) = self.proxy_status(quitting) {
+                ui.add(egui::Label::new(egui::RichText::new(label).color(color)).truncate())
+                    .on_hover_text("This shows whether the proxy is running. Check sign-in in its tray menu.");
             }
+            });
             #[cfg(target_os = "macos")]
             ui.small(
                 "Choose this EQ folder in the proxy on first use. Mac proxy settings are shared.",
             );
         });
+    }
+
+    fn proxy_status(&self, quitting: bool) -> Option<(&'static str, egui::Color32)> {
+        if self.offline {
+            return Some(("Not used offline", MUTED));
+        }
+        if quitting {
+            return Some(("Stopping", MUTED));
+        }
+        if !self.use_sso {
+            return None;
+        }
+        if self.managed.is_some() {
+            return Some(("Starting", MUTED));
+        }
+        if self.proxy_child.is_some() {
+            return Some(("Running", MINT));
+        }
+        Some(match self.other_proxy.as_ref().map(|p| p.running) {
+            Some(Some(true)) => ("Running", MINT),
+            Some(None) => ("Status unavailable", MUTED),
+            _ => ("Starts on launch", MUTED),
+        })
     }
 
     fn launch_ui(&mut self, ui: &mut Ui) {
@@ -567,7 +630,7 @@ impl Session {
                         return;
                     }
                     self.transfer_editor = crate::transfer_limits::play_menu(ui, previous);
-                    if ui.button("Refresh downloads").clicked() {
+                    if ui.button("Refresh download list").on_hover_text("Check which downloads are available. This leaves installed files unchanged.").clicked() {
                         action = Action::Refresh;
                         ui.close();
                     }
@@ -586,11 +649,11 @@ impl Session {
                             self.message = Some(format!("Could not save licenses. {error}"));
                         }
                     }
-                    if ui.button("Change game folder").clicked() {
+                    if ui.button("Switch game folder").on_hover_text("Choose another existing EverQuest installation.").clicked() {
                         action = Action::Change;
                         ui.close();
                     }
-                    if ui.button("Install another copy").clicked() {
+                    if ui.button("Install another copy").on_hover_text("Set up a new Titanium installation in a different folder.").clicked() {
                         action = Action::Install;
                         ui.close();
                     }

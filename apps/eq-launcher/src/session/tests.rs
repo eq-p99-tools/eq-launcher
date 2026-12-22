@@ -32,7 +32,11 @@ fn truncated_install_path_shows_one_full_tooltip() {
         .shapes
         .iter()
         .find_map(|s| match &s.shape {
-            egui::Shape::Text(t) if t.galley.elided => Some(t.visual_bounding_rect().center()),
+            egui::Shape::Text(t)
+                if t.galley.text().contains('…') && t.galley.text().ends_with("name") =>
+            {
+                Some(t.visual_bounding_rect().center())
+            }
             _ => None,
         })
         .expect("the fixture must truncate the installation path");
@@ -100,6 +104,29 @@ fn proxy_choice_preserves_play_layout_and_has_no_setup_dialog() {
     };
     let before = frame(&mut session, false);
     assert_eq!(before, frame(&mut session, true));
+    session.finish_proxy(Ok(None));
+    assert_eq!(session.proxy_status(false), Some(("Running", MINT)));
+    assert_eq!(before, frame(&mut session, true));
+    session.other_proxy.as_mut().unwrap().running = None;
+    assert_eq!(
+        session.proxy_status(false),
+        Some(("Status unavailable", MUTED))
+    );
+    assert_eq!(before, frame(&mut session, true));
+    session.other_proxy.as_mut().unwrap().running = Some(false);
+    assert_eq!(
+        session.proxy_status(false),
+        Some(("Starts on launch", MUTED))
+    );
+    assert_eq!(before, frame(&mut session, true));
+    session.turn_off_proxy();
+    assert!(session.other_proxy.is_none());
+    assert_eq!(before, frame(&mut session, false));
+    session.offline = true;
+    assert_eq!(
+        session.proxy_status(false),
+        Some(("Not used offline", MUTED))
+    );
     assert_eq!(before, frame(&mut session, false));
     assert!(session.game.is_none() && session.proxy_child.is_none());
 }
@@ -324,10 +351,23 @@ fn escape_precedes_completed_proxy_setup_and_prevents_launch() {
 
 #[test]
 fn ma_warning_precedes_download_and_escape_keeps_current_client() {
+    for (selection, action) in [
+        (ClientSelection::Install, "Accept and install"),
+        (ClientSelection::Managed, "Accept and use"),
+        (
+            ClientSelection::Local("local.exe".into(), false),
+            "Accept and use",
+        ),
+    ] {
+        assert_warning(selection, action);
+    }
+}
+
+fn assert_warning(selection: ClientSelection, action: &str) {
     let ctx = egui::Context::default();
     theme(&ctx);
     let mut s = Session::default();
-    s.select_ma(ClientSelection::Managed);
+    s.select_ma(selection);
     let mut frame = |events| {
         ctx.run_ui(
             egui::RawInput {
@@ -342,7 +382,7 @@ fn ma_warning_precedes_download_and_escape_keeps_current_client() {
     frame(vec![]).textures_delta.clear();
     let out = frame(vec![]);
     for text in [
-        "I accept the risk",
+        action,
         "Do not assume",
         "in no way responsible",
         "characters or accounts",

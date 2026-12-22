@@ -475,10 +475,16 @@ pub fn preview_current(
         .filter(|file| matches!(file.kind, Kind::Map | Kind::Skin) && eligible(file))
         .map(|file| (file.path.as_str(), file.size, file.sha256.as_str()))
         .collect();
+    let selected = match options.signed {
+        Some(release) => {
+            crate::manifest::detect::protect_managed_graphics(target, release.manifest(), selected)?
+        }
+        None => std::borrow::Cow::Borrowed(selected),
+    };
     preview_impl(
         target,
         staging_parent,
-        selected,
+        &selected,
         available,
         control,
         config,
@@ -501,6 +507,18 @@ pub struct UpdateOptions<'a> {
 /// Only native graphics packs and their top-level stock counterparts can
 /// opt into this repair. The regular plan still checks every selected size,
 /// digest and kind against the same catalog before requesting any bytes.
+/// A hint for the scan screen only. The repair preview must still check
+/// the authenticated catalog, installed bytes, user rules and managed files.
+pub fn can_offer_replacement(file: &Entry, signed: bool) -> bool {
+    eligible(file) && (super::replaceable(file) || (signed && graphics_source(file).is_some()))
+}
+
+fn graphics_source(file: &Entry) -> Option<&str> {
+    let (id, relative) = file.path.strip_prefix("graphics/packs/")?.split_once('/')?;
+    (file.kind == Kind::Skin && id == file.component && crate::packs::validate_pack_id(id).is_ok())
+        .then_some(relative)
+}
+
 pub(super) fn graphics_paths(signed: &[u8], available: &[Entry]) -> Result<HashSet<String>> {
     ensure!(
         catalog::parse(signed)?.available() == available,
@@ -508,14 +526,7 @@ pub(super) fn graphics_paths(signed: &[u8], available: &[Entry]) -> Result<HashS
     );
     let mut paths = HashSet::new();
     for file in available {
-        if file.kind == Kind::Skin
-            && let Some((id, relative)) = file
-                .path
-                .strip_prefix("graphics/packs/")
-                .and_then(|p| p.split_once('/'))
-            && id == file.component
-            && crate::packs::validate_pack_id(id).is_ok()
-        {
+        if let Some(relative) = graphics_source(file) {
             paths.insert(file.path.clone());
             if !relative.contains('/') {
                 paths.insert(relative.to_owned());

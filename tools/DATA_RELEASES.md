@@ -8,7 +8,7 @@ A data release cannot authorize MA Client updates.
 ## Pause and restore download options
 
 The launcher checks three independent signed lists at startup and when
-the player chooses **More → Refresh downloads** on Play.
+the player chooses **More → Refresh download list** on Play.
 
 | Control | File in eq-launcher-data | Field to set to false |
 | --- | --- | --- |

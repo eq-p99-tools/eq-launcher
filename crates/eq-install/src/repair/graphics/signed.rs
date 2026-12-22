@@ -187,8 +187,20 @@ pub fn preview_pack(
     pack: Option<&str>,
     control: &Control<'_>,
 ) -> Result<Plan> {
+    preview_install(target, data, pack, &[], control)
+}
+
+/// Include missing named assets in the same review as a Titanium switch.
+/// Both the primary download and the legacy replacement must be signed.
+pub fn preview_install(
+    target: &Path,
+    data: &Release,
+    pack: Option<&str>,
+    downloads: &[Entry],
+    control: &Control<'_>,
+) -> Result<Plan> {
     data.recheck(control)?;
-    let (plan, profile, archives) = pack_plan(target, data.manifest(), pack, control)?;
+    let (plan, profile, archives) = pack_plan(target, data.manifest(), pack, downloads, control)?;
     Ok(bind(plan, data, profile, archives))
 }
 
@@ -196,17 +208,44 @@ fn pack_plan(
     target: &Path,
     bytes: &[u8],
     pack: Option<&str>,
+    downloads: &[Entry],
     control: &Control<'_>,
 ) -> Result<(Plan, String, Vec<Archive>)> {
     check_cancel(control)?;
     let root = Root::open(target)?;
     let profile = detect(&root, bytes, control)?;
     let mut extras = Vec::new();
+    let mut pending = BTreeMap::new();
     if let Some(id) = pack {
         packs::validate_pack_id(id)?;
         extras.push(format!("legacy-{id}"));
+        let prefix = format!("graphics/packs/{id}/");
+        for file in downloads.iter().filter(|e| e.path.starts_with(&prefix)) {
+            ensure!(
+                pending.insert(file.path.as_str(), file).is_none(),
+                "Duplicate graphics download"
+            );
+        }
+        if !pending.is_empty() {
+            let primary = manifest::profiles(bytes)?
+                .into_iter()
+                .next()
+                .context("Missing primary profile")?;
+            let selected = manifest::resolve(bytes, &primary, &[id.to_owned()])?;
+            let verified = selected
+                .files
+                .iter()
+                .filter(|e| {
+                    e.component == id
+                        && e.kind == Kind::Skin
+                        && pending.get(e.path.as_str()) == Some(e)
+                })
+                .count();
+            ensure!(verified == pending.len(), "Unexpected graphics download");
+        }
     }
-    let (plan, archives) = preview_detected(&root, None, bytes, &profile, &extras, control)?;
+    let (plan, archives) =
+        preview_detected(&root, None, bytes, &profile, &extras, &pending, control)?;
     ensure!(
         selected_pack(&archives) == pack,
         "Graphics pack is unavailable for this installation"
@@ -258,7 +297,15 @@ fn preview_profile(
         detect(&root, bytes, control)? == profile,
         "Select the graphics profile that matches this installation"
     );
-    preview_detected(&root, donor, bytes, profile, extras, control)
+    preview_detected(
+        &root,
+        donor,
+        bytes,
+        profile,
+        extras,
+        &BTreeMap::new(),
+        control,
+    )
 }
 
 fn preview_detected(
@@ -267,12 +314,13 @@ fn preview_detected(
     bytes: &[u8],
     profile: &str,
     extras: &[String],
+    downloads: &BTreeMap<&str, &Entry>,
     control: &Control<'_>,
 ) -> Result<(Plan, Vec<Archive>)> {
     check_cache(root)?;
     let changes = manifest::texture_changes(bytes, profile, extras)?;
     ensure!(!changes.is_empty(), "Missing graphics profile");
-    let plan = preview(&root.path, donor, &changes, control)?;
+    let plan = preview_with_downloads(&root.path, donor, &changes, downloads, control)?;
     let switching = plan
         .switches
         .iter()
@@ -355,6 +403,30 @@ fn verify_files(
 }
 
 impl Selection {
+    // A download can take minutes. Revalidate even untouched archives and
+    // their originals before the first cache or journal write. Switches and
+    // their cache sources are checked by the caller against the same plan.
+    pub(super) fn recheck(&self, plan: &Plan, control: &Control<'_>) -> Result<()> {
+        let target = &plan.target;
+        check_cache(target)?;
+        self.preflight(target, control)?;
+        let switching: HashSet<_> = plan.switches.iter().map(|s| &s.stock.path).collect();
+        let names = names_in(&target.path, &[CACHE], true)?;
+        for archive in &self.archives {
+            check_cancel(control)?;
+            let path = &archive.stock.path;
+            ensure!(names.contains(path), "Missing active archive {path}");
+            if !switching.contains(path) {
+                verify(target, &archive.desired, control)?;
+                if archive.desired != archive.stock || has_original(target, &archive.stock) {
+                    verify_backup(target, &archive.stock, control)?;
+                }
+            }
+            single_link(&target.path.join(path))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn archive_count(&self) -> usize {
         self.archives.len()
     }

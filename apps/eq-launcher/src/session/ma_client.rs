@@ -41,6 +41,7 @@ impl Local {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Trigger {
     Startup,
+    Install,
     Switch,
     Launch,
 }
@@ -80,8 +81,14 @@ fn check(
         match trigger {
             Trigger::Startup => return Ok(Outcome::Skip),
             Trigger::Launch => anyhow::bail!("Select MA Client to install it first."),
-            Trigger::Switch => (),
+            Trigger::Switch => anyhow::bail!("MA Client is no longer installed. Select it again."),
+            Trigger::Install => (),
         }
+    } else {
+        ensure!(
+            trigger != Trigger::Install,
+            "MA Client is already installed. Select it again."
+        );
     }
     ensure!(
         !control.cancel.load(Ordering::Relaxed),
@@ -270,8 +277,8 @@ impl Dialog {
             trigger: Some(trigger),
             ..Self::default()
         };
-        let title = if trigger == Trigger::Switch {
-            "Setting up MA Client…"
+        let title = if trigger == Trigger::Install {
+            "Installing MA Client…"
         } else {
             "Checking MA Client…"
         };
@@ -594,7 +601,11 @@ mod tests {
         }
         let out = frame(s, ctx, vec![]);
         assert!(s.native.is_none() && !s.active() && s.proxy_child.is_none());
-        frame(s, ctx, click(&out, "I accept the risk"));
+        let label = match s.selection {
+            Some(super::super::ClientSelection::Install) => "Accept and install",
+            _ => "Accept and use",
+        };
+        frame(s, ctx, click(&out, label));
     }
 
     #[test]
@@ -775,7 +786,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_client_only_checks_on_switch_and_cancellation_precedes_check() {
+    fn missing_client_only_checks_after_install_consent_and_cancellation_precedes_check() {
         let cancel = AtomicBool::new(false);
         let control = Control {
             cancel: &cancel,
@@ -787,9 +798,19 @@ mod tests {
             Ok(Outcome::Skip)
         ));
         assert!(check(Trigger::Launch, None, &control, skip).is_err());
+        assert!(check(Trigger::Switch, None, &control, skip).is_err());
+        assert!(
+            check(
+                Trigger::Install,
+                Some((asset("1.0.0"), "existing.exe".into())),
+                &control,
+                skip,
+            )
+            .is_err()
+        );
         let mut requested = false;
         assert!(
-            check(Trigger::Switch, None, &control, || {
+            check(Trigger::Install, None, &control, || {
                 requested = true;
                 anyhow::bail!("offline")
             })
@@ -797,7 +818,7 @@ mod tests {
         );
         assert!(requested);
         cancel.store(true, Ordering::Relaxed);
-        assert!(check(Trigger::Switch, None, &control, skip).is_err());
+        assert!(check(Trigger::Install, None, &control, skip).is_err());
     }
 
     #[test]

@@ -128,9 +128,7 @@ pub fn storage(
             Stage::StageCabinets => "installer archives",
             Stage::Install => "installation",
         };
-        let path = volume.directory.display().to_string();
-        let label = display_path(&path);
-        ui.add(egui::Label::new(RichText::new(label).color(MUTED)).truncate());
+        short_path(ui, &volume.directory);
         ui.colored_label(
             MINT,
             format!(
@@ -148,6 +146,74 @@ pub fn display_path(path: &str) -> String {
         Some(share) => format!(r"\\{share}"),
         None => path.strip_prefix(r"\\?\").unwrap_or(path).to_owned(),
     }
+}
+
+/// Preserve the destination and as much of the drive/parent as will fit.
+fn fit_path(text: &str, fits: impl Fn(&str) -> bool) -> String {
+    if fits(text) {
+        return text.into();
+    }
+    let chars = text.chars().collect::<Vec<_>>();
+    let leaf = text
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .chars()
+        .count();
+    let (mut low, mut high) = (0, chars.len());
+    let candidate = |n: usize| {
+        let end = (n * 2 / 3).max(leaf.min(n.saturating_sub(3)));
+        chars[..n - end]
+            .iter()
+            .chain([&'…'])
+            .chain(&chars[chars.len() - end..])
+            .collect::<String>()
+    };
+    while low + 1 < high {
+        let mid = (high + low) / 2;
+        if fits(&candidate(mid)) {
+            low = mid
+        } else {
+            high = mid
+        }
+    }
+    candidate(low)
+}
+
+pub fn short_path(ui: &mut Ui, path: &std::path::Path) -> egui::Response {
+    let text = display_path(&path.display().to_string());
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let width = ui.available_width();
+    let visible = fit_path(&text, |s| {
+        ui.painter()
+            .layout_no_wrap(s.into(), font.clone(), MUTED)
+            .size()
+            .x
+            <= width
+    });
+    let shortened = text != visible;
+    let response = ui.add(
+        egui::Label::new(RichText::new(visible).color(MUTED))
+            .truncate()
+            .show_tooltip_when_elided(false),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Label, response.enabled(), &text)
+    });
+    if shortened && ui.memory(|m| m.is_above_modal_layer(ui.layer_id())) {
+        response.on_hover_text(text)
+    } else {
+        response
+    }
+}
+
+#[test]
+fn path_shortening_preserves_drive_and_folder_across_unicode() {
+    let text = r"C:\Players\東京\Old installs\EverQuest";
+    let fits = |s: &str| s.chars().count() <= 17;
+    let label = fit_path(text, fits);
+    assert!(fits(&label) && label.starts_with("C:") && label.ends_with("EverQuest"));
+    assert_eq!(fit_path("short", fits), "short");
 }
 
 fn download_summary(
@@ -213,18 +279,22 @@ fn download_summary(
             ),
         );
     }
-    ui.collapsing("Files to install", |ui| {
-        let replacing: std::collections::HashSet<_> = modified.iter().map(|f| &f.path).collect();
-        let files = plan.additions();
-        review_files(ui, "planned files", files.len(), |index| {
-            let file = &files[index];
-            if replacing.contains(&file.path) {
-                format!("Replace  ·  {}", file.path)
-            } else {
-                file.path.clone()
-            }
-        });
-    });
+    ui.collapsing(
+        format!("Files to install ({})", plan.additions().len()),
+        |ui| {
+            let replacing: std::collections::HashSet<_> =
+                modified.iter().map(|f| &f.path).collect();
+            let files = plan.additions();
+            review_files(ui, "planned files", files.len(), |index| {
+                let file = &files[index];
+                if replacing.contains(&file.path) {
+                    format!("Replace  ·  {}", file.path)
+                } else {
+                    file.path.clone()
+                }
+            });
+        },
+    );
 }
 
 /// Constrain long lists to their own viewport and lay out only visible rows.
@@ -235,6 +305,13 @@ pub fn review_files(ui: &mut Ui, id: &str, count: usize, text: impl Fn(usize) ->
     let list_height = 150.;
     egui::ScrollArea::vertical()
         .id_salt(id)
+        .scroll_bar_visibility(
+            if count as f32 * (height + ui.spacing().item_spacing.y) > list_height {
+                egui::scroll_area::ScrollBarVisibility::AlwaysVisible
+            } else {
+                egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
+            },
+        )
         .min_scrolled_height(list_height)
         .max_height(list_height)
         .show_rows(ui, height, count, |ui, rows| {
@@ -267,6 +344,9 @@ pub fn pack_issues(ui: &mut Ui, preview: &crate::https_packs::Preview) {
         );
     } else if preview.unresolved().is_empty() {
         ui.colored_label(MINT, "Selected packs are already installed.");
+    }
+    if let Some(plan) = &preview.titanium {
+        plan.details(ui);
     }
     skipped_files(ui, preview.unresolved());
 }
@@ -377,9 +457,9 @@ pub fn transfer_fields(
                 }),
         )
         .labelled_by(speed.id)
-        .on_hover_text("Download speed in MB/s. Enter 0 for unlimited.");
+        .on_hover_text("Download speed in MB/s. Enter 0 for unlimited. Press Enter or finish dragging to save.");
     ui.add_space(8.);
-    let label = ui.label("Torrent peers");
+    let label = ui.label("Max torrent connections");
     let peers = ui
         .add_sized(
             [56., BUTTON_HEIGHT],
@@ -388,7 +468,7 @@ pub fn transfer_fields(
                 .update_while_editing(false),
         )
         .labelled_by(label.id)
-        .on_hover_text("Maximum simultaneous torrent connections.");
+        .on_hover_text("Press Enter or finish dragging to save. Changes apply to new transfers.");
     [rate, peers]
         .into_iter()
         .any(|r| r.drag_stopped() || r.changed() && !r.dragged())
@@ -652,16 +732,16 @@ pub fn folder(ui: &mut Ui, label: &str, path: &mut Option<PathBuf>) -> bool {
     field(ui, label, |ui| {
         ui.horizontal(|ui| {
             let space = (ui.available_width() - 100. - ui.spacing().item_spacing.x).max(80.);
-            let text = path.as_ref().map_or_else(
-                || "Choose a folder".to_string(),
-                |p| p.display().to_string(),
-            );
             ui.allocate_ui_with_layout(
                 egui::vec2(space, BUTTON_HEIGHT),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
                     ui.set_min_width(space);
-                    ui.add(egui::Label::new(RichText::new(text).color(MUTED)).truncate());
+                    if let Some(path) = path.as_deref() {
+                        short_path(ui, path);
+                    } else {
+                        ui.colored_label(MUTED, "Choose a folder");
+                    }
                 },
             );
             if ui

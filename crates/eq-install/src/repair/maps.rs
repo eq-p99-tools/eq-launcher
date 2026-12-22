@@ -199,8 +199,20 @@ pub fn preview(
     pack: Option<&str>,
     control: &Control<'_>,
 ) -> Result<Plan> {
+    preview_install(root, data, pack, &[], control)
+}
+
+/// Preview an activation alongside the approved list of missing downloads.
+/// Only an exact signed source can be deferred, never a destination or backup.
+pub fn preview_install(
+    root: &Path,
+    data: &Release,
+    pack: Option<&str>,
+    downloads: &[Entry],
+    control: &Control<'_>,
+) -> Result<Plan> {
     data.recheck(control)?;
-    let mut plan = review(root, data.manifest(), pack, control, || {
+    let mut plan = review(root, data.manifest(), pack, downloads, control, || {
         data.previous_packs()
     })?;
     plan.release = Some(data.clone());
@@ -211,6 +223,7 @@ fn review(
     root: &Path,
     bytes: &[u8],
     pack: Option<&str>,
+    downloads: &[Entry],
     control: &Control<'_>,
     history: impl FnOnce() -> Vec<Entry>,
 ) -> Result<Plan> {
@@ -282,6 +295,8 @@ fn review(
         changes: vec![],
         budgets: vec![],
     };
+    let pending: BTreeMap<_, _> = downloads.iter().map(|e| (&e.path, e)).collect();
+    ensure!(pending.len() == downloads.len(), "Duplicate pack download");
     let keys: BTreeSet<_> = existing.keys().chain(wanted.keys()).cloned().collect();
     for (i, key) in keys.iter().enumerate() {
         check_cancel(control)?;
@@ -337,7 +352,13 @@ fn review(
             (None, actual)
         };
         if let Some(file) = &after {
-            storage::verify(&plan.root, &file.path, Some(&stamp(file)), control).with_context(
+            let expected = if let Some(incoming) = pending.get(&file.path) {
+                ensure!(*incoming == file, "Unexpected map download {}", file.path);
+                None
+            } else {
+                Some(stamp(file))
+            };
+            storage::verify(&plan.root, &file.path, expected.as_ref(), control).with_context(
                 || {
                     format!(
                         "Install or repair {} before activating this map pack.",
@@ -379,17 +400,12 @@ fn review(
     Ok(plan)
 }
 
-/// Commit only after the caller approves this exact review. Reserve the game
-/// startup gate for the whole switch. A retry always requires a fresh preview.
-pub fn apply(plan: &Plan, control: &Control<'_>) -> Result<usize> {
+/// Validate both the reviewed targets and every source after installation
+/// without writing anything. A combined review can check maps before graphics.
+pub fn recheck(plan: &Plan, control: &Control<'_>) -> Result<()> {
     check_cancel(control)?;
-    if plan.changes.is_empty() {
-        return Ok(0);
-    }
     let root = &plan.root;
     root.check()?;
-    let _gate = graphics::startup_lock(&root.path)?;
-    let _graphics = graphics::launch_guard(&root.path)?;
     crate::play::check_idle(&root.path)?;
     if let Some(release) = &plan.release {
         release.recheck(control)?;
@@ -411,11 +427,26 @@ pub fn apply(plan: &Plan, control: &Control<'_>) -> Result<usize> {
         }
         if let Some(file) = &row.original {
             let path = storage::backup(file)?;
-            if !plan.backups.contains_key(&path) {
-                storage::verify(root, &path, Some(file), control)?;
-            }
+            let expected = (!plan.backups.contains_key(&path)).then_some(file);
+            storage::verify(root, &path, expected, control)?;
         }
     }
+    check_cancel(control)?;
+    storage::check_state(root, plan.prior.as_ref())
+}
+
+/// Commit only after the caller approves this exact review. Reserve the game
+/// startup gate for the whole switch. A retry always requires a fresh preview.
+pub fn apply(plan: &Plan, control: &Control<'_>) -> Result<usize> {
+    check_cancel(control)?;
+    if plan.changes.is_empty() {
+        return Ok(0);
+    }
+    let root = &plan.root;
+    root.check()?;
+    let _gate = graphics::startup_lock(&root.path)?;
+    let _graphics = graphics::launch_guard(&root.path)?;
+    recheck(plan, control)?;
     for (backup, (source, file)) in &plan.backups {
         storage::publish(root, backup, None, source, file, control)?;
     }

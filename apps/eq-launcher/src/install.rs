@@ -29,6 +29,36 @@ pub enum Action {
     Stay,
 }
 
+fn media_summary(source: &Source) -> &'static str {
+    match source {
+        Source::Archive => "Titanium from Internet Archive",
+        Source::Isos(_) => "Titanium from 5 local ISOs",
+        Source::Cds(_) => "Titanium from 5 CDs",
+        Source::Zip(_) => "Titanium from a local ZIP",
+    }
+}
+
+fn download_summary(plan: &Plan) -> String {
+    let bytes = plan.download_bytes();
+    if bytes == 0 {
+        return "None needed".into();
+    }
+    let items = match plan.source() {
+        Source::Archive if bytes > titanium::ZIP_SIZE => "Titanium and Project 1999 files",
+        Source::Archive => "Titanium only",
+        _ => "Project 1999 files only",
+    };
+    format!("{} · {items}", capacity(bytes))
+}
+
+fn cancel_hint(archive: bool) -> &'static str {
+    if archive {
+        "Retry in the same folder to reuse any saved download."
+    } else {
+        "You can start again later with the same discs."
+    }
+}
+
 struct DiscPrompt {
     number: usize,
     reason: Option<String>,
@@ -130,7 +160,7 @@ impl Worker {
         if let Some(reason) = &prompt.reason {
             ui.colored_label(GOLD, reason);
         }
-        ui.label("Wait for the disc to mount. Choose its root folder if the location changed.");
+        ui.label("Wait for the disc to appear. If the drive changed, choose it below.");
         folder(ui, "Disc drive", &mut self.drive);
         let label = if prompt.reason.is_some() {
             "Retry disc"
@@ -343,7 +373,7 @@ impl Wizard {
                     }
                     if choice(ui, matches!(self.media, Media::Isos(_)), "Local ISOs")
                         .on_hover_text(
-                            "Select one ISO to find the others in its folder, or select all five.",
+                            "Choose one disc image to find the other four in the same folder, or select all five.",
                         )
                         .clicked()
                         && let Some(paths) = rfd::FileDialog::new()
@@ -368,7 +398,7 @@ impl Wizard {
                         ui.colored_label(
                             MUTED,
                             format!(
-                                "Disc images up to {}. Retry in the same folder to resume.",
+                                "Up to {}. Retry in the same folder to resume.",
                                 capacity(titanium::ZIP_SIZE)
                             ),
                         )
@@ -382,6 +412,12 @@ impl Wizard {
                         });
                     }
                     Media::Choose | Media::Cds(_) => (),
+                }
+                if !matches!(self.media, Media::Cds(_) | Media::Isos(_)) {
+                    ui.colored_label(
+                        MUTED,
+                        "For local ISOs, choose one file to find the rest in its folder.",
+                    );
                 }
             });
             if let Media::Cds(drive) = &mut self.media
@@ -407,25 +443,24 @@ impl Wizard {
                     self.message = None;
                 }
                 if let Some(parent) = &self.parent {
-                    let path = parent.join(&self.name).display().to_string();
-                    ui.add(egui::Label::new(egui::RichText::new(path).color(MUTED)).truncate());
+                    short_path(ui, &parent.join(&self.name));
                 } else {
                     ui.colored_label(MUTED, "Setup stops if this folder already exists.");
                 }
             });
             ui.separator();
             field(ui, "Server files", |ui| {
-                if ui.add_enabled(self.release.is_some(), egui::Checkbox::new(&mut self.p99, "Include P99 Files"))
+                if ui.add_enabled(self.release.is_some(), egui::Checkbox::new(&mut self.p99, "Include Project 1999 files"))
                     .on_disabled_hover_text("The current file list has no P99 download.")
                     .on_hover_text("Install the Project 1999 server files with the game. Clear for stock Titanium.")
                     .changed() {
                     self.message = None;
                 }
-                ui.collapsing("Profiles and requirements", |ui| {
+                ui.collapsing("Setup requirements", |ui| {
                     ui.label("Use a matching five-disc Titanium set you’re authorized to install. For CDs, start with disc 1 and swap discs when prompted.");
-                    ui.label("Project 1999 needs the P99 files. For stock Titanium, clear the checkbox. You can add packs later in Files & packs.");
+                    ui.label("Leave Project 1999 checked to play there. Clear it for the original Titanium files. You can add packs later in Files & packs.");
                     ui.label("Titanium Client needs Windows or Wine. Offline viewing with MA Client needs no server files.");
-                    ui.colored_label(MUTED, "Quarm needs TAKP media. This installer supports neither TAKP nor RoF2.");
+                    ui.colored_label(MUTED, "Quarm requires TAKP. This installer supports Titanium only.");
                 });
             });
         });
@@ -436,7 +471,7 @@ impl Wizard {
         } else if matches!(&self.media,Media::Isos(paths) if paths.len()!=5) {
             Some("Couldn’t find a full set. Select all five ISOs together.")
         } else if self.parent.is_none() {
-            Some("Choose a parent folder to continue.")
+            Some("Choose where to create the game folder.")
         } else if self.name.is_empty() {
             Some("Enter a new folder name.")
         } else {
@@ -473,7 +508,7 @@ impl Wizard {
                 "Remove the {} partial ZIP and its checkpoint from this folder.",
                 capacity(review.bytes())
             ));
-            ui.add(egui::Label::new(review.cache_directory().display().to_string()).truncate());
+            short_path(ui, review.cache_directory());
             ui.label("Setup will need to download the ZIP again. Local media stays untouched.");
             ui.horizontal(|ui| {
                 let cancel = ui.button("Cancel");
@@ -519,7 +554,8 @@ impl Wizard {
                 .show(ui, |ui| {
                     form_card(ui, |ui| {
                         field(ui, "Installing", |ui| {
-                            ui.label("EverQuest Titanium (game and Titanium Client)");
+                            ui.label(media_summary(plan.source()));
+                            ui.colored_label(MUTED, "Includes the game and Titanium Client");
                             if let Some(version) = plan.p99_version() {
                                 ui.label(format!("Project 1999 files (v{version})"));
                             }
@@ -543,10 +579,8 @@ impl Wizard {
                                     capacity(download)
                                 ));
                                 ui.checkbox(&mut self.discard_saved, "Discard the saved ZIP instead of installing");
-                            } else if download > 0 {
-                                ui.label(capacity(download));
                             } else {
-                                ui.label("None");
+                                ui.label(download_summary(plan));
                             }
                         });
                         let budget = plan.budget();
@@ -627,8 +661,13 @@ impl Wizard {
                 }
                 if stopping {
                     ui.label("Cancelling and cleaning up temporary files…");
-                } else if ui.button("Cancel installation").clicked() {
-                    worker.stop.store(true, Ordering::Relaxed);
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Cancel installation").clicked() {
+                            worker.stop.store(true, Ordering::Relaxed);
+                        }
+                        ui.colored_label(MUTED, cancel_hint(matches!(self.media, Media::Archive)));
+                    });
                 }
                 let history = worker.progress.lock().unwrap().clone();
                 history.draw(ui);
@@ -644,7 +683,10 @@ impl Wizard {
                 self.installed = Some(path);
             }
             Err(_) if worker.stop.load(Ordering::Relaxed) => {
-                self.message = Some("Installation cancelled.".into())
+                self.message = Some(format!(
+                    "Installation cancelled. {}",
+                    cancel_hint(matches!(self.media, Media::Archive))
+                ))
             }
             Err(err) => self.message = Some(format!("Setup stopped. {err:#}")),
         }
@@ -671,12 +713,12 @@ impl Wizard {
             if let Some(path) = &self.installed {
                 card(ui, |ui| {
                     ui.colored_label(MINT, "Installation complete");
-                    ui.label(display_path(&path.display().to_string()));
+                    short_path(ui, path);
                     ui.horizontal_wrapped(|ui| {
-                        if primary(ui, "Continue to Play & SSO", true) {
+                        if primary(ui, "Continue to Play", true) {
                             action = Action::Play(path.clone());
                         }
-                        if ui.button("Verify installed files").clicked() {
+                        if ui.button("Verify again (optional)").clicked() {
                             action = Action::Verify(path.clone());
                         }
                     });

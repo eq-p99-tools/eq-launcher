@@ -170,6 +170,70 @@ fn detected(files: &[Entry], matches: impl Fn(&Entry) -> bool) -> bool {
         && files.iter().filter(|e| matches(e)).count() >= files.len() - allowed_misses(files)
 }
 
+/// Read the receipt after a switch, even when the folder is shared with MA.
+/// It can name a signed projection for inspection and prevent stock repairs.
+/// It cannot supply paths, hashes or permission to install replacements.
+pub(crate) fn managed_graphics(
+    root: &Path,
+    json: &[u8],
+    selected: &Selection,
+) -> Result<BTreeMap<String, Entry>> {
+    let Ok(Some(id)) = crate::repair::graphics::active_pack(root) else {
+        return Ok(BTreeMap::new());
+    };
+    let doc = Manifest::parse(json)?;
+    let legacy = format!("legacy-{id}");
+    if doc.generation != selected.generation
+        || doc.revision != selected.revision
+        || !doc.components.iter().any(|c| c.graphics && c.id == legacy)
+        || !doc
+            .profiles
+            .iter()
+            .any(|p| p.executable == "original" && p.optional.contains(&legacy))
+    {
+        return Ok(BTreeMap::new());
+    }
+    // Preserve selection scope, imported projections and P99's ownership.
+    // A named cache file is always inspected and repaired independently.
+    let stock: BTreeSet<_> = selected
+        .files
+        .iter()
+        .filter(|e| {
+            e.kind == Kind::Required
+                && !super::p99_version(&e.component)
+                && !e.component.starts_with("legacy-")
+                && !e.path.contains('/')
+                && e.path.ends_with(".s3d")
+        })
+        .map(|e| e.path.as_str())
+        .collect();
+    Ok(doc
+        .files
+        .into_iter()
+        .filter(|e| {
+            e.component == legacy && e.kind == Kind::Required && stock.contains(e.path.as_str())
+        })
+        .map(|e| (e.path.clone(), e))
+        .collect())
+}
+
+/// Drop only loose destinations from stock proposals. Never copy entries
+/// from the display projection into a writable selection.
+pub(crate) fn protect_managed_graphics<'a>(
+    root: &Path,
+    json: &[u8],
+    selected: &'a Selection,
+) -> Result<std::borrow::Cow<'a, Selection>> {
+    let active = managed_graphics(root, json, selected)?;
+    if active.is_empty() {
+        return Ok(std::borrow::Cow::Borrowed(selected));
+    }
+    let mut filtered = selected.clone();
+    filtered.files.retain(|e| !active.contains_key(&e.path));
+    filtered.excluded.extend(active.into_keys());
+    Ok(std::borrow::Cow::Owned(filtered))
+}
+
 /// Identify optional components using their own paths, sizes and SHA-256
 /// hashes only. Call on a worker with a verified catalog and an idle tree.
 pub fn packs(
@@ -306,6 +370,69 @@ mod tests {
                 progress: &|_, _| {},
             },
         )
+    }
+
+    #[test]
+    fn active_titanium_graphics_are_checked_in_place_and_never_repaired_as_stock() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let json = fixture()?;
+        let selected = crate::manifest::resolve(&json, "primary", &["sharp".into()])?;
+        let control = Control {
+            cancel: &AtomicBool::new(false),
+            progress: &|_, _| {},
+        };
+        let inspect = || -> Result<State> {
+            let (report, _) =
+                scan::inspect_for_review_with_packs(root, selected.clone(), Some(&json), &control)?;
+            Ok(report
+                .findings
+                .iter()
+                .find(|f| f.path == "classic.s3d")
+                .unwrap()
+                .state)
+        };
+        let loose = root.join("classic.s3d");
+        let receipt = root.join(".eq-launcher-graphics/last-pack.json");
+        fs::create_dir(root.join(".eq-launcher-graphics"))?;
+        fs::write(&loose, b"sharp")?;
+        // Selecting a cached pack is not the same as applying it.
+        assert_eq!(inspect()?, State::SizeMismatch);
+        fs::write(&receipt, br#"{"version":1,"pack":"sharp"}"#)?;
+        assert_eq!(inspect()?, State::Verified);
+        fs::write(&loose, b"edits")?;
+        assert_eq!(inspect()?, State::HashMismatch);
+        fs::remove_file(&loose)?;
+        assert_eq!(inspect()?, State::Missing);
+        let protected = protect_managed_graphics(root, &json, &selected)?;
+        assert!(protected.files.iter().all(|e| e.path != "classic.s3d"));
+        assert!(
+            protected
+                .files
+                .iter()
+                .any(|e| e.path == "graphics/packs/sharp/classic.s3d")
+        );
+        assert_eq!(selected.files.len(), protected.files.len() + 1);
+
+        // Authoritative server files and imported projections take precedence.
+        for component in ["p99-v62", "legacy-other"] {
+            let mut prior = selected.clone();
+            prior
+                .files
+                .iter_mut()
+                .find(|e| e.path == "classic.s3d")
+                .unwrap()
+                .component = component.into();
+            assert!(managed_graphics(root, &json, &prior)?.is_empty());
+        }
+        fs::write(&receipt, br#"{"version":1,"pack":null}"#)?;
+        fs::write(&loose, b"base")?;
+        assert_eq!(inspect()?, State::Verified);
+        assert_eq!(
+            protect_managed_graphics(root, &json, &selected)?.as_ref(),
+            &selected
+        );
+        Ok(())
     }
 
     #[test]

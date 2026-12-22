@@ -36,6 +36,9 @@ enum Tab {
 
 pub struct Review {
     rules: Result<Rules>,
+    repairable: BTreeSet<String>,
+    replaceable: BTreeSet<String>,
+    previous: BTreeMap<String, Vec<(u64, String)>>,
     expected: BTreeMap<String, Entry>,
     indices: BTreeSet<usize>,
     tab: Tab,
@@ -45,6 +48,9 @@ pub struct Review {
 impl Review {
     pub fn load(config: Result<PathBuf>, root: &Path, selection: Selection) -> Self {
         Self {
+            repairable: BTreeSet::new(),
+            replaceable: BTreeSet::new(),
+            previous: BTreeMap::new(),
             rules: config.and_then(|path| Rules::load(&path, root, &selection)),
             expected: selection
                 .files
@@ -55,6 +61,70 @@ impl Review {
             tab: Tab::Differences,
             message: None,
         }
+    }
+
+    pub fn limit_repairs(
+        &mut self,
+        bundle: Option<&crate::torrents::Bundle>,
+        control: &eq_install::Control<'_>,
+    ) {
+        use crate::torrents::Bundle;
+        let Some(bundle) = bundle else { return };
+        let Ok(release) = bundle.release(control) else {
+            return;
+        };
+        for entry in release.catalog().available() {
+            if self.expected.get(&entry.path).is_some_and(|expected| {
+                expected.kind == entry.kind
+                    && expected.sha256 == entry.sha256
+                    && expected.size == entry.size
+            }) {
+                self.repairable.insert(entry.path.clone());
+                if eq_install::repair::torrent::can_offer_replacement(
+                    entry,
+                    matches!(bundle, Bundle::Signed(_)),
+                ) {
+                    self.replaceable.insert(entry.path.clone());
+                }
+            }
+        }
+        if let Bundle::Signed(data) = bundle {
+            for entry in data.previous_packs() {
+                if matches!(entry.kind, eq_install::Kind::Map | eq_install::Kind::Skin)
+                    && self.repairable.contains(&entry.path)
+                {
+                    self.previous
+                        .entry(entry.path)
+                        .or_default()
+                        .push((entry.size, entry.sha256));
+                }
+            }
+        }
+    }
+
+    fn repair_counts(&self, differences: &[usize], report: &Report) -> (usize, usize) {
+        let mut standard = 0;
+        let mut edited = 0;
+        for &index in differences {
+            let f = &report.findings[index];
+            if !self.repairable.contains(&f.path) {
+                continue;
+            }
+            if f.state == State::Missing {
+                standard += 1;
+            } else if let Some(actual) = &f.actual {
+                if self.previous.get(&f.path).is_some_and(|known| {
+                    known
+                        .iter()
+                        .any(|(size, hash)| *size == actual.size && *hash == actual.sha256)
+                }) {
+                    standard += 1;
+                } else if self.replaceable.contains(&f.path) {
+                    edited += 1;
+                }
+            }
+        }
+        (standard, edited)
     }
 
     pub fn ignored(&self, f: &Finding) -> bool {
@@ -172,7 +242,8 @@ impl Review {
             .iter()
             .filter(|&&i| report.findings[i].actual.is_some())
             .count();
-        let has_differences = !different.is_empty();
+        let (standard, changed) = self.repair_counts(&different, report);
+        let unavailable = different.len() - standard - changed;
         ui.horizontal(|ui| {
             for (tab, name, count) in [
                 (Tab::Differences, "Differences", different.len()),
@@ -204,13 +275,25 @@ impl Review {
             ui.colored_label(GOLD, "Couldn’t load ignored changes.")
                 .on_hover_text(format!("{e:#}"));
         } else if can_select {
-            ui.colored_label(MUTED,if self.tab==Tab::Allowed {
-                "These files are kept as they are. Select files to check them again."
-            } else {
-                "Want to keep your edits? Ignore them here. We’ll flag them again if they change."
-            });
+            ui.colored_label(
+                MUTED,
+                if self.tab == Tab::Allowed {
+                    "These files are kept as they are. Select files to check them again."
+                } else {
+                    "Check the edits you want to ignore. We’ll flag them again if they change."
+                },
+            );
         }
         ui.separator();
+        if self.tab == Tab::Differences && unavailable > 0 && repair {
+            ui.colored_label(
+                MUTED,
+                format!(
+                    "{} can’t be repaired by torrent and will be left alone.",
+                    crate::file_count(unavailable)
+                ),
+            );
+        }
         let gap = ui.spacing().item_spacing.y;
         let available = (ui.available_height() - BUTTON_HEIGHT - 3. * gap - 1.).max(32.);
         let row_height = 26.;
@@ -232,6 +315,16 @@ impl Review {
                             Tab::Verified => "No matching files found.",
                         },
                     );
+                    if self.tab == Tab::Allowed {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Choose edits to keep in");
+                            if ui.link("Differences").clicked() {
+                                self.tab = Tab::Differences;
+                                self.indices.clear();
+                                self.message = None;
+                            }
+                        });
+                    }
                     return;
                 }
                 ui.spacing_mut().item_spacing.y = 3.;
@@ -257,13 +350,15 @@ impl Review {
                 if ui.add_enabled(!self.indices.is_empty(), button).clicked() {
                     action = Some(false);
                 }
-                if self.tab == Tab::Differences && ui.button(format!("Ignore all modified ({modified})")).clicked() {
+                if self.tab == Tab::Differences && ui.button(format!("Ignore all ({modified})")).clicked() {
                     action = Some(true);
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                preview = primary(ui, "Preview repair", repair && has_differences);
-                if modified > 0 && repair {
+                let count=standard + if *include_modified {changed} else {0};
+                let label=format!("Preview repair ({count})");
+                preview = primary(ui, &label, repair && count>0);
+                if changed > 0 && repair {
                     ui.checkbox(include_modified, "Include modified files")
                         .on_hover_text("Preview replacements for edited files too. Ignored changes will be kept.");
                 }

@@ -6,14 +6,47 @@ use super::*;
 pub(super) struct History {
     steps: Vec<Step>,
     finished: bool,
-    iso_copies: usize,
 }
 
 #[derive(Clone)]
 struct Step {
-    title: String,
+    title: &'static str,
+    disc: Option<Disc>,
     done: usize,
     total: usize,
+}
+
+#[derive(Clone, Copy)]
+enum Disc {
+    Local(usize),
+    Physical(usize),
+    Archive,
+}
+
+impl Disc {
+    fn progress(self, done: usize, total: usize) -> (usize, f32) {
+        let (number, within, size) = match self {
+            Self::Local(n) | Self::Physical(n) => (n, done as u64, total as u64),
+            Self::Archive => {
+                // The ZIP reader reports cumulative bytes. The five ISOs
+                // differ in size, so advance at each actual image boundary.
+                let mut remaining = done as u64;
+                let mut images = titanium::disc_image_sizes().into_iter().enumerate();
+                let Some((i, size)) = images.find(|(_, size)| {
+                    if remaining <= *size {
+                        return true;
+                    }
+                    remaining -= *size;
+                    false
+                }) else {
+                    return (5, 1.);
+                };
+                (i + 1, remaining, size)
+            }
+        };
+        let fraction = within as f32 / size.max(1) as f32;
+        (number, ((number - 1) as f32 + fraction) / 5.)
+    }
 }
 
 impl History {
@@ -25,23 +58,43 @@ impl History {
         if self.finished {
             return;
         }
-        let title = if stage == "Copying and checking local discs" {
-            // ISOs can be selected in any order. Count copies, not disc IDs.
-            self.iso_copies += 1;
-            format!("Copying and checking ISO {} of 5", self.iso_copies)
-        } else {
-            stage.to_owned()
+        let disc = match stage {
+            "Copying and checking local discs" => {
+                // Local images can be selected in any order.
+                let next = match self.steps.last().and_then(|s| s.disc) {
+                    Some(Disc::Local(n)) => (n + 1).min(5),
+                    _ => 1,
+                };
+                Some(Disc::Local(next))
+            }
+            "Extracting and verifying five discs" => Some(Disc::Archive),
+            _ => stage
+                .strip_prefix("Reading CD ")
+                .and_then(|s| s.strip_suffix(" of 5"))
+                .and_then(|n| n.parse().ok())
+                .filter(|n| (1..=5).contains(n))
+                .map(Disc::Physical),
         };
-        // Retrying a physical disc does not mean the last attempt succeeded.
+        let title = match (disc, stage) {
+            (Some(Disc::Physical(_)), _) => "Reading CDs",
+            (Some(_), _) => "Preparing disc images",
+            (_, "Reading disc cabinets") => "Reading installation files",
+            (_, "Checking ZIP integrity") => "Checking the Titanium download",
+            (_, "Verifying installation") => "Checking the installed game",
+            _ => stage,
+        };
+        // A repeated CD number is a retry, not a completed disc.
         if let Some(last) = self.steps.last_mut()
             && last.title == title
         {
+            last.disc = disc;
             last.done = 0;
             last.total = 0;
             return;
         }
         self.steps.push(Step {
             title,
+            disc,
             done: 0,
             total: 0,
         });
@@ -99,7 +152,7 @@ impl Step {
         ui.horizontal(|ui| {
             if active {
                 ui.add(egui::Spinner::new().size(18.).color(GOLD));
-                ui.strong(&self.title);
+                ui.strong(self.title);
             } else {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(18., 18.), egui::Sense::hover());
                 let c = rect.center();
@@ -110,17 +163,23 @@ impl Step {
                     .line_segment([c + egui::vec2(-5., -1.), joint], stroke);
                 ui.painter()
                     .line_segment([joint, c + egui::vec2(5., -4.)], stroke);
-                ui.colored_label(MUTED, &self.title);
+                ui.colored_label(MUTED, self.title);
             }
         });
-        if active && self.total > 0 {
+        if active && (self.total > 0 || self.disc.is_some()) {
+            let (fraction, amount) = if let Some(disc) = self.disc {
+                let (n, progress) = disc.progress(self.done, self.total);
+                (progress, format!("Disc {n} of 5"))
+            } else {
+                (self.done as f32 / self.total as f32, self.amount())
+            };
             ui.horizontal(|ui| {
                 ui.add(
-                    egui::ProgressBar::new(self.done as f32 / self.total as f32)
+                    egui::ProgressBar::new(fraction)
                         .desired_width((ui.available_width() - 172.).max(60.))
                         .show_percentage(),
                 );
-                ui.colored_label(MUTED, self.amount());
+                ui.colored_label(MUTED, amount);
             });
         } else {
             let fraction = if active { 0. } else { 1. };
@@ -148,21 +207,60 @@ mod tests {
     use super::*;
 
     #[test]
-    fn retries_reset_one_card_and_isos_keep_distinct_steps() {
+    fn local_discs_share_one_card_and_keep_other_steps() {
         let mut history = History::new();
         history.update(1, 2);
         assert!(history.steps.is_empty());
-        history.stage("Reading CD 1 of 5");
+        history.stage("Downloading Project 1999 files");
         history.update(1 << 20, 2 << 20);
         assert_eq!(history.steps[0].amount(), "1.0 / 2.0 MiB");
-        history.stage("Reading CD 1 of 5");
-        assert_eq!(history.steps.len(), 1);
-        assert_eq!(history.steps[0].total, 0);
-        for _ in 0..5 {
+        for i in 1..=5 {
             history.stage("Copying and checking local discs");
+            let disc = history.steps[1].disc.unwrap();
+            assert_eq!(disc.progress(0, 0), (i, (i - 1) as f32 / 5.));
+            history.update(1, 2);
+            assert_eq!(disc.progress(1, 2), (i, (i as f32 - 0.5) / 5.));
+            history.update(2, 2);
+            assert_eq!(disc.progress(2, 2), (i, i as f32 / 5.));
         }
-        assert_eq!(history.steps.len(), 6);
-        assert_eq!(history.steps[5].title, "Copying and checking ISO 5 of 5");
+        history.stage("Reading disc cabinets");
+        assert_eq!(history.steps.len(), 3);
+        assert_eq!(history.steps[1].title, "Preparing disc images");
+        assert_eq!(history.steps[2].title, "Reading installation files");
+    }
+
+    #[test]
+    fn physical_retry_only_resets_the_active_fifth() {
+        let mut history = History::new();
+        history.stage("Reading CD 1 of 5");
+        history.update(5, 5);
+        history.stage("Reading CD 2 of 5");
+        history.update(1, 2);
+        history.stage("Reading CD 2 of 5");
+        assert_eq!(history.steps.len(), 1);
+        let step = &history.steps[0];
+        assert_eq!(step.disc.unwrap().progress(step.done, step.total), (2, 0.2));
+    }
+
+    #[test]
+    fn archive_uses_equal_fifths_for_unequal_size_images() {
+        let mut history = History::new();
+        history.stage("Extracting and verifying five discs");
+        let disc = history.steps[0].disc.unwrap();
+        let sizes = titanium::disc_image_sizes();
+        let total = sizes.iter().sum::<u64>() as usize;
+        let mut done = 0;
+        for (index, size) in sizes.into_iter().enumerate() {
+            assert_eq!(
+                disc.progress(done + size as usize / 2, total),
+                (index + 1, (index as f32 + 0.5) / 5.)
+            );
+            done += size as usize;
+            assert_eq!(
+                disc.progress(done, total),
+                (index + 1, (index + 1) as f32 / 5.)
+            );
+        }
     }
 
     #[test]
@@ -203,7 +301,7 @@ mod tests {
         history.update(5, 10);
         frame(&history);
         let out = frame(&history);
-        assert!(visible(&out, "Verifying installation"));
+        assert!(visible(&out, "Checking the installed game"));
         assert!(visible(&out, "5 / 10 files"));
         assert!(!visible(&out, "Checking space"));
         history.finish();
@@ -211,7 +309,7 @@ mod tests {
         assert_eq!(history.steps.len(), 5);
         frame(&history);
         let out = frame(&history);
-        assert!(visible(&out, "Verifying installation"));
+        assert!(visible(&out, "Checking the installed game"));
         assert!(!visible(&out, "5 / 10 files"));
     }
 }

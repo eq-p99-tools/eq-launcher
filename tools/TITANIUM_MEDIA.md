@@ -1,13 +1,16 @@
 # Titanium disc reader checks
 
-Choose a new destination and clear **Include P99 Files** for a stock check.
+Choose a new destination and clear **Include Project 1999 files** for a stock check.
 **Internet Archive** retrieves a pinned ZIP over HTTPS. **Local ISOs** reads
-all five matching images without mounting them. **Physical CDs** reads one
+all five matching images without mounting them. Select one ISO to find its
+siblings or all five together if the set is ambiguous. **Physical CDs** reads one
 mounted root at a time. The launcher never runs the vendor installer. The
 pins identify a specific media set and do not establish publisher authenticity.
 
+Check that one progress bar covers all five discs, advancing 20% per disc.
 For a mounted-disc rehearsal, present disc 1 again when prompted for disc 2.
-Expect a retry, then supply discs 2–5 in order. The mount path can change.
+Expect a retry that preserves the completed first 20%, then supply discs 2–5
+in order. The mount path can change.
 Repeat with cancellation at the first swap and check the destination stays
 absent. For a completed stock install compare every path, size and SHA-256
 in `Titanium.inventory.json` against an independent reference. The game

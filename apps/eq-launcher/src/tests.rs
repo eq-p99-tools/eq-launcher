@@ -446,11 +446,7 @@ pub(super) fn assert_button_visible(out: &egui::FullOutput, size: egui::Vec2, la
 #[test]
 fn scrolling_long_reviews_moves_only_the_file_list() {
     use egui::{Event, MouseWheelUnit, TouchPhase, pos2, vec2};
-    for action in [
-        "Download and repair",
-        "Download and install",
-        "Apply changes",
-    ] {
+    for action in ["Repair 30 files", "Install", "Restore originals"] {
         let ctx = egui::Context::default();
         theme(&ctx);
         let frame = |count, events| {
@@ -515,10 +511,7 @@ fn scrolling_long_reviews_moves_only_the_file_list() {
 
 #[test]
 fn download_review_actions_stay_visible_after_shrinking() -> Result<()> {
-    for (packs, action) in [
-        (true, "Download and install"),
-        (false, "Download and repair"),
-    ] {
+    for (packs, action) in [(true, "Install"), (false, "Repair")] {
         let mut app = Launcher::new()?;
         let ctx = egui::Context::default();
         theme(&ctx);
@@ -823,21 +816,24 @@ fn keyboard_verifies_and_previews_repairs_with_one_folder() -> Result<()> {
         assert!(matches!(finish(&mut app), Outcome::Scanned(_, 0)));
         assert_eq!(app.screen(), Screen::Results);
         let results = frame(&mut app, &ctx, None);
-        assert_button_visible(&results, DEFAULT_SIZE, "Preview repair");
+        let preview_label = if recovery {
+            "Preview repair (0)"
+        } else {
+            "Preview repair (1)"
+        };
+        assert_button_visible(&results, DEFAULT_SIZE, preview_label);
         assert!(!results.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)
             if matches!(t.galley.text(),"Browse"|"Back to launcher") || t.galley.text().contains("Outside selection"))));
+        frame(&mut app, &ctx, Some(Key::Escape));
+        assert_eq!(app.screen(), Screen::Files);
+        activate(&mut app, "View last scan", 0);
+        assert_eq!(app.screen(), Screen::Results);
         if recovery {
             assert_eq!(app.unfinished, ["classic.dat"]);
-            activate(&mut app, "Preview repair", 0);
-            let Outcome::Torrent(preview) = finish(&mut app) else {
-                panic!()
-            };
-            assert!(preview.plan.replacements().is_empty());
-            assert!(app.ready_torrent().is_none());
             activate(&mut app, "Include modified files", 0);
-            assert!(app.include_damaged && app.output.is_none());
+            assert!(app.include_damaged && app.review.is_some());
         }
-        activate(&mut app, "Preview repair", 0);
+        activate(&mut app, "Preview repair (1)", 0);
         let Outcome::Torrent(preview) = finish(&mut app) else {
             panic!()
         };
@@ -853,8 +849,8 @@ fn keyboard_verifies_and_previews_repairs_with_one_folder() -> Result<()> {
             egui::Shape::Text(t) if t.galley.text() == name)
             })
         };
-        assert!(shows("Download and repair") && shows("Files to install"));
-        activate(&mut app, "Files to install", 0);
+        assert!(shows("Repair 1 file") && shows("Files to install (1)"));
+        activate(&mut app, "Files to install (1)", 0);
         for _ in 0..5 {
             frame(&mut app, &ctx, None);
         }
@@ -864,7 +860,7 @@ fn keyboard_verifies_and_previews_repairs_with_one_folder() -> Result<()> {
             && s.clip_rect.contains_rect(t.visual_bounding_rect())
         )));
         assert_button_visible(&expanded, DEFAULT_SIZE, "Cancel");
-        assert_button_visible(&expanded, DEFAULT_SIZE, "Download and repair");
+        assert_button_visible(&expanded, DEFAULT_SIZE, "Repair 1 file");
         assert_eq!(
             out.shapes.iter().any(|s| matches!(
                 &s.shape,
@@ -872,7 +868,7 @@ fn keyboard_verifies_and_previews_repairs_with_one_folder() -> Result<()> {
             )),
             recovery
         );
-        assert!(!shows("Review repair") && !shows("Torrent peers"));
+        assert!(!shows("Review repair") && !shows("Max torrent connections"));
         assert!(!app.confirming && app.job.is_none());
         frame(&mut app, &ctx, Some(Key::Escape));
         assert!(!app.confirming && app.job.is_none() && app.output.is_none());
@@ -927,7 +923,7 @@ fn repair_summary_escapes_safely_and_requires_moving_focus_to_approve() -> Resul
             .and_then(|id| ctx.read_response(id));
         let out = ctx.run_ui(Default::default(), |ui| app.draw(ui));
         if focused.is_some_and(|r| out.shapes.iter().any(|s| matches!(&s.shape,
-            egui::Shape::Text(t) if t.galley.text() == "Download and repair" && r.rect.contains(t.visual_bounding_rect().center())))) {
+            egui::Shape::Text(t) if t.galley.text() == "Repair 1 file" && r.rect.contains(t.visual_bounding_rect().center())))) {
             frame(&mut app, Some(Enter));
             break;
         }
@@ -946,6 +942,13 @@ fn repair_summary_escapes_safely_and_requires_moving_focus_to_approve() -> Resul
             .is_some_and(|e| e.contains("Missing bundled metadata")),
         "{:?}",
         app.error
+    );
+    assert!(app.retry_repair);
+    assert!(
+        app.error
+            .as_ref()
+            .unwrap()
+            .contains("No game files changed")
     );
     assert_eq!(fs::read_dir(target)?.count(), 0);
     Ok(())

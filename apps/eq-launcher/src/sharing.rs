@@ -16,6 +16,15 @@ use std::{
 
 const CHECKING: usize = usize::MAX;
 
+fn save_label(enabled: bool, choice: bool) -> &'static str {
+    match (enabled, choice) {
+        (false, true) => "Enable sharing",
+        (false, false) => "Keep sharing off",
+        (true, false) => "Turn sharing off",
+        (true, true) => "Keep sharing on",
+    }
+}
+
 struct Worker {
     stop: Arc<AtomicBool>,
     layers: Arc<AtomicUsize>,
@@ -218,15 +227,14 @@ impl Sharing {
                 ui.spacing_mut().item_spacing.y = 10.;
                 ui.heading(if initial { "Help other players" } else { "Seeding" });
                 if initial {
-                    ui.label("If you can spare some upload bandwidth, please leave seeding on. You’ll help other players install and repair EverQuest. Thank you!");
+                    ui.label("If you can spare some upload bandwidth, please help other players repair EverQuest. Thank you!");
                 }
-                ui.checkbox(&mut choice, RichText::new("Allow seeding while the launcher is open").strong().color(MINT));
-                ui.label("Seeding shares verified game files from this installation using your upload bandwidth.");
+                ui.checkbox(&mut choice, RichText::new("Share files while the launcher is open").strong().color(MINT));
+                ui.label("Seeding uploads verified game files from this installation to other players.");
                 if initial {
-                    ui.colored_label(MUTED, "To change this later, open More and choose Seeding.");
+                    ui.colored_label(MUTED, "Choose Not now to leave sharing off. You can change this later under More → Seeding.");
                 } else {
-                    let path = self.root.display().to_string();
-                    ui.add(egui::Label::new(RichText::new(path).color(MUTED)).truncate());
+                    short_path(ui, &self.root);
                     ui.label(&self.status);
                 }
                 if let Some(error) = &self.error {
@@ -238,7 +246,7 @@ impl Sharing {
                     if cancel.clicked() {
                         return Some(false);
                     }
-                    primary(ui, if initial { "Save choice" } else { "Save changes" }, true).then_some(true)
+                    primary(ui, save_label(self.enabled, choice), true).then_some(true)
                 }).inner
             });
         self.draft = Some(choice);
@@ -261,6 +269,14 @@ mod tests {
     use super::*;
     use crate::{Launcher, SelectionSource};
     use std::fs;
+
+    #[test]
+    fn action_describes_the_saved_choice() {
+        assert_eq!(save_label(false, true), "Enable sharing");
+        assert_eq!(save_label(false, false), "Keep sharing off");
+        assert_eq!(save_label(true, true), "Keep sharing on");
+        assert_eq!(save_label(true, false), "Turn sharing off");
+    }
 
     fn app(path: &Path) -> Result<Launcher> {
         let mut app = Launcher::startup(Ok(path.to_owned()))?;

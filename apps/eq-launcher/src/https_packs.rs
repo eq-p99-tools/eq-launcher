@@ -18,6 +18,7 @@ use std::{
 #[derive(Debug)]
 pub struct Preview {
     pub plan: torrent::Plan,
+    pub titanium: Option<Box<crate::pack_change::Plan>>,
     pub downloads: Vec<(String, u64)>,
     bundle: Bundle,
     batches: Vec<Batch>,
@@ -272,11 +273,22 @@ fn budget(
     base: &Path,
     pending: &[Batch],
     staged: u64,
+    changes: Option<&VolumeBudget>,
 ) -> Result<Vec<VolumeBudget>> {
     if pending.is_empty() {
         return Ok(vec![]);
     }
     let mut costs = space::Plan::default();
+    if let Some(volume) = changes {
+        costs.additions.push(Allocation {
+            directory: volume.directory.clone(),
+            bytes: volume
+                .required
+                .checked_sub(space::MARGIN)
+                .context("Invalid Titanium budget")?,
+            present: 0,
+        });
+    }
     for volume in plan.budgets() {
         let bytes = volume
             .required
@@ -315,6 +327,7 @@ pub fn preview(
     root: &Path,
     staging: &Path,
     selection: &Selection,
+    activation: &crate::pack_change::Activation,
     control: &Control<'_>,
 ) -> Result<Preview> {
     bundle.recheck(control)?;
@@ -335,9 +348,20 @@ pub fn preview(
         .try_fold(0u64, |total, batch| total.checked_add(batch.size()))
         .context("Pack download size overflow")?;
     let base = stage_base(&plan)?;
+    let titanium = if activation.pending() && !plan.additions().is_empty() {
+        Some(activation.preview(root, Some(&bundle), plan.additions(), control)?)
+    } else {
+        None
+    };
     let (budgets, space_error) = match plan.space_error() {
         Some(message) => (vec![], Some(message.to_owned())),
-        None => match budget(&plan, &base, &batches, 0) {
+        None => match budget(
+            &plan,
+            &base,
+            &batches,
+            0,
+            titanium.as_ref().and_then(|p| p.budget.as_ref()),
+        ) {
             Ok(volumes) => (volumes, None),
             Err(error) => (vec![], Some(format!("{error:#}"))),
         },
@@ -360,6 +384,7 @@ pub fn preview(
     };
     Ok(Preview {
         plan,
+        titanium,
         downloads,
         bundle,
         batches,
@@ -387,7 +412,12 @@ impl Preview {
         &self.unresolved
     }
 
-    pub fn apply(&self, control: &Control<'_>) -> Result<usize> {
+    pub fn apply(
+        &self,
+        root: &Path,
+        control: &Control<'_>,
+        status: &dyn Fn(crate::job::Phase),
+    ) -> Result<usize> {
         ensure!(!control.cancel.load(Ordering::Relaxed), "cancelled");
         self.bundle.recheck(control)?;
         if let Some(message) = self.space_error() {
@@ -396,13 +426,15 @@ impl Preview {
         if self.batches.is_empty() {
             return Ok(0);
         }
+        let inventory = self.bundle.inventory()?;
+        let extra = self.titanium.as_ref().and_then(|p| p.budget.as_ref());
         ensure!(
             self.plan.replacements().is_empty()
-                && self.downloads == summary(&self.bundle.inventory()?, &self.batches)?,
+                && self.downloads == summary(&inventory, &self.batches)?,
             "Reviewed pack list changed"
         );
         self.plan.recheck()?;
-        budget(&self.plan, &self.base, &self.batches, 0)?;
+        budget(&self.plan, &self.base, &self.batches, 0, extra)?;
         let stage = self.plan.create_stage()?;
         let mut remaining: HashSet<_> = self
             .plan
@@ -417,7 +449,14 @@ impl Preview {
             ensure!(!control.cancel.load(Ordering::Relaxed), "cancelled");
             self.bundle.recheck(control)?;
             self.plan.recheck_layer(&remaining)?;
-            budget(&self.plan, &self.base, &self.batches[i..], staged)?;
+            budget(&self.plan, &self.base, &self.batches[i..], staged, extra)?;
+            let component = &batch.entries()[0].component;
+            let label = inventory
+                .options
+                .iter()
+                .find(|o| &o.id == component)
+                .context("Unknown pack")?;
+            status(crate::job::Phase::Downloading(label.label.clone()));
             let transfer = Control {
                 cancel: control.cancel,
                 progress: &|n, _| (control.progress)(downloaded + n, total),
@@ -432,9 +471,19 @@ impl Preview {
             }
         }
         ensure!(remaining.is_empty(), "Incomplete pack download");
+        status(crate::job::Phase::Verifying);
         let verified = torrent::staged(&self.plan, stage.path(), control)?;
         self.bundle.recheck(control)?;
-        repair::apply(&verified, control)
+        status(crate::job::Phase::Installing("pack files".into()));
+        let downloaded = repair::apply(&verified, control)?;
+        if let Some(plan) = &self.titanium {
+            self.bundle.recheck(control)?;
+            let installed = plan.apply(root, control, status).context(
+                "Packs downloaded. Review the remaining Titanium changes before playing",
+            )?;
+            return Ok(downloaded + installed);
+        }
+        Ok(downloaded)
     }
 }
 
@@ -565,7 +614,7 @@ mod tests {
         )?;
         let batches = batches(&scoped, plan.additions())?;
         assert_eq!(batches.len(), 2);
-        let volumes = budget(&plan, &stage_base(&plan)?, &batches, 0)?;
+        let volumes = budget(&plan, &stage_base(&plan)?, &batches, 0, None)?;
         assert!(!volumes.is_empty());
         assert!(volumes.iter().any(|v| v.required > space::MARGIN));
         assert!(!base.join("stage").exists());

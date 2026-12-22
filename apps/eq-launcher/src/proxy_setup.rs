@@ -11,10 +11,58 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, TryRecvError},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub const SUPPORTED: bool = proxy_install::supported();
+
+/// A pre-existing proxy has no child handle to poll. Refresh the duplicate
+/// guard off the UI thread, for display only. Never infer login readiness.
+pub(super) struct Monitor {
+    pub(super) running: Option<bool>,
+    next: Instant,
+    pending: Option<std::thread::JoinHandle<Result<bool>>>,
+}
+
+impl Monitor {
+    const INTERVAL: Duration = Duration::from_secs(3);
+
+    pub(super) fn detected() -> Self {
+        Self {
+            running: Some(true),
+            next: Instant::now() + Self::INTERVAL,
+            pending: None,
+        }
+    }
+
+    pub(super) fn poll(&mut self, ctx: &egui::Context) {
+        if self.pending.as_ref().is_some_and(|task| task.is_finished()) {
+            self.running = self
+                .pending
+                .take()
+                .unwrap()
+                .join()
+                .ok()
+                .and_then(Result::ok);
+            self.next = Instant::now() + Self::INTERVAL;
+        }
+        if self.pending.is_none() && Instant::now() >= self.next {
+            self.pending = std::thread::Builder::new()
+                .name("proxy-status".into())
+                .spawn(sso::detected)
+                .ok();
+            if self.pending.is_none() {
+                self.running = None;
+                self.next = Instant::now() + Self::INTERVAL;
+            }
+        }
+        ctx.request_repaint_after(if self.pending.is_some() {
+            Duration::from_millis(100)
+        } else {
+            self.next.saturating_duration_since(Instant::now())
+        });
+    }
+}
 
 fn destination(game: &Path) -> Result<PathBuf> {
     ensure!(!game.as_os_str().is_empty(), "Choose an existing EQ folder");
@@ -118,6 +166,31 @@ impl Drop for Job {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_status_poll_never_waits_for_the_process_list() -> Result<()> {
+        let ctx = egui::Context::default();
+        let (tx, rx) = mpsc::channel();
+        let mut monitor = Monitor::detected();
+        monitor.pending = Some(std::thread::spawn(move || {
+            Ok(rx.recv_timeout(Duration::from_secs(3))?)
+        }));
+        monitor.poll(&ctx);
+        assert_eq!(monitor.running, Some(true));
+        tx.send(false)?;
+        let until = Instant::now() + Duration::from_secs(3);
+        while monitor.pending.is_some() {
+            ensure!(
+                Instant::now() < until,
+                "Proxy status probe did not complete"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+            monitor.poll(&ctx);
+        }
+        assert_eq!(monitor.running, Some(false));
+        Ok(())
+    }
+
     #[test]
     fn installs_only_under_selected_game_and_honors_transfer_errors() -> Result<()> {
         let root = tempfile::tempdir()?;

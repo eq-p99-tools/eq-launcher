@@ -22,10 +22,17 @@ impl Activation {
         self.maps.is_some() || self.graphics.is_some()
     }
 
+    pub fn restoring(&self) -> bool {
+        self.pending()
+            && self.maps.as_ref().is_none_or(Option::is_none)
+            && self.graphics.as_ref().is_none_or(Option::is_none)
+    }
+
     pub fn preview(
         &self,
         root: &Path,
         bundle: Option<&Bundle>,
+        downloads: &[eq_install::Entry],
         control: &Control<'_>,
     ) -> Result<Box<Plan>> {
         let Some(Bundle::Signed(data)) = bundle else {
@@ -35,12 +42,12 @@ impl Activation {
         let graphics = self
             .graphics
             .as_ref()
-            .map(|pack| graphics::preview_pack(root, data, pack.as_deref(), control))
+            .map(|pack| graphics::preview_install(root, data, pack.as_deref(), downloads, control))
             .transpose()?;
         let maps = self
             .maps
             .as_ref()
-            .map(|pack| maps::preview(root, data, pack.as_deref(), control))
+            .map(|pack| maps::preview_install(root, data, pack.as_deref(), downloads, control))
             .transpose()?;
         // Both switches write under the same installation. Reserve both
         // costs before either one starts, even if the margins overlap.
@@ -64,7 +71,17 @@ impl Activation {
                 budget = Some(volume.clone());
             }
         }
+        let labels = eq_install::manifest::component_labels(data.manifest())?;
+        let name = |pick: &Option<Option<String>>, original: &str| {
+            pick.as_ref().map(|id| match id {
+                Some(id) => labels.get(id).unwrap_or(id).clone(),
+                None => original.to_string(),
+            })
+        };
         Ok(Box::new(Plan {
+            map_name: name(&self.maps, "Original maps"),
+            graphics_name: name(&self.graphics, "Original graphics"),
+            restoring: self.restoring(),
             maps,
             graphics,
             budget,
@@ -76,22 +93,42 @@ impl Activation {
 pub struct Plan {
     maps: Option<maps::Plan>,
     graphics: Option<graphics::Plan>,
-    budget: Option<VolumeBudget>,
+    pub budget: Option<VolumeBudget>,
+    map_name: Option<String>,
+    graphics_name: Option<String>,
+    restoring: bool,
 }
 
 impl Plan {
-    pub fn apply(&self, root: &Path, control: &Control<'_>) -> Result<usize> {
+    pub fn apply(
+        &self,
+        root: &Path,
+        control: &Control<'_>,
+        status: &dyn Fn(crate::job::Phase),
+    ) -> Result<usize> {
         let target = root.canonicalize()?;
         ensure!(
             self.graphics.as_ref().is_none_or(|p| p.target() == target)
                 && self.maps.as_ref().is_none_or(|p| p.target() == target),
             "Installation changed. Review the packs again."
         );
+        // Check both destinations before the first write. Each apply also checks under its lock.
+        if self.graphics.is_some()
+            && let Some(plan) = &self.maps
+        {
+            maps::recheck(plan, control)?;
+        }
         let mut count = 0;
         if let Some(plan) = &self.graphics {
+            status(crate::job::Phase::Installing(
+                self.graphics_name.clone().unwrap_or_default(),
+            ));
             count += graphics::apply(plan, control)?;
         }
         if let Some(plan) = &self.maps {
+            status(crate::job::Phase::Installing(
+                self.map_name.clone().unwrap_or_default(),
+            ));
             count += maps::apply(plan, control).context(if count > 0 {
                 "Graphics were updated. Review the remaining map changes"
             } else {
@@ -101,26 +138,49 @@ impl Plan {
         Ok(count)
     }
 
-    pub fn review(&self, ui: &mut Ui) -> Option<bool> {
+    pub fn details(&self, ui: &mut Ui) -> bool {
         let maps = self.maps.as_ref().map_or(&[][..], |p| p.changes());
         let graphics = self.graphics.as_ref().map_or(&[][..], |p| p.changes());
         if maps.is_empty() && graphics.is_empty() {
             ui.colored_label(MINT, "Titanium already uses these files.");
-            return None;
+            return false;
         }
-        ui.strong("Review Titanium changes");
-        ui.label("Close EQ before applying. The launcher saves originals so you can switch back.");
-        for (name, changes) in [("Maps", maps), ("Graphics", graphics)] {
+        ui.strong("Titanium files");
+        ui.label(if self.restoring { "Close EQ first. Your saved originals will be copied back." } else {
+            "Close EQ first. We'll back up the originals and copy these files into your game folder."
+        });
+        for (name, changes) in [
+            (self.map_name.as_deref().unwrap_or("Maps"), maps),
+            (
+                self.graphics_name.as_deref().unwrap_or("Graphics"),
+                graphics,
+            ),
+        ] {
             if !changes.is_empty() {
                 egui::CollapsingHeader::new(format!("{name} ({})", changes.len())).show(ui, |ui| {
                     review_files(ui, name, changes.len(), |i| changes[i].clone());
                 });
             }
         }
+        true
+    }
+
+    pub fn review(&self, ui: &mut Ui) -> Option<bool> {
+        if !self.details(ui) {
+            return None;
+        }
         if let Some(budget) = &self.budget {
             storage(ui, std::slice::from_ref(budget), None);
         }
-        download_actions(ui, "Apply changes", true)
+        download_actions(
+            ui,
+            if self.restoring {
+                "Restore originals"
+            } else {
+                "Install"
+            },
+            true,
+        )
     }
 }
 
@@ -139,6 +199,6 @@ mod tests {
             cancel: &cancel,
             progress: &|_, _| {},
         };
-        assert!(change.preview(Path::new("."), None, &control).is_err());
+        assert!(change.preview(Path::new("."), None, &[], &control).is_err());
     }
 }

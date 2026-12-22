@@ -56,6 +56,34 @@ fn disc_swap_keeps_only_split_record_and_resolves_later_links() -> Result<()> {
 }
 
 #[test]
+fn first_disc_counts_cabinets_together_and_reports_second_pass_bytes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("header"), b"hdr")?;
+    fs::write(dir.path().join("data"), b"body")?;
+    let events = std::cell::RefCell::new(Vec::new());
+    let observer = Control {
+        progress: &|done, total| events.borrow_mut().push((done, total)),
+        ..control()
+    };
+    let mut disc = media(
+        dir.path(),
+        &[("header", 3), ("data", 4)],
+        &[
+            &hex(&Sha256::digest(b"hdr")),
+            &hex(&Sha256::digest(b"body")),
+        ],
+        &observer,
+    )?;
+    assert_eq!(*events.borrow(), [(3, 7), (7, 7)]);
+    events.borrow_mut().clear();
+    let mut bytes = vec![];
+    disc[1].append(&mut bytes, 0, 1, &observer)?;
+    disc[1].append(&mut bytes, 1, 3, &observer)?;
+    assert_eq!(*events.borrow(), [(1, 4), (4, 4)]);
+    Ok(())
+}
+
+#[test]
 fn retry_wrong_disc_and_pin_without_losing_progress() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let pin = hex(&Sha256::digest(b"good"));

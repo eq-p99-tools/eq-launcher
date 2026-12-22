@@ -8,16 +8,18 @@ the executable URL from the signed stable release and host target.
 
 ## Desktop behavior
 
-Select **MA Client** in Play and read the risk warning. Choosing **I accept
-the risk** starts the first download and verification. The launcher stores
-the client in your user profile, separate from the EQ folder.
+Select **MA Client** in Play and read the risk warning. **Accept and install**
+starts the first download and verification. For an existing client, choose
+**Accept and use** to switch. **Cancel** keeps your current selection.
+The launcher stores the managed client in your user profile, separate from
+the EQ folder.
 Use a current MA Client build. Windows x64
 requires the Visual C++ runtime. The signed index must offer the host target
 to enable both **MA Client** and **More → MA Client options**. Local
 executables selected there stay outside managed updates.
 
 Test an installation that includes both [maps](../README.md#install-maps-for-ma-client)
-and [graphics](../README.md#switching-graphics-packs). The launcher installs
+and [graphics](../README.md#installing-maps-and-graphics). The launcher installs
 each pack under `maps/packs/<id>/` or `graphics/packs/<id>/` and passes
 no pack flags. MA Client 0.1.1 requires explicit `--map-pack` and
 `--graphics-pack` arguments to test pack ordering outside the launcher.

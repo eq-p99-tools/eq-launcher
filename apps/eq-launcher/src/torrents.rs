@@ -144,7 +144,7 @@ impl Bundle {
         Ok(())
     }
 
-    fn release(&self, control: &Control<'_>) -> Result<Release> {
+    pub(crate) fn release(&self, control: &Control<'_>) -> Result<Release> {
         self.recheck(control)?;
         match self {
             Self::Builtin { pin, .. } => {
@@ -220,7 +220,16 @@ impl Bundle {
 }
 
 impl Preview {
+    #[cfg(test)]
     pub fn apply(&self, control: &Control<'_>) -> Result<usize> {
+        self.apply_with_status(control, &|_| {})
+    }
+
+    pub fn apply_with_status(
+        &self,
+        control: &Control<'_>,
+        status: &dyn Fn(crate::job::Phase),
+    ) -> Result<usize> {
         let settings = self.settings;
         let peers = self.peer.as_slice();
         self.plan.recheck()?;
@@ -244,7 +253,9 @@ impl Preview {
             })
         })?;
         // A long transfer can outlive its signed authorization.
+        status(crate::job::Phase::Verifying);
         self.bundle.recheck(&quiet)?;
+        status(crate::job::Phase::Installing("repaired files".into()));
         repair::apply(verified.plan(), control)
     }
 }
@@ -389,6 +400,67 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Downloads a signed map pack into a disposable Titanium installation"]
+    fn live_titanium_maps() -> Result<()> {
+        let id = std::env::var("EQ_TEST_MAP").context("Set EQ_TEST_MAP to a map pack ID")?;
+        let bundle = live_data()?;
+        let mut inventory = bundle.inventory()?;
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("game");
+        let stage = dir.path().join("stage");
+        std::fs::create_dir_all(root.join("maps"))?;
+        inventory.bind_client(&root, false);
+        inventory.request_pack(false, Some(id.clone()));
+        let selected = inventory.repair_selection()?;
+        let maps: Vec<_> = selected
+            .files
+            .iter()
+            .filter(|e| e.component == id)
+            .collect();
+        let first = maps.first().context("Expected a named map pack")?;
+        let original = root
+            .join("maps")
+            .join(Path::new(&first.path).file_name().unwrap());
+        std::fs::write(&original, b"personal map")?;
+        let control = Control {
+            cancel: &AtomicBool::new(false),
+            progress: &|_, _| {},
+        };
+        let preview = crate::https_packs::preview(
+            bundle.clone(),
+            &root,
+            &stage,
+            &selected,
+            &inventory.activation(),
+            &control,
+        )?;
+        assert!(preview.titanium.is_some());
+        assert_eq!(preview.plan.additions().len(), maps.len());
+        assert!(preview.unresolved().is_empty() && !stage.exists());
+        assert_eq!(std::fs::read(&original)?, b"personal map");
+        assert!(!root.join("maps/packs").exists());
+        eprintln!(
+            "Approved {} named maps and their Titanium copies in one review",
+            maps.len()
+        );
+        assert_eq!(preview.apply(&root, &control, &|_| {})?, 2 * maps.len());
+        for entry in &maps {
+            let path = Path::new(&entry.path);
+            let copy = root.join("maps").join(path.file_name().unwrap());
+            assert_eq!(std::fs::read(copy)?, std::fs::read(root.join(path))?);
+        }
+        inventory.activation_done();
+        inventory.request_pack(false, None);
+        let restore = inventory
+            .activation()
+            .preview(&root, Some(&bundle), &[], &control)?;
+        assert_eq!(restore.apply(&root, &control, &|_| {})?, maps.len());
+        assert_eq!(std::fs::read(&original)?, b"personal map");
+        assert!(root.join(&first.path).is_file());
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "Requires real HTTPS access to GitHub and the approved pack archives"]
     fn live_https_packs() -> Result<()> {
         let bundle = live_data()?;
@@ -413,8 +485,16 @@ mod tests {
                 }
             },
         };
-        let check =
-            || crate::https_packs::preview(bundle.clone(), &root, &stage, &selected, &control);
+        let check = || {
+            crate::https_packs::preview(
+                bundle.clone(),
+                &root,
+                &stage,
+                &selected,
+                &Default::default(),
+                &control,
+            )
+        };
         let preview = check()?;
         let count = preview.plan.additions().len();
         eprintln!(
@@ -428,7 +508,7 @@ mod tests {
             preview.unresolved().first()
         );
         assert!(std::fs::read_dir(&root)?.next().is_none() && !stage.exists());
-        assert_eq!(preview.apply(&control)?, count);
+        assert_eq!(preview.apply(&root, &control, &|_| {})?, count);
         let again = check()?;
         assert!(again.plan.additions().is_empty() && again.downloads.is_empty());
         assert!(
@@ -437,6 +517,108 @@ mod tests {
             again.unresolved().first()
         );
         eprintln!("Verified {count} files and no repeat downloads");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "public swarm repair of two disposable files from EQ_TEST_LAYER"]
+    fn live_layer_repair() -> Result<()> {
+        let id = std::env::var("EQ_TEST_LAYER").context("Set EQ_TEST_LAYER to a layer ID")?;
+        let control = Control {
+            cancel: &AtomicBool::new(false),
+            progress: &|_, _| {},
+        };
+        let bundle = live_data()?;
+        let release = bundle.release(&control)?;
+        let catalog = release.catalog();
+        let group = catalog
+            .group(catalog.available())?
+            .into_iter()
+            .find(|g| g.layer.id() == id)
+            .with_context(|| format!("Layer {id} is absent from the signed catalog"))?;
+
+        // Resolve actual launcher choices. The catalog may cover only a subset
+        // of the files in a component, and its ID can differ from the layer ID.
+        let mut inventory = bundle.inventory()?;
+        for i in 0..inventory.options.len() {
+            if group
+                .files
+                .iter()
+                .any(|f| f.component == inventory.options[i].id)
+            {
+                inventory.set_extra(i, true);
+            }
+        }
+        let mut selection = inventory.repair_selection()?;
+        selection.files.retain(|f| {
+            f.kind == eq_install::Kind::Required
+                && (1..=1_000_000).contains(&f.size)
+                && !f.path.contains('/')
+                && group.files.contains(f)
+        });
+        selection.files.sort_by_key(|f| f.size);
+        ensure!(
+            selection.files.len() >= 2,
+            "Need two small root assets in {id}"
+        );
+        selection.files.truncate(2);
+        selection.files.sort_by(|a, b| a.path.cmp(&b.path));
+        let missing = &selection.files[0];
+        let damaged = &selection.files[1];
+        let dir = tempfile::tempdir()?;
+        let target = dir.path().join("game");
+        let stage = dir.path().join("stage");
+        std::fs::create_dir(&target)?;
+        let corrupt = vec![0xa5; usize::try_from(damaged.size)?];
+        std::fs::write(target.join(&damaged.path), &corrupt)?;
+        std::fs::write(target.join("eqclient.ini"), b"player settings")?;
+        std::fs::write(target.join("notes.txt"), b"personal notes")?;
+        let before = scan::inspect(&target, &selection, &control)?;
+        for (file, expected) in [(missing, State::Missing), (damaged, State::HashMismatch)] {
+            assert!(
+                before
+                    .findings
+                    .iter()
+                    .any(|f| f.path == file.path && f.state == expected)
+            );
+        }
+
+        let preview = |replace| bundle.preview(&target, &stage, &selection, &control, replace);
+        let safe = preview(false)?;
+        assert_eq!(safe.plan.additions(), std::slice::from_ref(missing));
+        assert!(safe.plan.replacements().is_empty());
+        let mut approved = preview(true)?;
+        assert_eq!(approved.layers, 1);
+        assert_eq!(approved.plan.additions(), selection.files);
+        assert_eq!(approved.plan.replacements(), std::slice::from_ref(damaged));
+        assert_eq!(approved.plan.backup_bytes(), damaged.size);
+        assert!(approved.plan.unresolved().is_empty() && !stage.exists());
+        assert!(!target.join(&missing.path).exists());
+        assert_eq!(std::fs::read(target.join(&damaged.path))?, corrupt);
+        approved.settings.max_download_mb_per_sec = 60;
+        if let Some(peer) = std::env::var_os("EQ_TEST_LAN_PEER") {
+            approved.peer = lan_peer(Some(peer.to_str().context("Invalid peer address")?))?;
+        }
+        eprintln!("Repairing {} and {} via {id}", missing.path, damaged.path);
+        assert_eq!(approved.apply(&control)?, 2);
+        assert!(stage.read_dir()?.next().is_none());
+        let after = scan::inspect(&target, &selection, &control)?;
+        for file in &selection.files {
+            assert!(
+                after
+                    .findings
+                    .iter()
+                    .any(|f| f.path == file.path && f.state == State::Verified)
+            );
+        }
+        assert_eq!(
+            std::fs::read(target.join("eqclient.ini"))?,
+            b"player settings"
+        );
+        assert_eq!(std::fs::read(target.join("notes.txt"))?, b"personal notes");
+        let again = preview(true)?;
+        assert!(again.downloads.is_empty() && again.plan.additions().is_empty());
+        assert!(again.plan.replacements().is_empty() && again.plan.unresolved().is_empty());
         Ok(())
     }
 

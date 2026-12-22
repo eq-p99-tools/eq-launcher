@@ -72,10 +72,10 @@ impl Editor {
     }
 
     fn popup(&mut self, ui: &mut Ui) -> bool {
-        ui.set_width(404.);
+        ui.set_width(448.);
         ui.spacing_mut().interact_size.y = crate::view::BUTTON_HEIGHT;
         let saved = self.draw(ui);
-        ui.colored_label(MUTED, "New transfers only. Enter 0 for unlimited speed.");
+        ui.colored_label(MUTED, "Press Enter or finish dragging to save. Changes apply to new transfers. Enter 0 for unlimited speed.");
         saved
     }
 }
@@ -143,6 +143,34 @@ fn files_link(ui: &mut Ui, idle: bool, editor: &mut Option<Editor>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn popup_explains_connection_limit_and_saving_without_a_save_button() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("limits.json");
+        let mut editor = Editor::load(Ok(path.clone()));
+        let ctx = egui::Context::default();
+        crate::view::theme(&ctx);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            assert!(!editor.popup(ui));
+        });
+        out.textures_delta.clear();
+        for label in [
+            "Max torrent connections",
+            "Press Enter",
+            "new transfers",
+            "0 for unlimited",
+        ] {
+            assert!(
+                out.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text().contains(label))
+                }),
+                "Missing {label}"
+            );
+        }
+        assert!(!path.exists());
+        Ok(())
+    }
 
     #[test]
     fn unreadable_limits_cannot_be_replaced_by_defaults() -> Result<()> {

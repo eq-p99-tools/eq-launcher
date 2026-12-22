@@ -18,7 +18,7 @@ mod signed;
 use journal::Journal;
 pub use journal::pending;
 pub(crate) use journal::{launch_guard, startup_lock};
-pub use signed::{active_pack, preview_pack, preview_signed};
+pub use signed::{active_pack, preview_install, preview_pack, preview_signed};
 #[cfg(test)]
 mod crash_tests;
 #[cfg(test)]
@@ -36,6 +36,7 @@ pub(super) fn has_original(target: &Root, entry: &Entry) -> bool {
 #[derive(Clone, Debug)]
 enum Source {
     Cached,
+    Download,
     Active(Entry),
     Donor(Entry),
 }
@@ -104,7 +105,8 @@ impl Plan {
             allocation(Journal::new(self).encode()?.len() as u64),
         ]);
         for item in self.cache.values() {
-            if include_cache && !matches!(item.source, Source::Cached) {
+            // Reviewed downloads have already been budgeted by the installer.
+            if include_cache && !matches!(item.source, Source::Cached | Source::Download) {
                 costs.backups.push(allocation(item.file.size));
                 for (i, _) in item.file.path.match_indices('/') {
                     dirs.insert(&item.file.path[..i]);
@@ -237,6 +239,7 @@ fn preview_one(
     donor: Option<&Path>,
     change: &TextureChange,
     previous: Option<&Switch>,
+    downloads: &BTreeMap<&str, &Entry>,
     control: &Control<'_>,
 ) -> Result<()> {
     let stock = &change.original;
@@ -277,7 +280,19 @@ fn preview_one(
             ensure!(file == existing.file, "Conflicting graphics cache entries");
             continue;
         }
-        let source = if size(&plan.target, &file)?.is_some() {
+        let present = size(&plan.target, &file)?.is_some();
+        let source = if let Some(incoming) = downloads.get(file.path.as_str()) {
+            ensure!(
+                !present
+                    && entry == desired
+                    && entry != stock
+                    && incoming.component == desired.graphics_pack_id()
+                    && incoming.size == file.size
+                    && incoming.sha256 == file.sha256,
+                "Graphics download changed. Review the installation again."
+            );
+            Source::Download
+        } else if present {
             verify(&plan.target, &file, control).context("Corrupt graphics backup or cache")?;
             Source::Cached
         } else if entry.sha256 == before.sha256 {
@@ -307,6 +322,7 @@ fn preview_one(
     };
     let source = match &plan.cache[&desired_path.to_ascii_lowercase()].source {
         Source::Cached => "verified cache".to_string(),
+        Source::Download => "download and verify".to_string(),
         Source::Active(entry) => format!("cache active {}", entry.path),
         Source::Donor(entry) => format!("cache donor {}", entry.path),
     };
@@ -327,6 +343,16 @@ pub fn preview(
     target: &Path,
     donor: Option<&Path>,
     files: &[TextureChange],
+    control: &Control<'_>,
+) -> Result<Plan> {
+    preview_with_downloads(target, donor, files, &BTreeMap::new(), control)
+}
+
+fn preview_with_downloads(
+    target: &Path,
+    donor: Option<&Path>,
+    files: &[TextureChange],
+    downloads: &BTreeMap<&str, &Entry>,
     control: &Control<'_>,
 ) -> Result<Plan> {
     check_cancel(control)?;
@@ -362,7 +388,7 @@ pub fn preview(
             continue;
         }
         let previous = interrupted.remove(change.original.path.as_str());
-        preview_one(&mut plan, donor, change, previous, control).map_err(|error| {
+        preview_one(&mut plan, donor, change, previous, downloads, control).map_err(|error| {
             anyhow::anyhow!("Cannot switch {}: {error:#}", change.original.path)
         })?;
         (control.progress)(i + 1, files.len());
@@ -416,7 +442,7 @@ fn populate_cache(plan: &Plan, control: &Control<'_>) -> Result<()> {
     for item in plan.cache.values() {
         check_cancel(control)?;
         let (source, entry) = match &item.source {
-            Source::Cached => {
+            Source::Cached | Source::Download => {
                 verify(&plan.target, &item.file, control)?;
                 continue;
             }
@@ -487,6 +513,52 @@ fn publish(
     Ok(())
 }
 
+/// Recheck a combined download and switch without creating caches or locks.
+/// Missing named files in an install preview must now have their signed bytes.
+pub fn recheck(plan: &Plan, control: &Control<'_>) -> Result<()> {
+    check_cancel(control)?;
+    let target = &plan.target;
+    target.check()?;
+    crate::play::check_idle(&target.path)?;
+    plan.budget()?;
+    Journal::check(target, plan.prior.as_ref())?;
+    for switch in &plan.switches {
+        verify(target, &switch.before, control)?;
+    }
+    if let Some(selection) = &plan.selection {
+        selection.recheck(plan, control)?;
+    }
+    for entry in &plan.retained {
+        verify(target, entry, control)?;
+    }
+    for item in plan.cache.values() {
+        check_cancel(control)?;
+        match &item.source {
+            Source::Cached | Source::Download => {
+                verify(target, &item.file, control)?;
+                if plan.selection.is_some() {
+                    signed::single_link(&target.path.join(&item.file.path))?;
+                }
+            }
+            Source::Active(_) | Source::Donor(_) => {
+                ensure!(
+                    size(target, &item.file)?.is_none(),
+                    "Cache changed after preview"
+                );
+                if let Source::Donor(file) = &item.source {
+                    verify(
+                        plan.donor.as_ref().context("Missing graphics donor")?,
+                        file,
+                        control,
+                    )?;
+                }
+            }
+        }
+    }
+    check_cancel(control)?;
+    Journal::check(target, plan.prior.as_ref())
+}
+
 /// Apply the reviewed switch. Verified cache items remain available on retry.
 /// Each publication is atomic. On error, attempt to restore every file already
 /// switched unless it has since been edited by someone else.
@@ -495,13 +567,8 @@ pub fn apply(plan: &Plan, control: &Control<'_>) -> Result<usize> {
     if plan.changes.is_empty() {
         return Ok(0);
     }
+    recheck(plan, control)?;
     let target = &plan.target;
-    target.check()?;
-    crate::play::check_idle(&target.path)?;
-    plan.budget()?;
-    for switch in &plan.switches {
-        verify(target, &switch.before, control)?;
-    }
     // Serialize switches across launcher processes, including after a crash.
     let startup = startup_lock(&target.path)?;
     let lock = journal::internal(".eq-launcher-graphics/switch.lock");
