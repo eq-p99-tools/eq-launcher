@@ -3,7 +3,9 @@
 Only a new protected version tag starts the [release workflow](workflows/release.yml).
 Merges run CI. The tag is public immediately and the release stays a draft.
 Review the [shared release workflows](https://github.com/eq-p99-tools/release-workflows)
-and pin validation, signing and drafting to the same full commit.
+and pin validation, signing and drafting to the same full commit SHA.
+CI and the pull request notes preview follow the shared `v1` tag. Tagged
+releases generate their notes using the pinned draft workflow.
 
 CI and tagged releases run on Windows and Linux by default. To restore
 macOS, set the repository Actions variable `ENABLE_MACOS` to `true`
