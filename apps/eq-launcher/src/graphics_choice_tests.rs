@@ -311,9 +311,20 @@ fn detecting_loose_files_never_requests_a_switch_or_repairs_the_cache() -> Resul
             .iter()
             .any(|f| f.kind == Kind::Map)
     );
+    assert!(catalog.detected().unwrap().selected.contains("two"));
+    let out = frame(&mut catalog, &ctx, vec![]);
+    assert!(out.shapes.iter().any(|shape| matches!(&shape.shape,
+        egui::Shape::Text(t) if t.galley.text().contains("A dash means"))));
     click(&mut catalog, &ctx, "Second skin");
     catalog.bind_client(root.path(), false);
     assert!(!catalog.needs_detection() && !catalog.extras.contains("two"));
+    click(&mut catalog, &ctx, "Second skin");
+    assert!(
+        catalog.extras.contains("two") && !catalog.detected().unwrap().selected.contains("two")
+    );
+    let out = frame(&mut catalog, &ctx, vec![]);
+    assert!(!out.shapes.iter().any(|shape| matches!(&shape.shape,
+        egui::Shape::Text(t) if t.galley.text().contains("A dash means"))));
     click(&mut catalog, &ctx, "Routes");
     assert_eq!(catalog.activation().maps, Some(Some("routes".into())));
     assert!(

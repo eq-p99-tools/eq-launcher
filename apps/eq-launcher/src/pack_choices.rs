@@ -89,7 +89,11 @@ impl Catalog {
 
     pub(super) fn mark_choice(&mut self, index: usize) {
         if let Some(client) = &mut self.client {
-            client.touched.insert(self.options[index].id.clone());
+            let id = &self.options[index].id;
+            client.touched.insert(id.clone());
+            if let Some(found) = &mut client.detected {
+                found.selected.remove(id);
+            }
         }
     }
 
@@ -199,6 +203,7 @@ impl Catalog {
             if (graphics && item.graphics) || (!graphics && item.kind == Kind::Map) {
                 if let Some(found) = &mut client.detected {
                     found.projected.remove(&item.id);
+                    found.selected.remove(&item.id);
                 }
                 self.extras.remove(&item.id);
                 if Some(&item.id) == id.as_ref()

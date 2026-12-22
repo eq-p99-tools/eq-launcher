@@ -262,7 +262,9 @@ Keep the game folder trusted and close the game before modifying files.
    packs when at least 90% of their own files match by path, size and checksum.
    The shared Titanium files are always checked. They do not count toward any
    pack's score. Project 1999 uses the same rule, based on the files in its
-   ZIP except personal settings. Your choices take priority. If two Titanium
+   ZIP except personal settings. A dash means a detected pack is included.
+   Click once to turn it off and again to select it with a checkmark.
+   Your choices take priority. If two Titanium
    packs in a category match, choose one yourself.
    Detection never downloads or switches packs. For maps and graphics copied
    directly into a Titanium folder, the scan checks the installed files in

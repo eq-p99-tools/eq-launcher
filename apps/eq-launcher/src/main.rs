@@ -336,6 +336,7 @@ impl Catalog {
                 ui.colored_label(GOLD, "Options use sample files only.")
             });
         }
+        let mut show_detection_hint = false;
         for (kind, label) in [
             (Some(Kind::Required), "Content"),
             (Some(Kind::Map), "Map packs"),
@@ -390,12 +391,20 @@ impl Catalog {
                         };
                         // Let the wrapping row allocate a whole checkbox, including
                         // its label. A nested UI can inherit only a few spare pixels.
+                        let detected = enabled
+                            && self
+                                .detected()
+                                .is_some_and(|d| d.selected.contains(&item.id));
                         let response = if single {
                             ui.radio(enabled, name)
                         } else {
-                            ui.checkbox(&mut enabled, name)
+                            show_detection_hint |= detected;
+                            ui.add(egui::Checkbox::new(&mut enabled, name).indeterminate(detected))
                         };
                         let response = response.on_hover_ui(|ui| {
+                            if detected {
+                                ui.label("Detected in this folder and included in the scan.");
+                            }
                             ui.label(&item.id);
                             if self.name == torrents::NAME
                                 && let Some(source) = &item.publisher
@@ -430,6 +439,14 @@ impl Catalog {
                 }
                 changed = true;
             }
+        }
+        if show_detection_hint {
+            field(ui, "", |ui| {
+                ui.colored_label(
+                    MUTED,
+                    "A dash means we found this pack. It’s included until you turn it off.",
+                )
+            });
         }
         if changed {
             self.conflict = self.selection().err().map(|e| e.to_string());
