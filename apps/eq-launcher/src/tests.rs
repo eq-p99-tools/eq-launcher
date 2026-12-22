@@ -2,6 +2,26 @@ use super::*;
 use eq_install::State;
 use std::fs;
 
+#[test]
+fn page_slides_follow_navigation_and_respect_disabled_animation() {
+    let mut nav = Navigation::default();
+    assert_eq!(nav.offset(Screen::Home, 0., 0.16), 0.);
+    for (from, to) in [
+        (Screen::Home, Screen::Play),
+        (Screen::Play, Screen::Install),
+        (Screen::Play, Screen::Files),
+        (Screen::Files, Screen::Results),
+    ] {
+        nav.offset(from, 1., 0.16);
+        let start = nav.offset(to, 2., 0.16);
+        assert!(start > 0.);
+        assert!((0.0..start).contains(&nav.offset(to, 2.08, 0.16)));
+        assert_eq!(nav.offset(to, 2.3, 0.16), 0.);
+        assert!(nav.offset(from, 3., 0.16) < 0.);
+        assert_eq!(nav.offset(to, 4., 0.), 0.);
+    }
+}
+
 // Proxy discovery rejects multiple recorders. On Windows, a short-lived
 // eqgame.exe recorder can also exit between process snapshots, leaving the
 // idle check unable to distinguish its folder from a graphics test's folder.
@@ -386,7 +406,7 @@ fn compact_home_and_setup_keep_actions_visible() -> Result<()> {
     app.enable_torrents(Some(repair_bundle()))?;
     let out = frame(&mut app, DEFAULT_SIZE);
     visible(&out, "Preview repair");
-    visible(&out, "Include damaged files");
+    visible(&out, "Include modified files");
     assert_single_installation(&out, true);
     app.files = false;
     app.install = Some(install::Wizard::default());
@@ -569,7 +589,7 @@ fn assert_single_installation(out: &egui::FullOutput, bundle: bool) {
         })
         .collect::<Vec<_>>();
     assert_eq!(labels.iter().filter(|&&label| label == "Browse").count(), 1);
-    for action in ["Include damaged files", "Preview repair", "Install packs"] {
+    for action in ["Include modified files", "Preview repair", "Install packs"] {
         assert_eq!(labels.contains(&action), bundle, "{action}");
     }
     for label in labels {
@@ -801,6 +821,11 @@ fn keyboard_verifies_and_previews_repairs_with_one_folder() -> Result<()> {
         assert_single_installation(&frame(&mut app, &ctx, None), true);
         activate(&mut app, "Verify files", 0);
         assert!(matches!(finish(&mut app), Outcome::Scanned(_, 0)));
+        assert_eq!(app.screen(), Screen::Results);
+        let results = frame(&mut app, &ctx, None);
+        assert_button_visible(&results, DEFAULT_SIZE, "Preview repair");
+        assert!(!results.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)
+            if matches!(t.galley.text(),"Browse"|"Back to launcher") || t.galley.text().contains("Outside selection"))));
         if recovery {
             assert_eq!(app.unfinished, ["classic.dat"]);
             activate(&mut app, "Preview repair", 0);
@@ -809,7 +834,7 @@ fn keyboard_verifies_and_previews_repairs_with_one_folder() -> Result<()> {
             };
             assert!(preview.plan.replacements().is_empty());
             assert!(app.ready_torrent().is_none());
-            activate(&mut app, "Include damaged files", 0);
+            activate(&mut app, "Include modified files", 0);
             assert!(app.include_damaged && app.output.is_none());
         }
         activate(&mut app, "Preview repair", 0);

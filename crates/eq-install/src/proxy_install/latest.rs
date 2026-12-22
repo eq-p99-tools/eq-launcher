@@ -9,6 +9,9 @@ use crate::{
 use semver::Version;
 use serde::{Deserialize, Serialize};
 
+mod update;
+pub use update::update;
+
 const LIMIT: u64 = 128 << 20;
 
 #[derive(Debug, Default)]
@@ -447,8 +450,23 @@ fn qualify<R: Read>(
     Ok(executable(dest.folder))
 }
 
-/// Worker-only setup in an existing EQ folder. The proxy manages its own
-/// updates. Verify a changed executable once against the signed executable hash.
+fn download_rate(max_download_mb_per_sec: u32) -> Result<Option<u64>> {
+    let settings = Settings {
+        max_download_mb_per_sec,
+        ..Settings::default()
+    };
+    settings.validate()?;
+    Ok(settings.bytes_per_second())
+}
+
+fn download(package: &Package, rate: Option<u64>) -> Result<(u64, reqwest::blocking::Response)> {
+    let response = crate::github::request(&package.url, package.size, rate)
+        .context("Could not download the signed proxy release. It may not be published yet.")?;
+    Ok((package.size, response))
+}
+
+/// Worker-only setup in an existing EQ folder. Verify a changed executable
+/// once against the signed executable hash. Updates require explicit review.
 /// Never execute a download or inspect proxy settings.
 pub fn managed(
     destination: &Path,
@@ -462,12 +480,7 @@ pub fn managed(
     {
         return Ok(exe);
     }
-    let settings = Settings {
-        max_download_mb_per_sec,
-        ..Settings::default()
-    };
-    settings.validate()?;
-    let rate = settings.bytes_per_second();
+    let rate = download_rate(max_download_mb_per_sec)?;
     budget(dest.folder, 0, 0, None)?;
     let package = latest(control)?;
     qualify(
@@ -476,12 +489,7 @@ pub fn managed(
         &package,
         rate,
         control,
-        || {
-            let response = crate::github::request(&package.url, package.size, rate).context(
-                "Could not download the signed proxy release. It may not be published yet.",
-            )?;
-            Ok((package.size, response))
-        },
+        || download(&package, rate),
     )
 }
 

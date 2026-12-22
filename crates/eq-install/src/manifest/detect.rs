@@ -1,0 +1,410 @@
+//! Read-only suggestions for an existing installation. Matches are never
+//! permission to switch packs, replace files, or create backup receipts.
+use super::{Entry, Kind, Manifest, Selection};
+use crate::{Control, Fingerprint, State, repair::Root, scan};
+use anyhow::{Result, ensure};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    sync::atomic::Ordering,
+};
+
+#[derive(Debug, Default)]
+pub struct Detected {
+    pub selected: BTreeSet<String>,
+    /// Primary choice ID to Titanium paths, including missing or changed
+    /// members. These are inspection expectations, not download locations.
+    pub projected: BTreeMap<String, Vec<Entry>>,
+    pub ambiguous: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Location {
+    Direct,
+    Maps,
+    Graphics,
+}
+
+struct Candidate {
+    id: String,
+    location: Location,
+    files: Vec<Entry>,
+}
+
+fn candidates(doc: &Manifest, profile: &str, ma: bool) -> Result<Vec<Candidate>> {
+    let primary = doc.profile(profile)?;
+    let graphics: BTreeSet<_> = doc
+        .components
+        .iter()
+        .filter(|c| c.graphics)
+        .map(|c| c.id.as_str())
+        .collect();
+    let mut groups = BTreeMap::<&str, Vec<Entry>>::new();
+    for file in &doc.files {
+        groups
+            .entry(&file.component)
+            .or_default()
+            .push(file.clone());
+    }
+    let mut result = Vec::new();
+    for id in &primary.optional {
+        let legacy = format!("legacy-{id}");
+        let original = !ma && graphics.contains(id.as_str());
+        let source = if original { &legacy } else { id };
+        let Some(mut files) = groups.remove(source.as_str()) else {
+            continue;
+        };
+        let location = if original {
+            if !graphics.contains(source.as_str())
+                || !doc
+                    .profiles
+                    .iter()
+                    .any(|p| p.executable == "original" && p.optional.contains(source))
+            {
+                continue;
+            }
+            Location::Graphics
+        } else if !ma && files.iter().all(|f| f.kind == Kind::Map) {
+            // Stock maps are implicit on Titanium. Only named packs get
+            // projected, never the stock map leaves gated by zone selection.
+            let prefix = format!("maps/packs/{id}/");
+            if !files.iter().any(|f| f.path.starts_with(&prefix)) {
+                continue;
+            }
+            for file in &mut files {
+                let Some(name) = file.path.strip_prefix(&prefix) else {
+                    anyhow::bail!("Mixed map destinations for {id}");
+                };
+                crate::packs::parse_filename(name)?;
+                file.path = format!("maps/{name}");
+            }
+            Location::Maps
+        } else {
+            Location::Direct
+        };
+        result.push(Candidate {
+            id: id.clone(),
+            location,
+            files,
+        });
+    }
+    Ok(result)
+}
+
+// Round 90% up to the next whole file. A three-file component needs all three.
+fn allowed_misses(files: &[Entry]) -> usize {
+    files.len() / 10
+}
+
+// Reject missing packs before hashing. For example, a partial Highres
+// directory can contain several GiB and still fall far short of 90%.
+fn plausible(root: &Root, files: &[Entry], control: &Control<'_>) -> Result<bool> {
+    let mut misses = 0;
+    for file in files {
+        ensure!(!control.cancel.load(Ordering::Relaxed), "cancelled");
+        if !matches!(root.size(file, false), Ok(Some(n)) if n == file.size) {
+            misses += 1;
+            if misses > allowed_misses(files) {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn key(path: &str) -> String {
+    if cfg!(any(windows, target_os = "macos")) {
+        path.to_ascii_lowercase()
+    } else {
+        path.to_owned()
+    }
+}
+
+// Scan each destination once. For an overlapping path a mismatch against
+// one choice supplies the actual digest to compare with all the others.
+fn observe<'a>(
+    root: &Path,
+    doc: &Manifest,
+    files: impl Iterator<Item = &'a Entry>,
+    control: &Control<'_>,
+) -> Result<BTreeMap<String, Fingerprint>> {
+    let mut expected = BTreeMap::new();
+    for file in files {
+        if !scan::local_setting(&file.path) {
+            expected.entry(key(&file.path)).or_insert(file);
+        }
+    }
+    if expected.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let query = Selection {
+        generation: doc.generation.clone(),
+        revision: doc.revision.clone(),
+        files: expected.values().copied().cloned().collect(),
+        excluded: vec![],
+    };
+    // Use the raw inspection path so a local receipt cannot substitute its
+    // own hashes for the signed ones identifying a component.
+    let report = scan::inspect_staged(root, &query, control)?;
+    let mut observed = BTreeMap::new();
+    for finding in report.findings {
+        if finding.state == State::Verified {
+            let name = key(&finding.path);
+            let file = expected[&name];
+            observed.insert(
+                name,
+                Fingerprint {
+                    size: file.size,
+                    sha256: file.sha256.clone(),
+                },
+            );
+        } else if let Some(actual) = finding.actual {
+            observed.insert(key(&finding.path), actual);
+        }
+    }
+    Ok(observed)
+}
+
+fn detected(files: &[Entry], matches: impl Fn(&Entry) -> bool) -> bool {
+    !files.is_empty()
+        && files.iter().filter(|e| matches(e)).count() >= files.len() - allowed_misses(files)
+}
+
+/// Identify optional components using their own paths, sizes and SHA-256
+/// hashes only. Call on a worker with a verified catalog and an idle tree.
+pub fn packs(
+    root: &Path,
+    json: &[u8],
+    profile: &str,
+    ma: bool,
+    control: &Control<'_>,
+) -> Result<Detected> {
+    ensure!(!control.cancel.load(Ordering::Relaxed), "cancelled");
+    let doc = Manifest::parse(json)?;
+    let root = Root::open(root)?;
+    let mut options = Vec::new();
+    for option in candidates(&doc, profile, ma)? {
+        if plausible(&root, &option.files, control)? {
+            options.push(option);
+        }
+    }
+    let files = options.iter().flat_map(|o| &o.files);
+    let observed = observe(&root.path, &doc, files, control)?;
+    root.check()?;
+    let matches = |f: &Entry| {
+        observed
+            .get(&key(&f.path))
+            .is_some_and(|a| a.size == f.size && a.sha256 == f.sha256)
+    };
+    let mut result = Detected::default();
+    for location in [Location::Maps, Location::Graphics] {
+        let mut hits = options
+            .iter()
+            .filter(|o| o.location == location && detected(&o.files, matches));
+        let Some(pack) = hits.next() else { continue };
+        if hits.next().is_some() {
+            result.ambiguous = true;
+            continue;
+        }
+        result.selected.insert(pack.id.clone());
+        result.projected.insert(pack.id.clone(), pack.files.clone());
+    }
+    for option in options.iter().filter(|o| o.location == Location::Direct) {
+        if detected(&option.files, matches) {
+            result.selected.insert(option.id.clone());
+        }
+    }
+    ensure!(!control.cancel.load(Ordering::Relaxed), "cancelled");
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::trust::sha256;
+    use serde_json::json;
+    use std::{fs, sync::atomic::AtomicBool};
+
+    fn file(id: &str, path: &str, kind: Kind, bytes: &[u8]) -> Entry {
+        Entry {
+            path: path.into(),
+            component: id.into(),
+            kind,
+            size: bytes.len() as u64,
+            sha256: sha256(bytes),
+        }
+    }
+
+    fn fixture() -> Result<Vec<u8>> {
+        let mut files = vec![
+            file("classic", "classic.s3d", Kind::Required, b"base"),
+            file("luclin", "moon.s3d", Kind::Required, b"moon"),
+            file("kunark", "zone.s3d", Kind::Required, b"zone"),
+            file("atlas", "maps/packs/atlas/zone.txt", Kind::Map, b"maps"),
+            file("other", "maps/packs/other/zone.txt", Kind::Map, b"diff"),
+            file("originals", "maps/zone.txt", Kind::Map, b"orig"),
+            file("hd", "graphics/packs/hd/zone.s3d", Kind::Skin, b"hd"),
+            file("legacy-hd", "zone.s3d", Kind::Required, b"hd"),
+            file(
+                "sharp",
+                "graphics/packs/sharp/classic.s3d",
+                Kind::Skin,
+                b"sharp",
+            ),
+            file("legacy-sharp", "classic.s3d", Kind::Required, b"sharp"),
+        ];
+        for name in ["one.s3d", "two.s3d", "three.s3d"] {
+            files.push(file("extra", name, Kind::Required, b"set"));
+        }
+        for i in 0..20 {
+            files.push(file(
+                "base",
+                &format!("base{i}.dds"),
+                Kind::Required,
+                b"base",
+            ));
+            files.push(file(
+                "dependency",
+                &format!("dep{i}.dds"),
+                Kind::Required,
+                b"dep",
+            ));
+            files.push(file(
+                "ui",
+                &format!("uifiles/ui/{i}.xml"),
+                Kind::Skin,
+                b"ui",
+            ));
+        }
+        Ok(serde_json::to_vec(&json!({
+            "schema":1, "revision":"test", "generation":"titanium",
+            "profiles":[
+                {"id":"primary", "server":"eqemu", "executable":"native", "components":["classic","base"],
+                 "optional":["kunark","luclin","atlas","other","originals","hd","sharp","ui","extra"]},
+                {"id":"original", "server":"eqemu", "executable":"original",
+                 "components":["classic","kunark"], "optional":["legacy-hd","legacy-sharp"]}
+            ],
+            "components":[
+                {"id":"classic"},{"id":"kunark"},{"id":"luclin"},{"id":"ui","requires":["dependency"]},{"id":"atlas"},
+                {"id":"other"},{"id":"originals"},{"id":"base"},{"id":"extra"},{"id":"dependency"},
+                {"id":"hd","graphics":true},{"id":"sharp","graphics":true},
+                {"id":"legacy-hd","graphics":true,"requires":["kunark"],"overrides":["kunark"]},
+                {"id":"legacy-sharp","graphics":true,"requires":["classic"],"overrides":["classic"]}
+            ],
+            "files":files
+        }))?)
+    }
+
+    fn read(root: &Path, ma: bool) -> Result<Detected> {
+        packs(
+            root,
+            &fixture()?,
+            "primary",
+            ma,
+            &Control {
+                cancel: &AtomicBool::new(false),
+                progress: &|_, _| {},
+            },
+        )
+    }
+
+    #[test]
+    fn threshold_counts_only_the_components_own_files() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        fs::create_dir_all(root.join("uifiles/ui"))?;
+        for i in 0..18 {
+            fs::write(root.join(format!("uifiles/ui/{i}.xml")), b"ui")?;
+        }
+        fs::write(root.join("one.s3d"), b"set")?;
+        fs::write(root.join("two.s3d"), b"set")?;
+        fs::write(root.join("three.s3d"), b"bad")?;
+        fs::write(root.join("moon.s3d"), b"moon")?;
+        // 18/20 qualifies without dependencies. 2/3 does not.
+        let found = read(root, false)?;
+        assert_eq!(
+            found.selected,
+            BTreeSet::from(["ui".into(), "luclin".into()])
+        );
+        assert!(!root.join("uifiles/ui/19.xml").exists());
+
+        // Neither a complete baseline nor matching dependencies can raise
+        // an independent component above the threshold.
+        for i in 0..20 {
+            fs::write(root.join(format!("base{i}.dds")), b"base")?;
+            fs::write(root.join(format!("dep{i}.dds")), b"dep")?;
+        }
+        fs::write(root.join("classic.s3d"), b"base")?;
+        fs::write(root.join("uifiles/ui/0.xml"), b"no")?;
+        assert_eq!(
+            read(root, true)?.selected,
+            BTreeSet::from(["luclin".into()])
+        );
+        fs::write(root.join("three.s3d"), b"set")?;
+        assert_eq!(
+            read(root, true)?.selected,
+            BTreeSet::from(["extra".into(), "luclin".into()])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn titanium_uses_root_replacements_while_ma_uses_named_directories() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        fs::create_dir_all(root.join("maps/packs/atlas"))?;
+        fs::create_dir_all(root.join("graphics/packs/sharp"))?;
+        fs::write(root.join("maps/packs/atlas/zone.txt"), b"maps")?;
+        fs::write(root.join("graphics/packs/sharp/classic.s3d"), b"sharp")?;
+        fs::write(root.join("maps/zone.txt"), b"diff")?;
+        fs::write(root.join("zone.s3d"), b"hd")?;
+        let found = read(root, false)?;
+        assert!(!found.ambiguous);
+        assert_eq!(
+            found.selected,
+            BTreeSet::from(["other".into(), "hd".into()])
+        );
+        assert_eq!(found.projected["other"][0].path, "maps/zone.txt");
+        assert_eq!(found.projected["hd"][0].path, "zone.s3d");
+        let native = read(root, true)?;
+        assert!(native.projected.is_empty());
+        assert_eq!(
+            native.selected,
+            BTreeSet::from(["atlas".into(), "sharp".into()])
+        );
+        fs::write(root.join("classic.s3d"), b"sharp")?;
+        let mixed = read(root, false)?;
+        assert!(mixed.ambiguous);
+        assert_eq!(mixed.selected, BTreeSet::from(["other".into()]));
+        assert_eq!(mixed.projected.len(), 1);
+        fs::write(root.join("maps/zone.txt"), b"orig")?;
+        assert!(read(root, true)?.selected.contains("originals"));
+        assert_eq!(fs::read(root.join("zone.s3d"))?, b"hd");
+        Ok(())
+    }
+
+    #[test]
+    fn cancelling_stops_detection() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join("moon.s3d"), b"moon")?;
+        let cancel = AtomicBool::new(false);
+        let control = Control {
+            cancel: &cancel,
+            progress: &|_, _| cancel.store(true, Ordering::Relaxed),
+        };
+        assert!(packs(dir.path(), &fixture()?, "primary", true, &control).is_err());
+        assert!(cancel.load(Ordering::Relaxed));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_files_cannot_identify_a_pack() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        fs::write(root.join("outside"), b"moon")?;
+        std::os::unix::fs::symlink(root.join("outside"), root.join("moon.s3d"))?;
+        assert!(!read(root, false)?.selected.contains("luclin"));
+        Ok(())
+    }
+}

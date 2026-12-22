@@ -160,6 +160,13 @@ impl Session {
         self.native.is_some()
     }
 
+    pub(super) fn managed_updated(&mut self, path: PathBuf) {
+        self.automatic = None;
+        if self.managed_client {
+            self.native = Some(path);
+        }
+    }
+
     pub fn manual_client(&self, root: &Path) -> Option<PathBuf> {
         if self.root == root && !self.managed_client {
             self.native.clone()
@@ -477,7 +484,7 @@ impl Session {
                     self.finish_proxy(Err(error));
                 }
             }
-            if self.use_sso && !available && ui.link("Turn off proxy").clicked() {
+            if self.use_sso && !available && ui.button("Turn off proxy").clicked() {
                 self.turn_off_proxy();
             }
             #[cfg(target_os = "macos")]

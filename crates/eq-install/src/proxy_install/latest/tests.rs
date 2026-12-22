@@ -3,6 +3,8 @@ use crate::hash_file;
 use std::io::Cursor;
 use zip::{ZipWriter, write::SimpleFileOptions};
 
+mod upgrades;
+
 fn control() -> Control<'static> {
     static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     Control {

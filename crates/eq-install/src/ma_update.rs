@@ -503,14 +503,43 @@ pub fn check_version(control: &Control<'_>) -> Result<Option<(String, Option<Str
     managed_version(&root()?, control, || latest(control))
 }
 
-fn managed_version(
-    root: &Path,
-    control: &Control<'_>,
-    lookup: impl FnOnce() -> Result<Asset>,
-) -> Result<Option<(String, Option<String>)>> {
-    let Some((installed, path)) = ma_store::current(root, control)? else {
-        return Ok(None);
-    };
+/// Apply only the managed upgrade approved in the scan results. Reauthenticate
+/// the scanned asset before the online check replaces the cached index.
+pub fn update(installed: &str, offered: &str, control: &Control<'_>) -> Result<PathBuf> {
+    active(control)?;
+    let cached = cached_at(&root()?, KEYS, now()?, host_pin()?)?;
+    let plan = reviewed_upgrade(installed, offered, cached, || check(control))?;
+    install(&plan, control)
+}
+
+fn reviewed_upgrade(
+    installed: &str,
+    offered: &str,
+    cached: Option<Offer>,
+    refresh: impl FnOnce() -> Result<Plan>,
+) -> Result<Plan> {
+    let scanned = cached
+        .and_then(|offer| offer.asset)
+        .context("MA Client update unavailable. Verify again.")?;
+    ensure!(
+        scanned.release == offered
+            && semver::Version::parse(offered)? > semver::Version::parse(installed)?,
+        "MA Client update changed. Verify again."
+    );
+    let plan = refresh()?;
+    let prior = plan
+        .prior
+        .as_ref()
+        .context("No managed MA Client is installed. Verify again.")?;
+    ensure!(
+        prior.release == installed && plan.asset == scanned,
+        "MA Client or its update changed. Verify again."
+    );
+    verify_installed_pin(prior)?;
+    Ok(plan)
+}
+
+fn verify_installed_pin(installed: &Asset) -> Result<()> {
     if let Some(pin) = PINS
         .iter()
         .find(|pin| pin.target == installed.target && pin.release == installed.release)
@@ -520,6 +549,18 @@ fn managed_version(
             "Installed MA Client differs from the pinned release"
         );
     }
+    Ok(())
+}
+
+fn managed_version(
+    root: &Path,
+    control: &Control<'_>,
+    lookup: impl FnOnce() -> Result<Asset>,
+) -> Result<Option<(String, Option<String>)>> {
+    let Some((installed, path)) = ma_store::current(root, control)? else {
+        return Ok(None);
+    };
+    verify_installed_pin(&installed)?;
     let pointer = root.join("current.json");
     let state = snapshot(&pointer)?;
     let file = snapshot(&path)?;

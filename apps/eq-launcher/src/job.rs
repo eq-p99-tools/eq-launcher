@@ -46,6 +46,7 @@ pub struct Downloads {
 
 #[derive(Debug)]
 pub enum Outcome {
+    Detected(Box<eq_install::manifest::detect::Detected>),
     Inventory(Box<Result<crate::torrents::Bundle>>, Downloads),
     Torrent(Box<crate::torrents::Preview>),
     Scanned(Report, usize),
@@ -161,6 +162,29 @@ pub struct Job {
 }
 
 impl Job {
+    pub fn cancelled(&self) -> bool {
+        self.cancel.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn detect(
+        bundle: crate::torrents::Bundle,
+        root: PathBuf,
+        profile: String,
+        ma: bool,
+    ) -> Self {
+        Self::spawn("Looking for installed packs", None, move |control| {
+            bundle.recheck(control)?;
+            let found = eq_install::manifest::detect::packs(
+                &root,
+                bundle.manifest(),
+                &profile,
+                ma,
+                control,
+            )?;
+            Ok((Outcome::Detected(Box::new(found)), Vec::new(), None))
+        })
+    }
+
     pub fn inventory() -> Self {
         Self::spawn("Checking signed file lists", None, |control| {
             // A failed list cannot enable its downloads or disable unrelated

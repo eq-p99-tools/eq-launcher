@@ -233,7 +233,7 @@ impl Catalog {
     // A loose replacement from a donor would leave nothing to restore.
     fn repair_selection(&self) -> Result<Selection> {
         if !self.single_graphics {
-            return self.selection();
+            return Ok(self.with_imports(self.selection()?, false));
         }
         let extras = self.extras.iter().cloned().collect::<Vec<_>>();
         let mut selection = self.selection()?;
@@ -302,6 +302,7 @@ impl Catalog {
 
     /// Return true when another checkbox also needs to be redrawn.
     fn set_extra(&mut self, index: usize, enabled: bool) -> bool {
+        self.mark_choice(index);
         let item = &self.options[index];
         if !enabled {
             self.extras.remove(&item.id);
@@ -475,7 +476,58 @@ fn entry(
     clicked
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+enum Screen {
+    Home,
+    Play,
+    Files,
+    Install,
+    Results,
+}
+
+#[derive(Default)]
+struct Navigation {
+    screen: Option<Screen>,
+    start: f64,
+    direction: f32,
+}
+
+impl Navigation {
+    fn offset(&mut self, page: Screen, time: f64, duration: f32) -> f32 {
+        if self.screen != Some(page) {
+            self.direction = match self.screen {
+                None => 0.,
+                Some(old) if old < page => 1.,
+                Some(_) => -1.,
+            };
+            self.start = time;
+            self.screen = Some(page);
+        }
+        if duration <= 0. {
+            return 0.;
+        }
+        let remaining = (1. - ((time - self.start) as f32 / duration)).clamp(0., 1.);
+        self.direction * 40. * remaining.powi(3)
+    }
+
+    fn body(&mut self, ui: &mut Ui, page: Screen) -> Ui {
+        let duration = ui.style().animation_time.min(0.18);
+        let x = self.offset(page, ui.input(|i| i.time), duration);
+        if x.abs() >= 0.5 {
+            ui.ctx().request_repaint();
+        }
+        let viewport = ui.available_rect_before_wrap();
+        // Move layout and hit targets together. Never draw the old page a second time.
+        let rect = viewport.translate(egui::vec2(x.round(), 0.));
+        let mut body = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        body.shrink_clip_rect(viewport);
+        body
+    }
+}
+
 struct Launcher {
+    navigation: Navigation,
+    scan_open: bool,
     updates: self_update::Updates,
     preferences: Option<PathBuf>,
     notice: Option<String>,
@@ -505,6 +557,8 @@ struct Launcher {
 impl Launcher {
     fn new() -> Result<Self> {
         Ok(Self {
+            navigation: Navigation::default(),
+            scan_open: false,
             updates: Default::default(),
             preferences: None,
             notice: None,
@@ -569,6 +623,7 @@ impl Launcher {
     }
 
     fn start_checked(&mut self, request: Request) {
+        self.scan_open = false;
         self.versions = None;
         self.unfinished.clear();
         self.files = true;
@@ -579,13 +634,30 @@ impl Launcher {
         let Some(target) = self.target.clone() else {
             return;
         };
+        if matches!(request, Request::Scan)
+            && self.catalog.name == torrents::NAME
+            && let Some(bundle) = self.bundle.clone()
+        {
+            let ma = self.session.is_ma();
+            self.catalog.bind_client(&target, ma);
+            if self.catalog.needs_detection() {
+                self.job = Some(Job::detect(
+                    bundle,
+                    target,
+                    self.catalog.profile.clone(),
+                    ma,
+                ));
+                self.reveal_results = true;
+                return;
+            }
+        }
         let selection = if matches!(
             &request,
             Request::PreviewPacks(_) | Request::PreviewTorrent(_)
         ) {
             self.catalog.repair_selection()
         } else {
-            self.catalog.selection()
+            self.catalog.inspection()
         };
         match selection {
             Ok(selection) => {
@@ -607,7 +679,14 @@ impl Launcher {
                     None
                 };
                 if self.preferences.is_some()
-                    && matches!(&request, Request::Scan | Request::PreviewTorrent(_))
+                    && matches!(
+                        &request,
+                        Request::Scan
+                            | Request::ApplyTorrent(_)
+                            | Request::ApplyPacks(_)
+                            | Request::ApplySwitch(_)
+                            | Request::ApplyGraphics(_)
+                    )
                 {
                     self.versions = Some(versions::Check::start(
                         target.clone(),
@@ -740,6 +819,15 @@ impl Launcher {
             return;
         }
         match job.result.try_recv() {
+            Ok(Ok((Outcome::Detected(found), _, _))) => {
+                let cancelled = job.cancelled();
+                self.job = None;
+                if !self.closing && !cancelled {
+                    self.catalog.recognize(*found);
+                    self.start_checked(Request::Scan);
+                }
+                return;
+            }
             Ok(Ok((result, pending, expected))) => {
                 self.review = self
                     .target
@@ -748,6 +836,7 @@ impl Launcher {
                     .map(|(target, selection)| {
                         review::Review::load(review::config_path(), target, selection)
                     });
+                self.scan_open = self.review.is_some();
                 self.unfinished = pending;
                 if matches!(result, Outcome::Switched(..)) {
                     self.catalog.activation_done();
@@ -828,7 +917,7 @@ impl Launcher {
                     if self.bundle.is_none() {
                         ui.colored_label(MUTED, "File list unavailable. Retry to enable repairs.");
                     } else {
-                        changed |= ui.checkbox(&mut self.include_damaged, "Include damaged files")
+                        changed |= ui.checkbox(&mut self.include_damaged, "Include modified files")
                             .on_hover_text("Preview replacements for changed game and pack files. Review them before approving. The launcher backs up your files first.")
                             .changed();
                     }
@@ -840,6 +929,12 @@ impl Launcher {
                 self.error = None;
             }
         });
+        if self.catalog.detected().is_some_and(|d| d.ambiguous) {
+            ui.colored_label(
+                GOLD,
+                "Multiple packs match the same files. Choose which one to use.",
+            );
+        }
         let original =
             self.catalog.single_graphics && self.catalog.options.iter().any(|item| item.graphics);
         if original {
@@ -853,6 +948,10 @@ impl Launcher {
             let packs = self.catalog.name == torrents::NAME
                 && self.catalog.options.iter().any(|o| {
                     self.catalog.extras.contains(&o.id)
+                        && !self
+                            .catalog
+                            .detected()
+                            .is_some_and(|d| d.projected.contains_key(&o.id))
                         && o.publisher.as_ref().is_some_and(|p| p.downloadable())
                 });
             let switching = self.catalog.activation().pending();
@@ -964,7 +1063,7 @@ impl Launcher {
             ui.colored_label(egui::Color32::LIGHT_RED, error);
         } else {
             match &mut self.output {
-                None | Some(Outcome::Inventory(..)) => {}
+                None | Some(Outcome::Inventory(..) | Outcome::Detected(_)) => {}
                 Some(Outcome::Switch(plan)) => {
                     if let Some(approved) = plan.review(ui)
                         && let Some(Outcome::Switch(plan)) = self.output.take()
@@ -973,57 +1072,12 @@ impl Launcher {
                         self.start(Request::ApplySwitch(plan));
                     }
                 }
-                Some(Outcome::Switched(result, count)) => {
-                    ui.colored_label(
-                        MINT,
-                        format!("Titanium packs updated. {} changed.", file_count(*count)),
-                    );
-                    if let Some(review) = &mut self.review {
-                        review.draw(ui, result, 0);
-                    }
-                }
-                Some(Outcome::Installed(result)) => {
-                    ui.strong("Installation scan");
-                    if let Some(check) = &mut self.versions {
-                        check.draw(ui);
-                    }
-                    if let Some(review) = &mut self.review {
-                        review.draw(ui, result, 0);
-                    }
-                    if let Some(bundle) = self.bundle.clone()
-                        && let Some(root) = self.target.clone()
-                        && ui.button("Preview installation repair").clicked()
-                    {
-                        let damaged = self.include_damaged;
-                        self.set_inventory(&root);
-                        self.include_damaged = damaged;
-                        if self.catalog.name == titanium::INVENTORY {
-                            self.start(Request::PreviewTorrent(bundle));
-                        }
-                    }
-                }
-                Some(Outcome::Scanned(result, added)) => {
-                    ui.strong(format!("Scan results   /   {}", result.revision));
-                    if let Some(check) = &mut self.versions {
-                        check.draw(ui);
-                    }
-                    if let Some(review) = &mut self.review {
-                        review.draw(ui, result, *added);
-                    }
-                }
-                Some(Outcome::GraphicsApplied(result, count)) => {
-                    ui.colored_label(
-                        MINT,
-                        if *count == 0 {
-                            "Finished the interrupted graphics change.".to_owned()
-                        } else {
-                            format!("Updated {count} textures. Original files are backed up.")
-                        },
-                    );
-                    if let Some(review) = &mut self.review {
-                        review.draw(ui, result, 0);
-                    }
-                }
+                Some(
+                    Outcome::Scanned(..)
+                    | Outcome::Installed(..)
+                    | Outcome::GraphicsApplied(..)
+                    | Outcome::Switched(..),
+                ) => {}
                 Some(Outcome::Graphics(plan)) => {
                     ui.strong("Graphics preview");
                     if plan.changes().is_empty() {
@@ -1043,9 +1097,6 @@ impl Launcher {
                     }
                 }
                 Some(Outcome::Torrent(preview)) => {
-                    if let Some(check) = &mut self.versions {
-                        check.draw(ui);
-                    }
                     torrent_issues(ui, preview);
                     if !preview.plan.additions().is_empty() {
                         self.review_download(ui, false);
@@ -1183,7 +1234,7 @@ impl Launcher {
                         !matches!(
                             f.state,
                             State::Verified | State::Excluded | State::Unexpected
-                        )
+                        ) && !self.review.as_ref().is_some_and(|r| r.ignored(f))
                     })
                     .count();
                 let unit = if differences == 1 {
@@ -1275,6 +1326,152 @@ impl Launcher {
                 }
             }
             install::Action::Stay => (),
+        }
+    }
+
+    fn screen(&self) -> Screen {
+        if self.install.is_some() {
+            Screen::Install
+        } else if self.files {
+            if self.scan_open
+                && self.review.is_some()
+                && self.output.is_some()
+                && self.job.is_none()
+            {
+                Screen::Results
+            } else {
+                Screen::Files
+            }
+        } else if self.session.visible {
+            Screen::Play
+        } else {
+            Screen::Home
+        }
+    }
+
+    fn scan_results(&mut self, ui: &mut Ui) {
+        let updating = self
+            .versions
+            .as_ref()
+            .is_some_and(versions::Check::updating);
+        if back_to(ui, "Back to Files & packs", !updating)
+            || (!updating && ui.input(|i| i.key_pressed(egui::Key::Escape)))
+        {
+            self.scan_open = false;
+            self.versions = None;
+            return;
+        }
+        let (report, notice) = match self.output.as_ref() {
+            Some(Outcome::Scanned(report, 0) | Outcome::Installed(report)) => (report, None),
+            Some(Outcome::Scanned(report, n)) => (
+                report,
+                Some(format!(
+                    "Repaired {} and checked the installation again.",
+                    file_count(*n)
+                )),
+            ),
+            Some(Outcome::Switched(report, n)) => (
+                report,
+                Some(format!(
+                    "Titanium packs updated. {} changed.",
+                    file_count(*n)
+                )),
+            ),
+            Some(Outcome::GraphicsApplied(report, n)) => (
+                report,
+                Some(if *n == 0 {
+                    "Finished the interrupted graphics change.".into()
+                } else {
+                    format!("Updated {}. Originals are backed up.", file_count(*n))
+                }),
+            ),
+            _ => return,
+        };
+        ui.horizontal(|ui| {
+            ui.heading("Scan results");
+            if let Some(notice) = notice {
+                ui.colored_label(MINT, notice);
+            } else if let Some(found) = self.catalog.detected() {
+                let labels: Vec<_> = self
+                    .catalog
+                    .options
+                    .iter()
+                    .filter(|o| {
+                        found.selected.contains(&o.id) && self.catalog.extras.contains(&o.id)
+                    })
+                    .map(|o| o.label.as_str())
+                    .collect();
+                if !labels.is_empty() {
+                    let count = labels.len();
+                    let noun = if count == 1 { "pack" } else { "packs" };
+                    ui.colored_label(MUTED, format!("Detected {count} {noun} in this folder"))
+                        .on_hover_text(labels.join("\n"));
+                }
+            }
+        });
+        if let Some(check) = &mut self.versions {
+            check.draw(ui, &mut self.session);
+        }
+        if !self.unfinished.is_empty() {
+            ui.colored_label(GOLD,"An earlier repair or pack change was interrupted. Preview the remaining changes before playing.");
+        }
+        let mut can_repair = self.bundle.is_some() && self.target.is_some();
+        if let Some(found) = self.catalog.detected().filter(|d| !d.projected.is_empty()) {
+            let mut differences: BTreeSet<_> = report
+                .findings
+                .iter()
+                .filter(|f| {
+                    !matches!(
+                        f.state,
+                        eq_install::State::Verified
+                            | eq_install::State::Excluded
+                            | eq_install::State::Unexpected
+                    ) && !self.review.as_ref().is_some_and(|review| review.ignored(f))
+                })
+                .map(|f| f.path.as_str())
+                .collect();
+            for option in &self.catalog.options {
+                let Some(files) = found.projected.get(&option.id) else {
+                    continue;
+                };
+                let before = differences.len();
+                for file in files {
+                    differences.remove(file.path.as_str());
+                }
+                if differences.len() < before {
+                    ui.colored_label(MUTED, format!("To fix {} files, select the pack again in Files & packs and review the changes.", option.label));
+                }
+            }
+            can_repair &= !differences.is_empty();
+        }
+        let mut preview = false;
+        ui.add_enabled_ui(
+            !updating
+                && !self
+                    .versions
+                    .as_ref()
+                    .is_some_and(versions::Check::updating),
+            |ui| {
+                card(ui, |ui| {
+                    let Some(review) = &mut self.review else {
+                        return;
+                    };
+                    preview = review.draw(ui, report, &mut self.include_damaged, can_repair);
+                });
+            },
+        );
+        if preview && let Some(bundle) = self.bundle.clone() {
+            if matches!(self.output, Some(Outcome::Installed(_)))
+                && let Some(root) = self.target.clone()
+            {
+                let damaged = self.include_damaged;
+                self.set_inventory(&root);
+                self.include_damaged = damaged;
+                if self.catalog.name != titanium::INVENTORY {
+                    return;
+                }
+            }
+            self.start(Request::PreviewTorrent(bundle));
         }
     }
 
@@ -1405,7 +1602,13 @@ impl Launcher {
             card(ui, |ui| self.results(ui));
         }
         ui.add_enabled_ui(idle, |ui| self.settings(ui));
-        if self.output.is_some() || self.error.is_some() {
+        if matches!(
+            self.output,
+            Some(
+                Outcome::Switch(_) | Outcome::Packs(_) | Outcome::Graphics(_) | Outcome::Torrent(_)
+            )
+        ) || self.error.is_some()
+        {
             if std::mem::take(&mut self.reveal_results) {
                 ui.scroll_to_cursor(Some(egui::Align::Min));
             }
@@ -1449,8 +1652,8 @@ impl Launcher {
             self.closing = false;
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        let page = (self.session.visible, self.install.is_some(), self.files);
-        let home = page == (false, false, false);
+        let page = self.screen();
+        let home = page == Screen::Home;
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(INK))
             .show(ui, |ui| {
@@ -1464,14 +1667,28 @@ impl Launcher {
                     // Reserve the full collapsed media chooser (including a
                     // drive row) so the banner and buttons stay put when the
                     // player switches sources at the default window size.
-                    let body = if page.1 { body.max(500.) } else { body };
+                    let body = if page == Screen::Install {
+                        body.max(500.)
+                    } else {
+                        body
+                    };
                     let room = height - body - gap;
                     let scenic = room >= brand::SCENIC_HEIGHT + 12.;
                     let inset = ((room - brand::height(scenic)) / 2.).clamp(6., 64.) as i8;
                     (scenic, inset)
                 };
                 let (scenic, inset) = layout(previous.unwrap_or(if home { 300. } else { height }));
-                brand::banner(ui, scenic);
+                brand::banner(ui, scenic && page != Screen::Results);
+                let mut body_ui = self.navigation.body(ui, page);
+                let ui = &mut body_ui;
+                if page == Screen::Results {
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin::symmetric(24, 12))
+                        .show(ui, |ui| {
+                            self.scan_results(ui);
+                        });
+                    return;
+                }
                 let body = egui::ScrollArea::vertical()
                     .id_salt(page)
                     .show(ui, |ui| {
@@ -1515,7 +1732,7 @@ impl Launcher {
                         .request_discard("Fit the banner and margins to the current controls");
                 }
             });
-        if page != (self.session.visible, self.install.is_some(), self.files) {
+        if page != self.screen() {
             ui.ctx().request_repaint();
         }
         if self.confirming {

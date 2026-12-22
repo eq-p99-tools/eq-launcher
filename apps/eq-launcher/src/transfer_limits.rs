@@ -72,13 +72,10 @@ impl Editor {
     }
 
     fn popup(&mut self, ui: &mut Ui) -> bool {
-        ui.set_width(376.);
+        ui.set_width(404.);
         ui.spacing_mut().interact_size.y = crate::view::BUTTON_HEIGHT;
         let saved = self.draw(ui);
-        ui.colored_label(
-            MUTED,
-            "Applies to new transfers. Enter 0 for unlimited speed.",
-        );
+        ui.colored_label(MUTED, "New transfers only. Enter 0 for unlimited speed.");
         saved
     }
 }
@@ -128,7 +125,7 @@ pub(crate) fn files_header(
 }
 
 fn files_link(ui: &mut Ui, idle: bool, editor: &mut Option<Editor>) -> bool {
-    let link = ui.add_enabled(idle, egui::Link::new("Transfer limits"));
+    let link = crate::view::menu_trigger(ui, "Transfer limits", idle);
     let previous = editor.take();
     idle && egui::Popup::menu(&link)
         .align(egui::RectAlign::BOTTOM_END)

@@ -56,6 +56,42 @@ impl Package {
         self.items.iter().map(|i| i.path.as_str())
     }
 
+    fn entry(&self, item: &archive::Item) -> Entry {
+        Entry {
+            path: item.path.clone(),
+            sha256: item.sha256.clone(),
+            size: item.size,
+            component: format!("p99-v{}", self.version),
+            kind: if item.path.to_ascii_lowercase().starts_with("uifiles/") {
+                Kind::Skin
+            } else {
+                Kind::Required
+            },
+        }
+    }
+
+    /// Offline catalog generation only. Reuse the installer's archive
+    /// validation, classification and settings policy without extracting.
+    pub fn scan_entries(path: &Path, release: &P99Release) -> Result<Vec<Entry>> {
+        release.validate()?;
+        let control = Control {
+            cancel: &false.into(),
+            progress: &|_, _| {},
+        };
+        let pkg = Self::review(
+            release.version,
+            local_bytes(path, release, &control)?,
+            path.display().to_string(),
+            Some((release.size, &release.sha256)),
+        )?;
+        Ok(pkg
+            .items
+            .iter()
+            .filter(|item| !crate::scan::local_setting(&item.path))
+            .map(|item| pkg.entry(item))
+            .collect())
+    }
+
     fn review(
         version: u32,
         bytes: Vec<u8>,
@@ -295,17 +331,7 @@ pub(super) fn apply(
         fs::create_dir_all(path.parent().context("Missing destination parent")?)?;
         super::absent(&path)?;
         fs::rename(temp.path().join(&item.path), path)?;
-        files.push(Entry {
-            path: item.path.clone(),
-            sha256: item.sha256.clone(),
-            size: item.size,
-            component: format!("p99-v{}", pkg.version),
-            kind: if key.starts_with("uifiles/") {
-                Kind::Skin
-            } else {
-                Kind::Required
-            },
-        });
+        files.push(pkg.entry(item));
     }
     Ok(())
 }
@@ -378,7 +404,10 @@ fn selected_release_is_pinned_before_inspection_for_both_sources() -> Result<()>
     use zip::{ZipWriter, write::SimpleFileOptions};
     let dir = tempfile::tempdir()?;
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-    for name in REQUIRED {
+    for name in REQUIRED
+        .into_iter()
+        .chain(["eqhost.txt", "uifiles/default/EQUI.xml"])
+    {
         zip.start_file(name, SimpleFileOptions::default())?;
         zip.write_all(b"sample")?;
     }
@@ -406,12 +435,21 @@ fn selected_release_is_pinned_before_inspection_for_both_sources() -> Result<()>
     assert_eq!(remote.digest(), release.sha256);
     let path = dir.path().join("P99FilesV63.zip");
     fs::write(&path, &bytes)?;
+    let entries = Package::scan_entries(&path, &release)?;
+    assert_eq!(entries.len(), REQUIRED.len() + 1);
+    assert!(
+        entries
+            .iter()
+            .all(|e| e.component == "p99-v63" && e.path != "eqhost.txt")
+    );
+    assert!(entries.iter().any(|e| e.kind == Kind::Skin));
     let local = || -> Result<Vec<u8>> { panic!("must use exact working-directory match") };
     let package = acquire(dir.path(), &release, &control, local)?;
     assert_eq!(package.digest(), remote.digest());
     let mut corrupt = bytes.clone();
     corrupt[4] ^= 1;
     fs::write(&path, &corrupt)?;
+    assert!(Package::scan_entries(&path, &release).is_err());
     let error = acquire(dir.path(), &release, &control, local).unwrap_err();
     assert!(error.to_string().contains("SHA-256"));
     assert_eq!(package.bytes.as_ref(), bytes);

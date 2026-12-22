@@ -117,7 +117,7 @@ impl Bundle {
         }
     }
 
-    fn manifest(&self) -> &[u8] {
+    pub(super) fn manifest(&self) -> &[u8] {
         match self {
             Self::Builtin { manifest, .. } => manifest,
             Self::Signed(release) => release.manifest(),

@@ -153,6 +153,74 @@ fn version_checks_are_read_only_and_distinguish_offline_from_corruption() -> Res
 }
 
 #[test]
+fn scan_update_requires_the_reviewed_managed_upgrade() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = &dir.path().join("ma-client");
+    let control = Control {
+        cancel: &AtomicBool::new(false),
+        progress: &|_, _| {},
+    };
+    let pair = Ed25519KeyPair::from_seed_unchecked(&[43; 32]).unwrap();
+    let keys = [TrustedKey {
+        id: "test",
+        public_key: pair.public_key().as_ref().try_into()?,
+    }];
+    let target = ma_store::host_target()?;
+    let signed = |version: u64, release: &str, bytes: &[u8]| -> Result<Plan> {
+        let doc = serde_json::to_vec(&json!({
+            "schema":1, "key_id":"test", "channel":"stable", "version":version,
+            "issued_at":100, "expires_at":200, "release":release, "notes":"Synthetic",
+            "assets":[{"target":target, "name":filename(release, target),
+                       "size":bytes.len(), "sha256":digest(bytes)}]
+        }))?;
+        authenticate(
+            root,
+            &control,
+            &keys,
+            101,
+            &doc,
+            pair.sign(&doc).as_ref(),
+            None,
+        )
+    };
+    let cached = || cached_at(root, &keys, 102, None);
+    let refresh = || signed(1, "1.10.0", b"new");
+    let unexpected = || panic!("unexpected metadata request");
+    assert!(reviewed_upgrade("1.9.0", "1.10.0", cached()?, unexpected).is_err());
+    refresh()?;
+    assert!(reviewed_upgrade("1.9.0", "1.10.0", cached()?, refresh).is_err());
+    assert!(ma_store::current(root, &control)?.is_none());
+
+    let installed = Asset {
+        target: target.into(),
+        release: "1.9.0".into(),
+        size: 3,
+        sha256: digest(b"old"),
+    };
+    let old = ma_store::install(root, &installed, &b"old"[..], &control)?;
+    for (from, to) in [
+        ("1.10.0", "1.10.0"),
+        ("2.0.0", "1.10.0"),
+        ("1.9.0", "1.11.0"),
+    ] {
+        assert!(reviewed_upgrade(from, to, cached()?, unexpected).is_err());
+    }
+    assert!(reviewed_upgrade("1.8.0", "1.10.0", cached()?, refresh).is_err());
+    let replaced = || signed(2, "1.10.0", b"bad");
+    let newer = || signed(3, "1.11.0", b"new");
+    assert!(reviewed_upgrade("1.9.0", "1.10.0", cached()?, replaced).is_err());
+    assert!(reviewed_upgrade("1.9.0", "1.10.0", cached()?, newer).is_err());
+    assert_eq!(ma_store::current(root, &control)?.unwrap().1, old);
+    let plan = reviewed_upgrade("1.9.0", "1.11.0", cached()?, newer)?;
+    let new = explicit(root, &plan, &control, &b"new"[..], || Ok(110))?;
+    assert_eq!(ma_store::current(root, &control)?.unwrap().1, new);
+    assert_eq!(std::fs::read(old)?, b"old");
+    assert_eq!(std::fs::read(new)?, b"new");
+    assert_eq!(read_mode(root)?, UpdateMode::Manual);
+    Ok(())
+}
+
+#[test]
 fn local_version_requires_known_bytes_even_with_a_convincing_filename() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let control = Control {

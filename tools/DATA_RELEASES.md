@@ -94,6 +94,26 @@ new minimum, key and digest. Publish the full verified `stable/` directory in
 one commit on the data repository's `main` branch. Preserve all bytes across
 checkouts. Ordinary data updates require no launcher build.
 
+## Generate the optional Project 1999 layer
+
+Keep shared Titanium assets in the required components of the main profile.
+Declare the versioned server component as optional there. The original-client
+P99 graphics profile must still require the server component so replacements
+take precedence over stock. Update the ZIP pin and component ID together.
+
+```text
+cargo run --locked --offline -p eq-install --example data_release -- p99-files DIR P99FilesVN.zip NEW_MANIFEST
+```
+
+Use an unused output filename outside the release directory. This checks the
+ZIP against the size and SHA-256 in DIR/manifest.json and uses the installer’s
+archive checks. It replaces the versioned component’s file list with every
+eligible member, skipping mutable settings. It writes metadata only. Check the
+result, replace the staging manifest, then prepare, sign and verify as above.
+Archive membership alone never adds a file to a torrent. The launcher checks
+each optional component against 90% of its own files, rounded up, independently
+of dependencies. Keep the stock assets and the archive layer separate.
+
 ## Renewal and rotation
 
 Read `expires_at` in the verified `stable/index.json` as UTC Unix seconds.

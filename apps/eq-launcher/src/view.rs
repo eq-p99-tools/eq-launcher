@@ -343,6 +343,12 @@ pub fn transfer_fields(
     limits: &mut eq_install::transfers::Settings,
     max: u32,
 ) -> bool {
+    // Menu styling normally removes button frames, including the text/drag fields.
+    ui.visuals_mut().button_frame = true;
+    let inactive = &mut ui.visuals_mut().widgets.inactive;
+    inactive.weak_bg_fill = INK;
+    inactive.bg_fill = INK;
+    inactive.bg_stroke = egui::Stroke::new(1., MUTED);
     let speed = ui.label("Download");
     let rate = ui
         .add_sized(
@@ -492,24 +498,32 @@ pub fn form_card(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
 }
 
 // Reserve icon space in the link so the symbol and label form one target.
-fn navigation_link(
+fn header_control(
     ui: &mut Ui,
     label: &str,
-    leading: f32,
-    trailing: f32,
+    menu: bool,
     enabled: bool,
 ) -> (egui::Response, egui::Stroke) {
-    let color = ui.visuals().hyperlink_color;
+    let (leading, trailing, color, kind) = if menu {
+        (0., 19., GOLD, egui::WidgetType::Button)
+    } else {
+        (
+            21.,
+            0.,
+            ui.visuals().hyperlink_color,
+            egui::WidgetType::Link,
+        )
+    };
     let link = ui.add_enabled(enabled, |ui: &mut Ui| {
         let font = egui::TextStyle::Body.resolve(ui.style());
         let text = ui.painter().layout_no_wrap(label.to_owned(), font, color);
         let size = text.size() + egui::vec2(leading + trailing, 0.);
         let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Link, ui.is_enabled(), label)
-        });
+        response.widget_info(|| egui::WidgetInfo::labeled(kind, ui.is_enabled(), label));
         let start = rect.left_top() + egui::vec2(leading, 0.);
-        if response.hovered() || response.has_focus() {
+        if menu && (response.hovered() || response.has_focus()) {
+            ui.painter().rect_filled(rect.expand(4.), 5., PANEL_EDGE);
+        } else if response.hovered() || response.has_focus() {
             ui.painter().hline(
                 start.x..=start.x + text.size().x,
                 rect.bottom(),
@@ -530,17 +544,23 @@ fn navigation_link(
     (link, stroke)
 }
 
-pub fn more_menu(ui: &mut Ui, enabled: bool, contents: impl FnOnce(&mut Ui)) {
-    let (link, stroke) = navigation_link(ui, "More", 0., 19., enabled);
+pub fn menu_trigger(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
+    let (link, stroke) = header_control(ui, label, true, enabled);
     let center = link.rect.right_center() - egui::vec2(6., 0.);
-    ui.painter().add(egui::Shape::line(
+    ui.painter().add(egui::Shape::convex_polygon(
         vec![
-            center + egui::vec2(-4.5, -2.),
-            center + egui::vec2(0., 2.5),
-            center + egui::vec2(4.5, -2.),
+            center + egui::vec2(-5., -2.),
+            center + egui::vec2(5., -2.),
+            center + egui::vec2(0., 3.5),
         ],
-        stroke,
+        stroke.color,
+        egui::Stroke::NONE,
     ));
+    link
+}
+
+pub fn more_menu(ui: &mut Ui, enabled: bool, contents: impl FnOnce(&mut Ui)) {
+    let link = menu_trigger(ui, "More", enabled);
     if enabled {
         egui::Popup::menu(&link)
             .align(egui::RectAlign::BOTTOM_END)
@@ -555,7 +575,11 @@ pub fn back_link(ui: &mut Ui, to_play: bool, enabled: bool) -> bool {
     } else {
         "Back to launcher"
     };
-    let (link, stroke) = navigation_link(ui, label, 21., 0., enabled);
+    back_to(ui, label, enabled)
+}
+
+pub fn back_to(ui: &mut Ui, label: &str, enabled: bool) -> bool {
+    let (link, stroke) = header_control(ui, label, false, enabled);
     let tip = link.rect.left_center() + egui::vec2(1., 0.);
     ui.painter()
         .line_segment([tip, tip + egui::vec2(13., 0.)], stroke);
@@ -729,10 +753,9 @@ pub fn state(s: State) -> (&'static str, Color32) {
     match s {
         State::Verified => ("Verified", MINT),
         State::Missing => ("Missing", GOLD),
-        State::SizeMismatch => ("Size differs", GOLD),
-        State::HashMismatch => ("Hash differs", GOLD),
+        State::SizeMismatch | State::HashMismatch => ("Modified", GOLD),
         State::Unreadable => ("Unreadable", Color32::LIGHT_RED),
-        State::Customized => ("Customized", MUTED),
+        State::Customized => ("Modified", GOLD),
         State::Unexpected => ("Unlisted", MUTED),
         State::Excluded => ("Excluded", MUTED),
     }

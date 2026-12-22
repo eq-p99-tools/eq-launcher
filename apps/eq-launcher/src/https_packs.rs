@@ -134,9 +134,14 @@ fn scope(inventory: &crate::Catalog, selection: &Selection) -> Result<Scope> {
         requested.len() == selection.files.len(),
         "Duplicate selected file"
     );
-    selected
-        .files
-        .retain(|f| options.contains_key(f.component.as_str()) && pack_folder(&f.path).is_some());
+    // A server layer can include UI files alongside required game files.
+    // Only independent packs belong to the pack download preview.
+    selected.files.retain(|f| {
+        options
+            .get(f.component.as_str())
+            .is_some_and(|o| o.kind != eq_install::Kind::Required)
+            && pack_folder(&f.path).is_some()
+    });
     ensure!(
         !selected.files.is_empty(),
         "Select an optional map, UI or graphics pack first."
@@ -571,6 +576,15 @@ mod tests {
     #[test]
     fn only_selected_named_packs_enter_https_review() -> Result<()> {
         let mut catalog = fixture(false)?;
+        let mut manifest: serde_json::Value = serde_json::from_slice(&catalog.bytes)?;
+        manifest["files"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "component":"luclin", "path":"uifiles/server/main.xml",
+                "kind":"skin","size":1,"sha256":"b".repeat(64)
+            }));
+        catalog = crate::Catalog::load(serde_json::to_vec(&manifest)?, catalog.name)?;
         catalog.extras = ["luclin", "maps"].into_iter().map(String::from).collect();
         assert!(scope(&catalog, &catalog.selection()?).is_err());
         catalog

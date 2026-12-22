@@ -23,7 +23,7 @@ mod tests;
 pub use instance::{Instance, detected, running};
 pub use managed::start_managed;
 
-static START: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(crate) static START: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// A fingerprint for detecting changes after approval. Neither a filename nor
 /// a local digest authenticates the publisher or proves release compatibility.

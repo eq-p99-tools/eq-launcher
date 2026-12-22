@@ -6,7 +6,7 @@ mod mac;
 use crate::titanium::fetch::Pace;
 use crate::{Control, fingerprint, space, transfers::Settings};
 use anyhow::{Context, Result, ensure};
-pub use latest::{check_version, managed};
+pub use latest::{check_version, managed, update};
 use same_file::Handle;
 #[cfg(not(target_os = "macos"))]
 use std::io::{BufReader, Seek, SeekFrom};

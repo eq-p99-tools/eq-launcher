@@ -53,6 +53,30 @@ fn read(root: &Path, name: &str, limit: usize) -> Result<Vec<u8>> {
 }
 
 fn release(args: &[String], now: u64) -> Result<()> {
+    if let [cmd, directory, zip, output] = args
+        && cmd == "p99-files"
+    {
+        let root = existing_directory(Path::new(directory))?;
+        let bytes = read(&root, "manifest.json", MAX_ARTIFACT_BYTES)?;
+        let pin = manifest::p99_release(&bytes)?.context("Missing P99 ZIP pin")?;
+        let files = eq_install::titanium::p99::Package::scan_entries(Path::new(zip), &pin)?;
+        let mut doc: serde_json::Value = serde_json::from_slice(&bytes)?;
+        let component = format!("p99-v{}", pin.version);
+        let entries = doc["files"].as_array_mut().context("Missing file list")?;
+        entries.retain(|e| e["component"] != component);
+        entries.extend(
+            files
+                .iter()
+                .map(serde_json::to_value)
+                .collect::<Result<Vec<_>, _>>()?,
+        );
+        let mut data = serde_json::to_vec(&doc)?;
+        data.push(b'\n');
+        manifest::release_revision(&data, &[])?;
+        File::create_new(output)?.write_all(&data)?;
+        println!("Generated {} eligible files for {component}", files.len());
+        return Ok(());
+    }
     let [command, directory, id, values @ ..] = args else {
         anyhow::bail!(USAGE)
     };

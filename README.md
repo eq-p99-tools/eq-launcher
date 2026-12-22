@@ -257,13 +257,23 @@ Keep the game folder trusted and close the game before modifying files.
 1. Open **Manage files** or **More → Files & packs** and choose one
    installation folder. **Files & packs** follows the client selected on
    Play. For a full scan of a launcher-managed installation, use **Verify files**
-   on Play. The installation scan also offers **Preview installation repair**.
-2. Choose **Verify files** for a read-only check. Both this scan and
-   **Preview repair** show installed MA Client and P99 Login Proxy versions
-   separately from game file differences. Versions are identified by
-   SHA-256. Unrecognized copies and unavailable update information are
-   labeled separately. Game repairs leave these programs and unlisted
-   files alone. Kunark and Velious are
+   on Play.
+   The first pack scan checks for existing content in that folder. It selects
+   packs when at least 90% of their own files match by path, size and checksum.
+   The shared Titanium files are always checked. They do not count toward any
+   pack's score. Project 1999 uses the same rule, based on the files in its
+   ZIP except personal settings. Your choices take priority. If two Titanium
+   packs in a category match, choose one yourself.
+   Detection never downloads or switches packs. For maps and graphics copied
+   directly into a Titanium folder, the scan checks the installed files in
+   place. To reinstall a loose pack, choose it again and review the changes.
+2. **Verify files** opens **Scan results**. Select **Back to Files & packs**
+   to edit your selection. Only the file list scrolls on the results screen.
+   Application versions appear separately. Use **Update** to install a newer
+   verified P99 Login Proxy or launcher-managed MA Client. Close the program
+   first. Local MA Client executables are updated manually. An unknown version
+   or unavailable update check never authorizes a replacement.
+   **Preview repair** deals with game files only. Kunark and Velious are
    selected by default. Add Luclin if needed. Both clients can install
    multiple UI skins. Choose the active skin in the game.
 3. Choose packs and select **Review changes** for a Titanium switch or
@@ -275,9 +285,9 @@ Keep the game folder trusted and close the game before modifying files.
    space and unresolved issues. Repair fills missing files and offers updates
    for selected pack files that match a previously verified version. Local
    edits to maps and UI skins are preserved.
-   **Include damaged files** also previews replacements for eligible game
+   **Include modified files** also previews replacements for eligible game
    data and signed graphics pack files with a different size or SHA-256.
-   This can include intentional edits. Review the list before approving. Allowed differences are skipped.
+   This can include intentional edits. Review the list before approving. Ignored changes are skipped.
    Setup backs up originals before replacing them.
 5. Expand **Files to install** to inspect paths and replacements.
    **Cancel** or Escape closes the preview without writing.
@@ -381,19 +391,21 @@ Titanium files later.
 
 **Launch EQ** does not check texture hashes. To review changes, use
 **Verify files** for the installation or select the packs in **Files & packs**.
-You can keep your edits, allow specific differences or review a repair.
+You can keep your edits, ignore specific changes or review a repair.
 
 ## Reviewing local overrides
 
-After verification, compare expected and installed sizes in **Differences**.
-Hover over a file to see both SHA-256 values. Check one or more files and
-choose **Allow selected**, or use **Allow all** for all readable differences
-in this scan. Review or revoke current matches in **Allowed**. Missing or
-unreadable files remain visible.
+Open **Differences** to see missing, unreadable and modified files. Hover
+over a file name to compare sizes and SHA-256 checksums. Select your edits
+and choose **Ignore selected**, or use **Ignore all modified** to keep all
+the edits in this scan. To undo that choice, open **Ignored changes**,
+select files and choose **Stop ignoring**. Missing and unreadable files
+remain visible.
 
-Allowances affect the desktop review and repair preview for this installation.
-They never change files, the inventory, the raw CLI report or source checks.
-Changing the local bytes or the expected bytes reopens the difference.
+Ignoring an edit affects the desktop scan and repair preview for this
+installation. Your files, the inventory, the raw CLI report and source checks
+stay unchanged. If the installed or expected file changes, the launcher
+flags the difference again.
 Settings are stored under `%LOCALAPPDATA%\eq-launcher` on Windows,
 `$XDG_CONFIG_HOME/eq-launcher` (normally `~/.config/eq-launcher`) on Linux
 and `~/Library/Application Support/eq-launcher` on macOS.

@@ -274,6 +274,61 @@ fn signed_choices() -> Result<Catalog> {
 }
 
 #[test]
+fn detecting_loose_files_never_requests_a_switch_or_repairs_the_cache() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut catalog = signed_choices()?;
+    catalog.bind_client(root.path(), false);
+    assert!(catalog.needs_detection());
+    let mut map = manifest::resolve(&catalog.bytes, &catalog.profile, &["atlas".into()])?
+        .files
+        .into_iter()
+        .find(|f| f.component == "atlas")
+        .unwrap();
+    map.path = "maps/qeynos.txt".into();
+    let mut found = manifest::detect::Detected::default();
+    found
+        .selected
+        .extend(["atlas", "one", "two", "kunark"].map(String::from));
+    found.projected.insert("atlas".into(), vec![map]);
+    let ctx = egui::Context::default();
+    click(&mut catalog, &ctx, "Kunark");
+    click(&mut catalog, &ctx, "First skin");
+    click(&mut catalog, &ctx, "First skin");
+    catalog.recognize(found);
+    assert!(!catalog.needs_detection());
+    assert!(!catalog.activation().pending());
+    assert_eq!(
+        catalog.extras,
+        BTreeSet::from(["atlas", "two", "velious"].map(String::from))
+    );
+    let files = catalog.inspection()?.files;
+    assert!(files.iter().any(|f| f.path == "maps/qeynos.txt"));
+    assert!(!files.iter().any(|f| f.path.starts_with("maps/packs/")));
+    assert!(
+        !catalog
+            .repair_selection()?
+            .files
+            .iter()
+            .any(|f| f.kind == Kind::Map)
+    );
+    click(&mut catalog, &ctx, "Second skin");
+    catalog.bind_client(root.path(), false);
+    assert!(!catalog.needs_detection() && !catalog.extras.contains("two"));
+    click(&mut catalog, &ctx, "Routes");
+    assert_eq!(catalog.activation().maps, Some(Some("routes".into())));
+    assert!(
+        catalog
+            .inspection()?
+            .files
+            .iter()
+            .any(|f| f.path == "maps/packs/routes/qeynos.txt")
+    );
+    catalog.bind_client(root.path(), true);
+    assert!(catalog.needs_detection());
+    Ok(())
+}
+
+#[test]
 fn titanium_requests_only_clicked_switches_and_ma_installs_multiple_packs() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut catalog = signed_choices()?;

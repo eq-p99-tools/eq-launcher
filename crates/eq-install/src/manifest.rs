@@ -6,6 +6,7 @@ use crate::{Entry, Kind, Selection};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 
+pub mod detect;
 #[cfg(test)]
 mod graphics_choice_tests;
 mod p99;
