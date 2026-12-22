@@ -321,14 +321,22 @@ pub fn review_files(ui: &mut Ui, id: &str, count: usize, text: impl Fn(usize) ->
         });
 }
 
-fn skipped_files(ui: &mut Ui, skipped: &[String]) {
-    if skipped.is_empty() {
-        return;
+fn skipped_files(ui: &mut Ui, kept: &[String], unavailable: &[String]) {
+    if !kept.is_empty() {
+        ui.collapsing(format!("Modified files kept ({})", kept.len()), |ui| {
+            review_files(ui, "kept", kept.len(), |i| kept[i].clone());
+        });
     }
-    ui.collapsing(
-        RichText::new(format!("Files that can’t be installed ({})", skipped.len())).color(GOLD),
-        |ui| review_files(ui, "skipped", skipped.len(), |i| skipped[i].clone()),
-    );
+    if !unavailable.is_empty() {
+        ui.collapsing(
+            RichText::new(format!("Unavailable files ({})", unavailable.len())).color(GOLD),
+            |ui| {
+                review_files(ui, "unavailable", unavailable.len(), |i| {
+                    unavailable[i].clone()
+                })
+            },
+        );
+    }
 }
 
 pub fn pack_issues(ui: &mut Ui, preview: &crate::https_packs::Preview) {
@@ -342,13 +350,13 @@ pub fn pack_issues(ui: &mut Ui, preview: &crate::https_packs::Preview) {
             preview.budgets(),
             preview.space_error(),
         );
-    } else if preview.unresolved().is_empty() {
+    } else if preview.unresolved().is_empty() && preview.plan.kept_modified().is_empty() {
         ui.colored_label(MINT, "Selected packs are already installed.");
     }
     if let Some(plan) = &preview.titanium {
         plan.details(ui);
     }
-    skipped_files(ui, preview.unresolved());
+    skipped_files(ui, preview.plan.kept_modified(), preview.unresolved());
 }
 
 pub fn torrent_issues(ui: &mut Ui, preview: &crate::torrents::Preview) {
@@ -366,10 +374,10 @@ pub fn torrent_issues(ui: &mut Ui, preview: &crate::torrents::Preview) {
         if let Some(peer) = preview.peer {
             ui.label(format!("This test build also connects to LAN seed {peer}."));
         }
-    } else if plan.unresolved().is_empty() {
+    } else if plan.unresolved().is_empty() && plan.kept_modified().is_empty() {
         ui.colored_label(MINT, "No repairs needed for this selection.");
     }
-    skipped_files(ui, plan.unresolved());
+    skipped_files(ui, plan.kept_modified(), plan.unresolved());
 }
 
 pub fn download_actions(ui: &mut Ui, action: &str, ready: bool) -> Option<bool> {
@@ -421,7 +429,7 @@ pub fn review_footer<R>(ui: &mut Ui, action: &str, buttons: impl FnOnce(&mut Ui)
 pub fn transfer_fields(
     ui: &mut Ui,
     limits: &mut eq_install::transfers::Settings,
-    max: u32,
+    show_connections: bool,
 ) -> bool {
     // Menu styling normally removes button frames, including the text/drag fields.
     ui.visuals_mut().button_frame = true;
@@ -434,7 +442,7 @@ pub fn transfer_fields(
         .add_sized(
             [104., BUTTON_HEIGHT],
             egui::DragValue::new(&mut limits.max_download_mb_per_sec)
-                .range(0..=max)
+                .range(0..=eq_install::transfers::MAX_MB_PER_SEC)
                 .update_while_editing(false)
                 .custom_formatter(|value, _| {
                     if value == 0. {
@@ -458,6 +466,10 @@ pub fn transfer_fields(
         )
         .labelled_by(speed.id)
         .on_hover_text("Download speed in MB/s. Enter 0 for unlimited. Press Enter or finish dragging to save.");
+    let committed = |r: egui::Response| r.drag_stopped() || r.changed() && !r.dragged();
+    if !show_connections {
+        return committed(rate);
+    }
     ui.add_space(8.);
     let label = ui.label("Max torrent connections");
     let peers = ui
@@ -469,9 +481,7 @@ pub fn transfer_fields(
         )
         .labelled_by(label.id)
         .on_hover_text("Press Enter or finish dragging to save. Changes apply to new transfers.");
-    [rate, peers]
-        .into_iter()
-        .any(|r| r.drag_stopped() || r.changed() && !r.dragged())
+    committed(rate) || committed(peers)
 }
 
 pub fn texture_list(ui: &mut Ui, plan: &graphics::Plan) {

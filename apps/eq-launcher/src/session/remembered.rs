@@ -6,7 +6,12 @@ use eframe::egui;
 use eq_install::{Control, ma_update, play::choice};
 use std::{path::PathBuf, sync::atomic::AtomicBool, thread, time::Duration};
 
-pub(super) type Load = thread::JoinHandle<Result<(Choice, Option<PathBuf>)>>;
+pub(super) struct Restored {
+    selected: Choice,
+    path: Option<PathBuf>,
+    alternate: Option<Choice>,
+}
+pub(super) type Load = thread::JoinHandle<Result<Restored>>;
 
 impl Session {
     pub(crate) fn restore_client(&mut self, file: PathBuf) {
@@ -34,7 +39,23 @@ impl Session {
                         .1,
                     ),
                 };
-                Ok((selected, path))
+                let alternate = if selected == Choice::Original {
+                    choice::alternate(&file, &root)
+                        .ok()
+                        .flatten()
+                        .filter(|c| match c {
+                            Choice::Managed => ma_update::has_installation().unwrap_or(false),
+                            Choice::Manual(_) => true,
+                            Choice::Original => false,
+                        })
+                } else {
+                    None
+                };
+                Ok(Restored {
+                    selected,
+                    path,
+                    alternate,
+                })
             });
         match task {
             Ok(task) => self.restoring = Some(task),
@@ -58,7 +79,12 @@ impl Session {
             .join()
             .unwrap_or_else(|_| Err(anyhow::anyhow!("Verification stopped")));
         match result {
-            Ok((choice, path)) => {
+            Ok(Restored {
+                selected: choice,
+                path,
+                alternate,
+            }) => {
+                self.alternate = alternate;
                 self.managed_client = choice == Choice::Managed;
                 self.manual_saved = matches!(choice, Choice::Manual(_));
                 self.native = path;
@@ -76,6 +102,9 @@ impl Session {
     }
 
     pub(super) fn remember(&mut self, selected: Choice) {
+        if selected != Choice::Original {
+            self.alternate = Some(selected.clone());
+        }
         self.managed_client = selected == Choice::Managed;
         self.manual_saved = false;
         let Some(file) = &self.client_file else {
@@ -83,7 +112,10 @@ impl Session {
         };
         match choice::save(file, &self.root, &selected) {
             Ok(()) => self.manual_saved = matches!(selected, Choice::Manual(_)),
-            Err(e) => self.message = Some(format!("Client selected for this session only. {e:#}")),
+            Err(e) => {
+                self.alternate = None;
+                self.message = Some(format!("Client selected for this session only. {e:#}"));
+            }
         }
     }
 
@@ -151,6 +183,17 @@ mod tests {
         next.check_remembered_client()?;
         std::fs::write(&exe, b"changed")?;
         assert!(next.check_remembered_client().is_err());
+        std::fs::write(&exe, b"test client")?;
+        next.native = None;
+        next.remember(Choice::Original);
+        let prefs = next.client_file.as_ref().unwrap();
+        assert!(matches!(
+            choice::alternate(prefs, &game)?,
+            Some(Choice::Manual(_))
+        ));
+        std::fs::write(&exe, b"changed")?;
+        assert!(choice::alternate(prefs, &game).is_err());
+        assert_eq!(choice::load(prefs, &game)?, Some(Choice::Original));
         Ok(())
     }
     fn same_path(a: &std::path::Path, b: &std::path::Path) -> bool {

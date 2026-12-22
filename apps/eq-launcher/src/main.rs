@@ -4,6 +4,7 @@ mod brand;
 mod https_packs;
 mod install;
 mod job;
+mod keyboard_focus;
 #[cfg(embedded_notices)]
 mod notices;
 mod pack_change;
@@ -1761,6 +1762,18 @@ impl Launcher {
             && !self.confirming
     }
 
+    fn launch_available(&self) -> bool {
+        !self.closing
+            && !self.confirming
+            && self.refresh.is_none()
+            && self.job.as_ref().is_none_or(|job| job.scanning)
+            && !self
+                .versions
+                .as_ref()
+                .is_some_and(versions::Check::updating)
+            && (!self.files || self.target.as_deref() == Some(self.session.root()))
+    }
+
     fn draw(&mut self, ui: &mut Ui) {
         self.poll();
         let close = ui.ctx().input(|input| input.viewport().close_requested());
@@ -1789,84 +1802,62 @@ impl Launcher {
         }
         let page = self.screen();
         let home = page == Screen::Home;
+        let footer =
+            self.session.visible && matches!(page, Screen::Play | Screen::Files | Screen::Results);
+        let playing = self.session.active();
+        if footer && page != Screen::Play {
+            self.session.poll_outside_play(ui);
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(INK))
             .show(ui, |ui| {
-                // Measure the actual controls, independent of the banner and
-                // outer margins. Expanded details get the compact header.
-                let height = ui.available_height();
-                let layout_id = ui.id().with(("page height", page));
-                let previous = ui.data(|d| d.get_temp::<f32>(layout_id));
-                let gap = ui.spacing().item_spacing.y;
-                let layout = |body: f32| {
-                    // Reserve the full collapsed media chooser (including a
-                    // drive row) so the banner and buttons stay put when the
-                    // player switches sources at the default window size.
-                    let body = if page == Screen::Install {
-                        body.max(500.)
-                    } else {
-                        body
-                    };
-                    let room = height - body - gap;
-                    let scenic = room >= brand::SCENIC_HEIGHT + 12.;
-                    let inset = ((room - brand::height(scenic)) / 2.).clamp(6., 64.) as i8;
-                    (scenic, inset)
-                };
-                let (scenic, inset) = layout(previous.unwrap_or(if home { 300. } else { height }));
-                brand::banner(ui, scenic && page != Screen::Results);
-                let mut body_ui = self.navigation.body(ui, page);
-                let ui = &mut body_ui;
-                if page == Screen::Results {
-                    egui::Frame::new()
-                        .inner_margin(egui::Margin::symmetric(24, 12))
-                        .show(ui, |ui| {
-                            self.scan_results(ui);
-                        });
-                    return;
+                let mut content = ui.available_rect_before_wrap();
+                if footer {
+                    content.max.y -= BUTTON_HEIGHT + 24.;
                 }
-                let body = egui::ScrollArea::vertical()
-                    .id_salt(page)
-                    .show(ui, |ui| {
-                        egui::Frame::new()
-                            .inner_margin(egui::Margin::symmetric(24, inset))
-                            .show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                self.page(ui);
-                                // Keyboard navigation can focus a widget that was
-                                // culled below the viewport. Reveal it on focus
-                                // changes without fighting manual scrolling.
-                                let focus = ui.memory(|m| m.focused());
-                                let last = ui.data_mut(|data| {
-                                    std::mem::replace(
-                                        data.get_temp_mut_or_default::<Option<egui::Id>>(
-                                            layout_id.with("focus"),
-                                        ),
-                                        focus,
-                                    )
-                                });
-                                if focus != last
-                                    && let Some(id) = focus
-                                    && let Some(response) = ui.ctx().read_response(id)
-                                    && response.layer_id == ui.layer_id()
-                                    && !ui.clip_rect().contains_rect(response.rect)
-                                {
-                                    ui.scroll_to_rect_animation(
-                                        response.rect.expand(4.),
-                                        None,
-                                        egui::style::ScrollAnimation::none(),
-                                    );
-                                }
-                                ui.min_rect().height()
-                            })
-                            .inner
-                    })
-                    .inner;
-                ui.data_mut(|d| d.insert_temp(layout_id, body));
-                if (scenic, inset) != layout(body) {
-                    ui.ctx()
-                        .request_discard("Fit the banner and margins to the current controls");
+                let mut body = ui.new_child(egui::UiBuilder::new().max_rect(content));
+                body.shrink_clip_rect(content);
+                if page != Screen::Play && (playing || !self.session.can_refresh_inventory()) {
+                    body.disable();
+                }
+                self.draw_content(&mut body, page, home);
+                if footer {
+                    let rect = egui::Rect::from_min_max(
+                        content.left_bottom(),
+                        ui.max_rect().right_bottom(),
+                    );
+                    ui.painter().rect_filled(rect, 0., PANEL);
+                    ui.painter().hline(
+                        rect.x_range(),
+                        rect.top(),
+                        (1., ui.visuals().window_stroke.color),
+                    );
+                    let mut bar = ui.new_child(
+                        egui::UiBuilder::new()
+                            .id_salt("launch-bar")
+                            .max_rect(rect.shrink2(egui::vec2(24., 12.))),
+                    );
+                    if !self.launch_available() || page != self.screen() {
+                        bar.disable();
+                    }
+                    self.session.launch_ui(&mut bar);
                 }
             });
+        if !playing && self.session.active() && self.files {
+            // A game can change files. Never reuse a write plan across a launch.
+            if matches!(
+                self.output,
+                Some(
+                    Outcome::Packs(_)
+                        | Outcome::Graphics(_)
+                        | Outcome::Switch(_)
+                        | Outcome::Torrent(_)
+                )
+            ) {
+                self.output = None;
+                self.review = None;
+            }
+        }
         if page != self.screen() {
             ui.ctx().request_repaint();
         }
@@ -1881,6 +1872,83 @@ impl Launcher {
             }
         } else if let Some(sharing) = &mut self.sharing {
             sharing.dialog(ui.ctx());
+        }
+    }
+
+    fn draw_content(&mut self, ui: &mut Ui, page: Screen, home: bool) {
+        // Measure the actual controls, independent of the banner and
+        // outer margins. Expanded details get the compact header.
+        let height = ui.available_height();
+        let layout_id = ui.id().with(("page height", page));
+        let previous = ui.data(|d| d.get_temp::<f32>(layout_id));
+        let gap = ui.spacing().item_spacing.y;
+        let layout = |body: f32| {
+            // Reserve the full collapsed media chooser (including a
+            // drive row) so the banner and buttons stay put when the
+            // player switches sources at the default window size.
+            let body = if page == Screen::Install {
+                body.max(500.)
+            } else {
+                body
+            };
+            let room = height - body - gap;
+            let scenic = room >= brand::SCENIC_HEIGHT + 12.;
+            let inset = ((room - brand::height(scenic)) / 2.).clamp(6., 64.) as i8;
+            (scenic, inset)
+        };
+        let (scenic, inset) = layout(previous.unwrap_or(if home { 300. } else { height }));
+        brand::banner(ui, scenic && page != Screen::Results);
+        let mut body_ui = self.navigation.body(ui, page);
+        let ui = &mut body_ui;
+        if page == Screen::Results {
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(24, 12))
+                .show(ui, |ui| {
+                    self.scan_results(ui);
+                });
+            return;
+        }
+        let body = egui::ScrollArea::vertical()
+            .id_salt(page)
+            .show(ui, |ui| {
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(24, inset))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        self.page(ui);
+                        // Keyboard navigation can focus a widget that was
+                        // culled below the viewport. Reveal it on focus
+                        // changes without fighting manual scrolling.
+                        let focus = ui.memory(|m| m.focused());
+                        let last = ui.data_mut(|data| {
+                            std::mem::replace(
+                                data.get_temp_mut_or_default::<Option<egui::Id>>(
+                                    layout_id.with("focus"),
+                                ),
+                                focus,
+                            )
+                        });
+                        if focus != last
+                            && let Some(id) = focus
+                            && let Some(response) = ui.ctx().read_response(id)
+                            && response.layer_id == ui.layer_id()
+                            && !ui.clip_rect().contains_rect(response.rect)
+                        {
+                            ui.scroll_to_rect_animation(
+                                response.rect.expand(4.),
+                                None,
+                                egui::style::ScrollAnimation::none(),
+                            );
+                        }
+                        ui.min_rect().height()
+                    })
+                    .inner
+            })
+            .inner;
+        ui.data_mut(|d| d.insert_temp(layout_id, body));
+        if (scenic, inset) != layout(body) {
+            ui.ctx()
+                .request_discard("Fit the banner and margins to the current controls");
         }
     }
 }
@@ -1899,5 +1967,6 @@ impl eframe::App for Launcher {
             && self.session.can_restart()
             && !ui.ctx().input(|i| i.viewport().close_requested());
         self.updates.draw(ui.ctx(), idle);
+        keyboard_focus::paint(ui.ctx());
     }
 }

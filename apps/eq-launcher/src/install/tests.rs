@@ -466,7 +466,11 @@ fn compact_install_shows_the_whole_review_button_for_each_medium() -> Result<()>
         .map(|n| temp.path().join(format!("{n}.iso")))
         .collect();
     let mut media_y = None;
-    for media in [Media::Archive, Media::Isos(isos), Media::Cds(None)] {
+    let hints = ["Download up to", "Choose one ISO", "Insert disc 1"];
+    for (media, hint) in [Media::Archive, Media::Isos(isos), Media::Cds(None)]
+        .into_iter()
+        .zip(hints)
+    {
         let mut wizard = Wizard::with_preferences(Ok(temp.path().join("transfers.json")));
         wizard.set_availability(true, None);
         wizard.media = media;
@@ -474,6 +478,12 @@ fn compact_install_shows_the_whole_review_button_for_each_medium() -> Result<()>
         render_compact(&mut app, &ctx, vec![]);
         let out = render_compact(&mut app, &ctx, vec![]);
         crate::tests::assert_button_visible(&out, crate::DEFAULT_SIZE, "Review installation");
+        for label in hints.into_iter().chain(["Max torrent connections"]) {
+            let shown = out.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text().contains(label))
+            });
+            assert_eq!(shown, label == hint, "Checking {label} for {hint}");
+        }
         let y = button(&out, "Local ISOs").y;
         assert_eq!(
             *media_y.get_or_insert(y),
@@ -637,6 +647,11 @@ fn disabled_downloads_ignore_clicks_and_keep_local_media_on_refresh() -> Result<
 fn compact_media_and_inline_limits_persist_without_starting_installation() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let prefs = temp.path().join("transfers.json");
+    let stored = Settings {
+        max_torrent_connections: 35,
+        ..Settings::default()
+    };
+    transfers::save(&prefs, stored)?;
     let mut app = crate::Launcher::new()?;
     app.install = Some(Wizard::with_preferences(Ok(prefs.clone())));
     app.install.as_mut().unwrap().set_availability(true, None);
@@ -649,33 +664,28 @@ fn compact_media_and_inline_limits_persist_without_starting_installation() -> Re
         "Physical CDs",
         "Download",
         "Unlimited",
-        "Max torrent connections",
-        "50",
         "Review installation",
     ] {
         button(&out, name);
     }
     let wizard = app.install.as_ref().unwrap();
     assert!(matches!(wizard.media, Media::Archive));
-    assert_eq!(wizard.limits.values, Settings::default());
-    assert!(!prefs.exists());
-    for (label, value) in [("Unlimited", "60"), ("50", "35")] {
-        click(&mut app, &ctx, label);
-        render_compact(&mut app, &ctx, vec![egui::Event::Text(value.into())]);
-        render_compact(
-            &mut app,
-            &ctx,
-            [true, false]
-                .map(|pressed| egui::Event::Key {
-                    key: Enter,
-                    physical_key: None,
-                    pressed,
-                    repeat: false,
-                    modifiers: egui::Modifiers::NONE,
-                })
-                .into(),
-        );
-    }
+    assert_eq!(wizard.limits.values, stored);
+    click(&mut app, &ctx, "Unlimited");
+    render_compact(&mut app, &ctx, vec![egui::Event::Text("60".into())]);
+    render_compact(
+        &mut app,
+        &ctx,
+        [true, false]
+            .map(|pressed| egui::Event::Key {
+                key: Enter,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            })
+            .into(),
+    );
     let reopened = Wizard::with_preferences(Ok(prefs.clone()));
     assert_eq!(reopened.limits.values.max_download_mb_per_sec, 60);
     assert_eq!(reopened.limits.values.max_torrent_connections, 35);

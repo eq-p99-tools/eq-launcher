@@ -421,7 +421,8 @@ fn torrent_authorizes_only_missing_eligible_data_then_reuses_local_approval() ->
     let plan = torrent::preview(&f.target, &staging, &selected, &available, &control(), None)?;
     assert_eq!(plan.additions(), &selected.files[..1]);
     assert_eq!(plan.bytes(), 3);
-    assert_eq!(plan.unresolved().len(), 6);
+    assert_eq!(plan.kept_modified(), ["broken.dat"]);
+    assert_eq!(plan.unresolved().len(), 5);
     assert!(plan.unresolved().iter().all(|s| !s.contains("EQhost")));
     assert!(plan.space_error().is_none());
     assert_eq!(plan.budgets().len(), 1);
@@ -528,6 +529,33 @@ fn torrent_rejects_stale_targets_corrupt_stage_and_post_verification_edits() -> 
 }
 
 #[test]
+fn torrent_review_separates_local_edits_from_unavailable_repairs() -> Result<()> {
+    let f = Fixture::new();
+    let selected = selection(&["new.dat", "short.s3d", "changed.s3d", "absent.dat"]);
+    let available = &selected.files[..3];
+    fs::write(f.target.join("short.s3d"), b"a")?;
+    fs::write(f.target.join("changed.s3d"), b"xyz")?;
+    let plan = torrent::preview(&f.target, &f.donor, &selected, available, &control(), None)?;
+    assert_eq!(plan.additions(), &selected.files[..1]);
+    assert_eq!(plan.kept_modified(), ["short.s3d", "changed.s3d"]);
+    assert_eq!(plan.unresolved().len(), 1);
+    assert!(plan.unresolved()[0].starts_with("absent.dat:"));
+
+    let opted_in = torrent::preview_with_replacements(
+        &f.target,
+        &f.donor,
+        &selected,
+        available,
+        &control(),
+        None,
+    )?;
+    assert!(opted_in.kept_modified().is_empty());
+    assert_eq!(opted_in.replacements(), &available[1..]);
+    assert_eq!(opted_in.unresolved(), plan.unresolved());
+    Ok(())
+}
+
+#[test]
 fn torrent_honors_only_installed_exceptions_and_cancellation() -> Result<()> {
     let f = Fixture::new();
     let selected = selection(&["a.dat"]);
@@ -552,6 +580,7 @@ fn torrent_honors_only_installed_exceptions_and_cancellation() -> Result<()> {
     };
     let kept = inspect(&control())?;
     assert!(kept.additions().is_empty() && kept.unresolved().is_empty());
+    assert!(kept.kept_modified().is_empty());
     fs::remove_file(&target)?;
     let plan = inspect(&control())?;
     let stage = plan.create_stage()?;
@@ -1222,7 +1251,8 @@ fn torrent_updates_recognized_pack_files_only_after_review() -> Result<()> {
         },
     )?;
     assert_eq!(plan.replacements(), &selected.files[..1]);
-    assert_eq!(plan.unresolved().len(), 1);
+    assert_eq!(plan.kept_modified(), ["maps/b.txt"]);
+    assert!(plan.unresolved().is_empty());
     assert_eq!(fs::read(&original)?, b"previous");
     let stage = plan.create_stage()?;
     fs::create_dir(stage.path().join("maps"))?;

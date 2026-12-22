@@ -75,6 +75,7 @@ pub struct Plan {
     before: HashMap<String, Fingerprint>,
     backup_bytes: u64,
     bytes: u64,
+    kept_modified: Vec<String>,
     unresolved: Vec<String>,
     budgets: Vec<space::VolumeBudget>,
     space_error: Option<String>,
@@ -101,6 +102,12 @@ impl Plan {
         self.bytes
     }
 
+    /// Modified paths left unchanged by the user's choice of repair scope.
+    pub fn kept_modified(&self) -> &[String] {
+        &self.kept_modified
+    }
+
+    /// Requested repairs we cannot safely perform, with reasons.
     pub fn unresolved(&self) -> &[String] {
         &self.unresolved
     }
@@ -591,6 +598,7 @@ pub(super) fn preview_impl(
         .map(|path| path.to_ascii_lowercase())
         .collect();
     let mut additions = Vec::new();
+    let mut kept_modified = Vec::new();
     let mut unresolved = Vec::new();
     let mut bytes = 0_u64;
     for (i, file) in selected.files.iter().enumerate() {
@@ -649,6 +657,7 @@ pub(super) fn preview_impl(
                 }
                 additions.push(file.clone());
             }
+            Action::KeepModified(_) => kept_modified.push(file.path.clone()),
             Action::Skip(reason) if previous.is_some() => unresolved.push(format!(
                 "{}: original preserved, {}",
                 file.path,
@@ -675,6 +684,7 @@ pub(super) fn preview_impl(
         replacements,
         graphics,
         backup_bytes,
+        kept_modified,
         unresolved,
         budgets: Vec::new(),
         space_error: None,

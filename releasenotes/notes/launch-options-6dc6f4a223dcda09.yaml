@@ -1,0 +1,7 @@
+features:
+  - "Use **Launch EQ** from Play, Files & packs or scan results. Choose the other client from the arrow menu for one session without changing your default. MA Client must already be installed and its warning accepted."
+  - "Open installed utilities directly from **Play → Utilities** or the arrow beside **Launch EQ**."
+fixes:
+  - "Repair previews separate modified files you chose to keep from files the launcher cannot repair."
+  - "Setup shows instructions for your selected media. You can still change torrent connections under **More → Transfer limits**."
+  - "A mint outline follows keyboard focus so you can see which control is selected."

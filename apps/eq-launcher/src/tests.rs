@@ -49,6 +49,52 @@ fn managed_folder(root: &Path) -> Result<()> {
 }
 
 #[test]
+fn launch_bar_stays_in_place_on_play_files_and_results() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("Game");
+    managed_folder(&root)?;
+    let mut app = Launcher::new()?;
+    let ctx = egui::Context::default();
+    theme(&ctx);
+    let frame = |app: &mut Launcher| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, DEFAULT_SIZE)),
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        );
+        out.textures_delta.clear();
+        let center = out.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Launch EQ" => {
+                Some(t.visual_bounding_rect().center())
+            }
+            _ => None,
+        });
+        if center.is_some() {
+            assert_button_visible(&out, DEFAULT_SIZE, "Launch EQ");
+        }
+        center
+    };
+    assert_eq!(frame(&mut app), None);
+    app.select_game(&root, SelectionSource::Resume)?;
+    let pos = frame(&mut app).unwrap();
+    assert!(pos.y > DEFAULT_SIZE.y - 45.);
+    app.files = true;
+    assert_eq!(frame(&mut app), Some(pos));
+    app.start(Request::Scan);
+    assert!(app.launch_available());
+    finish(&mut app);
+    assert_eq!(app.screen(), Screen::Results);
+    assert_eq!(frame(&mut app), Some(pos));
+    app.target = Some(tmp.path().join("Different game"));
+    assert!(!app.launch_available());
+    app.install = Some(install::Wizard::default());
+    assert_eq!(frame(&mut app), None);
+    Ok(())
+}
+
+#[test]
 fn restore_play_on_restart_and_keep_it_when_another_setup_is_cancelled() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let file = temp.path().join("prefs/installation.json");
@@ -670,6 +716,36 @@ fn desktop_scan_preserves_customizations_and_rescans_without_repair_source() -> 
         "personal map"
     );
     assert_eq!(fs::read_to_string(target.join("local.ini"))?, "preserve me");
+    Ok(())
+}
+
+#[test]
+fn repair_review_shows_only_nonempty_file_groups() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = Launcher::new()?;
+    let bundle = repair_bundle();
+    app.enable_torrents(Some(bundle.clone()))?;
+    app.target = Some(temp.path().to_owned());
+    fs::write(temp.path().join("classic.dat"), "local edit")?;
+    for include in [false, true] {
+        app.include_damaged = include;
+        app.start(Request::PreviewTorrent(bundle.clone()));
+        let Outcome::Torrent(preview) = finish(&mut app) else {
+            panic!("expected a preview");
+        };
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| torrent_issues(ui, preview));
+        out.textures_delta.clear();
+        let shows = |label: &str| {
+            out.shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == label))
+        };
+        assert!(shows("Unavailable files (1)"));
+        assert_eq!(shows("Modified files kept (1)"), !include);
+        assert_eq!(shows("Files to install (1)"), include);
+    }
+    assert_eq!(fs::read(temp.path().join("classic.dat"))?, b"local edit");
     Ok(())
 }
 

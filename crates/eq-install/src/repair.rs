@@ -320,6 +320,8 @@ fn protected(path: &str) -> bool {
 enum Action {
     Add,
     Keep,
+    // A readable local edit left alone because replacement was not requested.
+    KeepModified(&'static str),
     Skip(&'static str),
 }
 
@@ -447,7 +449,7 @@ fn target_candidate(
     if let Some(size) = installed {
         const SIZE: &str = "installed size differs, file preserved";
         if size != entry.size && rules.is_none() && !replace.enabled() {
-            return skip(SIZE);
+            return (Action::KeepModified(SIZE), None);
         }
         let Ok(actual) = crate::fingerprint(&target.path.join(&entry.path), control) else {
             return skip("installed file is unreadable, file preserved");
@@ -487,6 +489,9 @@ fn target_candidate(
         }
         if update || damaged || (graphic && entry.kind == Kind::Skin) {
             return (Action::Add, Some(actual));
+        }
+        if !replace.damaged {
+            return (Action::KeepModified(reason), None);
         }
         return skip(reason);
     }
@@ -677,7 +682,9 @@ fn preview_impl(
                 entry.path,
                 why.strip_prefix("missing, ").unwrap_or(why)
             )),
-            Action::Skip(why) => plan.unresolved.push(format!("{}: {why}", entry.path)),
+            Action::KeepModified(why) | Action::Skip(why) => {
+                plan.unresolved.push(format!("{}: {why}", entry.path))
+            }
         }
         (control.progress)(i + 1, selected.files.len());
     }

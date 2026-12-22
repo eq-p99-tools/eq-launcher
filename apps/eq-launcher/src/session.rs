@@ -80,6 +80,7 @@ pub struct Session {
     restoring: Option<remembered::Load>,
     managed_client: bool,
     manual_saved: bool,
+    alternate: Option<Choice>,
     ma_dialog: Option<ma_client::Dialog>,
     automatic: Option<ma_client::Dialog>,
     selection: Option<ClientSelection>,
@@ -223,16 +224,63 @@ impl Session {
     }
 
     fn launch_game(&mut self) -> Result<()> {
-        self.check_downloads()?;
+        self.launch_plan(self.preview_game()?)
+    }
+
+    fn launch_plan(&mut self, plan: play::Plan) -> Result<()> {
         ensure!(
-            self.can_refresh_inventory() && !self.active(),
+            self.can_refresh_inventory() && self.restoring.is_none() && !self.active(),
             "Finish the current setup first."
         );
-        let plan = self.preview_game()?;
         eq_install::titanium::profile::check_launch(plan.root(), plan.native_mode(), false)?;
         self.game = Some(play::launch(&plan)?);
         self.message = Some("Game started. You can leave the launcher open.".into());
         Ok(())
+    }
+
+    fn alternate_name(&self) -> Option<&'static str> {
+        if self.is_ma() {
+            Some("Launch Titanium Client")
+        } else if self.downloads.ma && self.alternate.is_some() {
+            Some("Launch MA Client")
+        } else {
+            None
+        }
+    }
+
+    fn launch_alternate(&mut self) -> Result<()> {
+        ensure!(
+            self.can_refresh_inventory() && !self.active() && self.restoring.is_none(),
+            "Finish the current setup first."
+        );
+        if self.is_ma() {
+            return self.launch_plan(play::preview(&self.root, None)?);
+        }
+        ensure!(self.downloads.ma, "MA Client is unavailable.");
+        match &self.alternate {
+            Some(Choice::Managed) => {
+                self.automatic = None;
+                // Launch verifies the installed release and never installs a missing client.
+                self.ma_dialog = Some(ma_client::Dialog::start(ma_client::Trigger::Launch));
+                Ok(())
+            }
+            Some(Choice::Manual(path)) => {
+                let Some(file) = &self.client_file else {
+                    anyhow::bail!("Select MA Client again.")
+                };
+                ensure!(
+                    play::choice::alternate(file, &self.root)?
+                        == Some(Choice::Manual(path.canonicalize()?)),
+                    "Saved client changed. Select the executable again."
+                );
+                self.launch_plan(play::preview_native(
+                    &self.root,
+                    path,
+                    play::NativeMode::P99,
+                )?)
+            }
+            _ => anyhow::bail!("Select MA Client and accept the warning first."),
+        }
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
@@ -320,6 +368,17 @@ impl Session {
             Action::Error(message) => self.message = Some(message),
             Action::Select(path, managed) => self.select_ma(ClientSelection::Local(path, managed)),
             Action::Managed(path, trigger, notice) => {
+                if trigger == Trigger::Launch && !self.is_ma() {
+                    if self.downloads.ma
+                        && self.alternate == Some(Choice::Managed)
+                        && let Err(error) =
+                            play::preview_native(&self.root, &path, play::NativeMode::P99)
+                                .and_then(|plan| self.launch_plan(plan))
+                    {
+                        self.message = Some(format!("{error:#}"));
+                    }
+                    return;
+                }
                 if matches!(trigger, Trigger::Install | Trigger::Switch) {
                     self.select_client(path);
                     self.remember(Choice::Managed);
@@ -508,14 +567,23 @@ impl Session {
         }
         ui.add_enabled_ui(enabled, |ui| {
             form_card(ui, |ui| self.client_ui(ui));
-            form_card(ui, |ui| self.utilities_ui(ui));
         });
-        ui.add_enabled_ui(enabled || self.active(), |ui| {
-            self.launch_ui(ui);
-        });
-        if let Some(msg) = &self.message {
-            ui.colored_label(GOLD, msg);
+        if self.has_utility_rows() {
+            ui.add_enabled_ui(self.can_refresh_inventory(), |ui| {
+                form_card(ui, |ui| self.utilities_ui(ui));
+            });
         }
+        self.dialogs(ui, enabled);
+        Action::Stay
+    }
+
+    pub(super) fn poll_outside_play(&mut self, ui: &mut Ui) {
+        self.poll(ui.ctx());
+        self.loading_choice(ui);
+        self.dialogs(ui, false);
+    }
+
+    fn dialogs(&mut self, ui: &mut Ui, enabled: bool) {
         if let Some(task) = &self.managed {
             // Only finish on a frame with Play disabled. Handle dismissal first,
             // even when the worker has already reported a successful setup.
@@ -531,6 +599,5 @@ impl Session {
             let action = dialog.draw(ui.ctx(), manual);
             self.client_action(action);
         }
-        Action::Stay
     }
 }

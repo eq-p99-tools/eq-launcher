@@ -183,6 +183,10 @@ impl Drop for Worker {
     }
 }
 
+const ISO_HINT: &str =
+    "Choose one ISO to find the other four automatically, or select all five in any order.";
+const CD_HINT: &str = "Insert disc 1. You’ll be prompted to swap discs during installation.";
+
 enum Media {
     Choose,
     Archive,
@@ -372,11 +376,10 @@ impl Wizard {
                         self.message = None;
                     }
                     if choice(ui, matches!(self.media, Media::Isos(_)), "Local ISOs")
-                        .on_hover_text(
-                            "Choose one disc image to find the other four in the same folder, or select all five.",
-                        )
+                        .on_hover_text(ISO_HINT)
                         .clicked()
                         && let Some(paths) = rfd::FileDialog::new()
+                            .set_title("Choose one ISO or all five in any order")
                             .add_filter("Titanium discs", &["iso"])
                             .pick_files()
                     {
@@ -385,7 +388,7 @@ impl Wizard {
                     }
                     let discs = matches!(self.media, Media::Cds(_));
                     if choice(ui, discs, "Physical CDs")
-                        .on_hover_text("Start with disc 1. Setup will ask you to swap CDs.")
+                        .on_hover_text(CD_HINT)
                         .clicked()
                         && !discs
                     {
@@ -398,26 +401,24 @@ impl Wizard {
                         ui.colored_label(
                             MUTED,
                             format!(
-                                "Up to {}. Retry in the same folder to resume.",
+                                "Download up to {}. Interrupted downloads can be resumed.",
                                 capacity(titanium::ZIP_SIZE)
                             ),
                         )
                         .on_hover_text("Internet Archive · verified Titanium disc images");
                     }
                     Media::Isos(paths) => {
+                        ui.colored_label(MUTED, ISO_HINT);
                         ui.collapsing(format!("Selected disc images ({})", paths.len()), |ui| {
                             review_files(ui, "selected discs", paths.len(), |i| {
                                 paths[i].display().to_string()
                             });
                         });
                     }
-                    Media::Choose | Media::Cds(_) => (),
-                }
-                if !matches!(self.media, Media::Cds(_) | Media::Isos(_)) {
-                    ui.colored_label(
-                        MUTED,
-                        "For local ISOs, choose one file to find the rest in its folder.",
-                    );
+                    Media::Cds(_) => {
+                        ui.colored_label(MUTED, CD_HINT);
+                    }
+                    Media::Choose => (),
                 }
             });
             if let Media::Cds(drive) = &mut self.media
@@ -457,7 +458,7 @@ impl Wizard {
                     self.message = None;
                 }
                 ui.collapsing("Setup requirements", |ui| {
-                    ui.label("Use a matching five-disc Titanium set you’re authorized to install. For CDs, start with disc 1 and swap discs when prompted.");
+                    ui.label("Use a matching five-disc Titanium set you’re authorized to install.");
                     ui.label("Leave Project 1999 checked to play there. Clear it for the original Titanium files. You can add packs later in Files & packs.");
                     ui.label("Titanium Client needs Windows or Wine. Offline viewing with MA Client needs no server files.");
                     ui.colored_label(MUTED, "Quarm requires TAKP. This installer supports Titanium only.");
@@ -467,7 +468,7 @@ impl Wizard {
         let needed = if matches!(self.media, Media::Choose) {
             Some("Choose local ISOs or physical CDs.")
         } else if matches!(self.media, Media::Cds(None)) {
-            Some("Choose the drive with disc 1. Setup will ask for each CD.")
+            Some("Choose the drive with disc 1.")
         } else if matches!(&self.media,Media::Isos(paths) if paths.len()!=5) {
             Some("Couldn’t find a full set. Select all five ISOs together.")
         } else if self.parent.is_none() {

@@ -25,6 +25,10 @@ struct Saved {
     location: String,
     directory: String,
     choice: Choice,
+    // Keep the last accepted MA choice (including a manual executable's pin)
+    // when switching back to Titanium. Never infer consent from files on disk.
+    #[serde(default)]
+    titanium_default: bool,
     sha256: Option<String>,
     // Accept these two RC fields on read only. The client manages its own packs.
     #[serde(default, skip_serializing)]
@@ -112,6 +116,15 @@ impl Preference for Settings {
 }
 
 pub fn load(settings_path: &Path, root: &Path) -> Result<Option<Choice>> {
+    read_choice(settings_path, root, false)
+}
+
+/// A one-time MA launch is only available after acceptance for this installation.
+pub fn alternate(settings_path: &Path, root: &Path) -> Result<Option<Choice>> {
+    read_choice(settings_path, root, true)
+}
+
+fn read_choice(settings_path: &Path, root: &Path, alternate: bool) -> Result<Option<Choice>> {
     let (folder, location, directory) = identity(root)?;
     let entry = read_settings::<Settings>(settings_path, &folder)?.and_then(|settings| {
         settings
@@ -120,6 +133,9 @@ pub fn load(settings_path: &Path, root: &Path) -> Result<Option<Choice>> {
             .find(|s| s.location == location && s.directory == directory)
     });
     let Some(entry) = entry else { return Ok(None) };
+    if alternate != entry.titanium_default {
+        return Ok((!alternate).then_some(Choice::Original));
+    }
     if let Choice::Manual(path) = &entry.choice {
         let selected = FileSnapshot::read(path, true, None)?;
         ensure!(
@@ -143,6 +159,7 @@ pub fn save(settings_path: &Path, root: &Path, choice: &Choice) -> Result<()> {
         location,
         directory,
         choice: choice.clone(),
+        titanium_default: false,
         sha256: None,
     };
     if let Choice::Manual(path) = choice {
@@ -156,6 +173,17 @@ pub fn save(settings_path: &Path, root: &Path, choice: &Choice) -> Result<()> {
         entry.choice = Choice::Manual(canonical);
         entry.sha256 = Some(selected.digest);
     }
+    if *choice == Choice::Original
+        && let Some(previous) = settings.choices.iter().find(|s| {
+            s.location == entry.location
+                && s.directory == entry.directory
+                && s.choice != Choice::Original
+        })
+    {
+        entry.titanium_default = true;
+        entry.choice = previous.choice.clone();
+        entry.sha256 = previous.sha256.clone();
+    }
     settings.choices.retain(|s| s.location != entry.location);
     settings.choices.push(entry);
     folder.check()?;
@@ -167,6 +195,26 @@ pub fn save(settings_path: &Path, root: &Path, choice: &Choice) -> Result<()> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn alternate_requires_prior_acceptance_for_the_same_installation() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let prefs = tmp.path().join("settings/clients.json");
+        let root = tmp.path().join("EQ");
+        fs::create_dir(&root)?;
+        save(&prefs, &root, &Choice::Original)?;
+        assert_eq!(alternate(&prefs, &root)?, None);
+        save(&prefs, &root, &Choice::Managed)?;
+        assert_eq!(alternate(&prefs, &root)?, None);
+        save(&prefs, &root, &Choice::Original)?;
+        assert_eq!(load(&prefs, &root)?, Some(Choice::Original));
+        assert_eq!(alternate(&prefs, &root)?, Some(Choice::Managed));
+        fs::rename(&root, tmp.path().join("old"))?;
+        fs::create_dir(&root)?;
+        save(&prefs, &root, &Choice::Original)?;
+        assert_eq!(alternate(&prefs, &root)?, None);
+        Ok(())
+    }
 
     #[test]
     fn markers_belong_to_one_installation_only() -> Result<()> {

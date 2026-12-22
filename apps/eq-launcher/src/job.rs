@@ -50,6 +50,8 @@ pub enum GraphicsChoice {
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct Downloads {
     pub ma: bool,
+    pub proxy_listed: bool,
+    pub ninja_listed: bool,
     pub proxy: bool,
     pub ninjalooter: Option<u64>,
     pub archive: bool,
@@ -187,6 +189,7 @@ impl Request {
 type Completion = (Outcome, Vec<String>, Option<crate::review::Review>);
 
 pub struct Job {
+    pub scanning: bool,
     pub label: &'static str,
     pub download_bytes: Option<usize>,
     pub repairing: bool,
@@ -212,7 +215,7 @@ impl Job {
         profile: String,
         ma: bool,
     ) -> Self {
-        Self::spawn("Looking for installed packs", None, move |control, _| {
+        let mut job = Self::spawn("Looking for installed packs", None, move |control, _| {
             bundle.recheck(control)?;
             let found = eq_install::manifest::detect::packs(
                 &root,
@@ -222,7 +225,9 @@ impl Job {
                 control,
             )?;
             Ok((Outcome::Detected(Box::new(found)), Vec::new(), None))
-        })
+        });
+        job.scanning = true;
+        job
     }
 
     pub fn inventory() -> Self {
@@ -253,6 +258,8 @@ impl Job {
                 let resources = resources.join().ok().flatten();
                 let downloads = Downloads {
                     ma: ma.join().unwrap_or(false),
+                    proxy_listed: resources.is_some_and(|r| r.proxy_listed),
+                    ninja_listed: resources.is_some_and(|r| r.ninja_listed),
                     proxy: resources.is_some_and(|r| r.proxy),
                     ninjalooter: resources.and_then(|r| r.ninjalooter),
                     archive: resources.is_some_and(|r| r.archive),
@@ -276,6 +283,7 @@ impl Job {
         activation: Activation,
     ) -> Self {
         let approved = bundle.as_ref().filter(|_| from_catalog);
+        let scanning = matches!(request, Request::Scan);
         let repairing = matches!(request, Request::ApplyTorrent(_));
         let installing_packs = matches!(request, Request::ApplyPacks(_) | Request::ApplySwitch(_));
         let label = if matches!(request, Request::Scan) && approved.is_some() {
@@ -316,6 +324,7 @@ impl Job {
             Ok((outcome, unfinished, review))
         });
         job.repairing = repairing;
+        job.scanning = scanning;
         job.installing_packs = installing_packs;
         job
     }
@@ -345,6 +354,7 @@ impl Job {
             label,
             download_bytes,
             repairing: false,
+            scanning: false,
             installing_packs: false,
             phase,
             cancel,

@@ -118,6 +118,8 @@ fn installed_utilities_preserve_play_layout_and_have_no_login_preference() {
     let ctx = egui::Context::default();
     theme(&ctx);
     let mut session = Session::default();
+    session.downloads.proxy_listed = true;
+    session.downloads.ninja_listed = true;
     session.downloads.proxy = true;
     let frame = |s: &mut Session, checked| {
         s.utilities.proxy = checked;
@@ -125,6 +127,7 @@ fn installed_utilities_preserve_play_layout_and_have_no_login_preference() {
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.set_width(545.);
             assert_eq!(s.draw(ui, "Not checked", true, None, None), Action::Stay);
+            s.launch_ui(ui);
         });
         out.textures_delta.clear();
         let find = |label: &str| {
@@ -188,6 +191,7 @@ fn ma_play_shows_start_modes_and_leaves_pack_selection_to_the_client() {
                 session.draw(ui, "Not checked", true, None, None),
                 Action::Stay
             );
+            session.launch_ui(ui);
         });
         out.textures_delta.clear();
         let shows = |label: &str| {
@@ -208,9 +212,9 @@ fn missing_downloads_preserve_saved_choices_without_launching_them() {
     let saved = PathBuf::from("saved-client.exe");
     let downloads = Downloads {
         ma: true,
+        proxy_listed: true,
         proxy: true,
-        ninjalooter: None,
-        archive: false,
+        ..Downloads::default()
     };
     session.set_downloads(downloads);
     session.resume(Path::new("first"));
@@ -243,6 +247,7 @@ fn install_starts_utility_setup_without_a_second_prompt() {
     theme(&ctx);
     // No selected game directory, so the worker cannot install or run anything.
     let mut session = Session::default();
+    session.downloads.proxy_listed = true;
     session.downloads.proxy = true;
     let mut frame = |events| {
         ctx.run_ui(
@@ -287,6 +292,7 @@ fn proxy_progress_is_modal_without_changing_play_layout_or_leaking_clicks() {
     let ctx = egui::Context::default();
     theme(&ctx);
     let mut session = Session::default();
+    session.downloads.proxy_listed = true;
     session.downloads.proxy = true;
     let frame = |s: &mut Session, events| {
         let input = egui::RawInput {
@@ -303,6 +309,7 @@ fn proxy_progress_is_modal_without_changing_play_layout_or_leaking_clicks() {
                 s.draw(ui, "Not yet verified", true, None, None),
                 Action::Stay
             );
+            s.launch_ui(ui);
             height = ui.min_rect().height();
         });
         out.textures_delta.clear();
@@ -357,6 +364,7 @@ fn escape_precedes_completed_utility_setup_and_prevents_launch() {
 
         ..Session::default()
     };
+    session.downloads.proxy_listed = true;
     session.downloads.proxy = true;
     tx.send(Ok(None)).unwrap();
     let input = egui::RawInput {
@@ -551,9 +559,9 @@ fn main() {
         let session = Session {
             downloads: Downloads {
                 ma: true,
+                proxy_listed: true,
                 proxy: true,
-                ninjalooter: None,
-                archive: false,
+                ..Downloads::default()
             },
             root,
             native: None,
@@ -686,6 +694,53 @@ fn titanium_and_proxy_are_independent_without_an_ini() -> Result<()> {
     assert!(standalone.0.try_wait()?.is_none());
     one_call(&f.proxy, f.proxy.parent().unwrap(), &[])?;
     one_call(&original, &s.root, &["patchme".as_ref()])
+}
+
+#[test]
+fn one_time_client_requires_consent_and_keeps_the_default() -> Result<()> {
+    let mut f = Fixture::new(false)?;
+    let s = &mut f.session;
+    s.client_file = Some(f._temp.path().join("prefs/clients.json"));
+    assert_eq!(s.alternate_name(), None);
+    assert!(s.launch_alternate().is_err());
+    assert!(s.ma_dialog.is_none() && !s.active());
+    s.select_client(f.client.clone());
+    s.remember(Choice::Managed);
+    assert_eq!(s.alternate_name(), Some("Launch Titanium Client"));
+    #[cfg(windows)]
+    {
+        s.offline = true;
+        s.launch_alternate()?;
+        assert!(s.game.as_mut().unwrap().wait()?.success());
+        s.poll(&egui::Context::default());
+        one_call(&s.root.join("eqgame.exe"), &s.root, &["patchme".as_ref()])?;
+        assert!(s.is_ma() && s.offline);
+    }
+    s.native = None;
+    s.offline = false;
+    s.remember(Choice::Original);
+    let file = s.client_file.clone().unwrap();
+    let original = fs::read(&file)?;
+    assert_eq!(s.alternate_name(), Some("Launch MA Client"));
+    s.downloads.ma = false;
+    assert_eq!(s.alternate_name(), None);
+    assert!(s.launch_alternate().is_err());
+    s.downloads.ma = true;
+    // Use the recorder in place of the managed update worker's verified result.
+    s.client_action(ma_client::Action::Managed(
+        f.client.clone(),
+        ma_client::Trigger::Launch,
+        None,
+    ));
+    assert!(s.game.as_mut().unwrap().wait()?.success());
+    s.poll(&egui::Context::default());
+    assert!(!s.is_ma() && !s.managed_client);
+    assert_eq!(fs::read(file)?, original);
+    one_call(
+        &f.client,
+        &s.root,
+        &["--eq-dir".as_ref(), s.root.as_os_str()],
+    )
 }
 
 #[test]

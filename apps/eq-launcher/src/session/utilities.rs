@@ -89,26 +89,44 @@ impl Session {
         }
     }
 
+    pub(super) fn has_utility_rows(&self) -> bool {
+        self.utilities.proxy
+            || self.utilities.ninja
+            || self.downloads.proxy_listed
+            || self.downloads.ninja_listed
+    }
+
     pub(super) fn utilities_ui(&mut self, ui: &mut Ui) {
         field(ui, "Utilities", |ui| {
             let checking = self.utility_check.is_some();
-            let proxy = utility_setup::PROXY_SUPPORTED && self.downloads.proxy;
-            if utility_row(ui, "P99 Login Proxy", self.utilities.proxy, checking, proxy) {
-                self.start_utility(Request::InstallProxy);
+            let proxy = !self.active() && utility_setup::PROXY_SUPPORTED && self.downloads.proxy;
+            if (self.downloads.proxy_listed || self.utilities.proxy)
+                && utility_row(ui, "P99 Login Proxy", self.utilities.proxy, checking, proxy)
+            {
+                self.start_utility(if self.utilities.proxy {
+                    Request::LaunchProxy
+                } else {
+                    Request::InstallProxy
+                });
             }
             let bytes = self
                 .downloads
                 .ninjalooter
-                .filter(|_| ninjalooter::supported());
-            if utility_row(
-                ui,
-                "NinjaLooter",
-                self.utilities.ninja,
-                checking,
-                bytes.is_some(),
-            ) && let Some(bytes) = bytes
+                .filter(|_| !self.active() && ninjalooter::supported());
+            if (self.downloads.ninja_listed || self.utilities.ninja)
+                && utility_row(
+                    ui,
+                    "NinjaLooter",
+                    self.utilities.ninja,
+                    checking,
+                    bytes.is_some(),
+                )
             {
-                self.start_utility(Request::InstallNinja(bytes));
+                if self.utilities.ninja {
+                    self.start_utility(Request::LaunchNinja);
+                } else if let Some(bytes) = bytes {
+                    self.start_utility(Request::InstallNinja(bytes));
+                }
             }
         });
     }
@@ -143,11 +161,29 @@ impl Session {
             INK,
             egui::Stroke::NONE,
         ));
+        if !arrow.enabled() {
+            return;
+        }
         egui::Popup::menu(&arrow)
             .align(egui::RectAlign::TOP_END)
             .gap(5.)
             .show(|ui| {
                 ui.set_min_width(168.);
+                if let Some(name) = self.alternate_name() {
+                    if ui
+                        .add_enabled(!self.active(), egui::Button::new(name))
+                        .on_hover_text("Launch once without changing your selected client.")
+                        .clicked()
+                    {
+                        if let Err(error) = self.launch_alternate() {
+                            self.message = Some(format!("{error:#}"));
+                        }
+                        ui.close();
+                    }
+                    if self.utilities.proxy || self.utilities.ninja {
+                        ui.separator();
+                    }
+                }
                 if self.utilities.proxy && ui.button("Launch Proxy").clicked() {
                     self.start_utility(Request::LaunchProxy);
                     ui.close();
@@ -160,16 +196,13 @@ impl Session {
         arrow.on_hover_text("Launch options");
     }
 
-    pub(super) fn launch_ui(&mut self, ui: &mut Ui) {
-        ui.add_space(4.);
+    pub(crate) fn launch_ui(&mut self, ui: &mut Ui) {
         let unavailable = self.unavailable_selection();
-        if let Some(reason) = unavailable {
-            ui.colored_label(GOLD, reason);
-        }
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let split = self.utilities.proxy || self.utilities.ninja;
-                let idle = self.can_refresh_inventory();
+                let split =
+                    self.utilities.proxy || self.utilities.ninja || self.alternate_name().is_some();
+                let idle = self.can_refresh_inventory() && self.restoring.is_none();
 
                 ui.spacing_mut().item_spacing.x = 0.;
                 if split {
@@ -202,6 +235,21 @@ impl Session {
                         self.message = Some(format!("{error:#}"));
                     }
                 }
+                ui.add_space(12.);
+                let message = self.message.as_deref().or(unavailable);
+                let client = if self.is_ma() {
+                    MA_CLIENT
+                } else {
+                    TITANIUM_CLIENT
+                };
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    if let Some(msg) = message {
+                        ui.add(egui::Label::new(egui::RichText::new(msg).color(GOLD)).truncate())
+                            .on_hover_text(msg);
+                    } else if self.restoring.is_none() {
+                        ui.colored_label(MUTED, client);
+                    }
+                });
             });
         });
     }
@@ -218,9 +266,9 @@ fn utility_row(ui: &mut Ui, name: &str, installed: bool, checking: bool, availab
             },
         );
         if installed {
-            ui.colored_label(MINT, "Installed")
-                .on_hover_text("Use the arrow beside Launch EQ to open this app.");
-            false
+            ui.add(egui::Button::new("Launch").min_size(egui::vec2(92., BUTTON_HEIGHT)))
+                .on_hover_text(format!("Launch {name} separately from EverQuest."))
+                .clicked()
         } else if checking {
             ui.colored_label(MUTED, "Checking");
             false

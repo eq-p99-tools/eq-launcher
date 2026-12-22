@@ -29,6 +29,9 @@ const KEYS: &[TrustedKey<'static>] = &[TrustedKey {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Availability {
     pub archive: bool,
+    /// The signed list mentions the utility even if this host cannot install it.
+    pub proxy_listed: bool,
+    pub ninja_listed: bool,
     pub proxy: bool,
     /// Package bytes for this platform if offered in the verified feed.
     pub ninjalooter: Option<u64>,
@@ -224,6 +227,8 @@ impl Resources {
     fn availability(&self) -> Availability {
         Availability {
             archive: self.archive().is_ok(),
+            proxy_listed: self.proxy.is_some(),
+            ninja_listed: self.ninjalooter.is_some(),
             proxy: self.proxy().is_ok(),
             ninjalooter: self.ninjalooter().ok().map(|(_, file)| file.size),
         }
@@ -465,6 +470,8 @@ mod tests {
         let (original, first) = signed(&doc, None)?;
         let expected = Availability {
             archive: true,
+            proxy_listed: true,
+            ninja_listed: false,
             proxy: crate::proxy_install::supported(),
             ninjalooter: None,
         };
@@ -489,9 +496,8 @@ mod tests {
         assert_eq!(
             disabled.availability(),
             Availability {
-                archive: true,
                 proxy: false,
-                ninjalooter: None,
+                ..expected
             }
         );
         doc["version"] = 4.into();
@@ -503,8 +509,9 @@ mod tests {
             none.availability(),
             Availability {
                 archive: false,
+                proxy_listed: false,
                 proxy: false,
-                ninjalooter: None,
+                ..expected
             }
         );
         assert_eq!(none.p99_lite.omit, [[0, 5], [8, 10]]);
@@ -522,10 +529,12 @@ mod tests {
             let expected = crate::proxy_install::supported() && platform != std::env::consts::OS;
             doc["proxy"][platform]["enabled"] = false.into();
             let (disabled, _) = signed(&doc, None)?;
+            assert!(disabled.availability().proxy_listed);
             assert_eq!(disabled.availability().proxy, expected);
             assert!(disabled.availability().archive);
             doc["proxy"].as_object_mut().unwrap().remove(platform);
             let (omitted, _) = signed(&doc, None)?;
+            assert!(omitted.availability().proxy_listed);
             assert_eq!(omitted.proxy().is_ok(), expected);
         }
         Ok(())
@@ -551,12 +560,17 @@ mod tests {
     fn ninjalooter_availability_tracks_signed_app_and_platform_flags() -> Result<()> {
         let (omitted, first) = signed(&fixture(), None)?;
         let other = omitted.availability();
+        assert!(!other.ninja_listed);
         assert!(other.ninjalooter.is_none() && omitted.ninjalooter().is_err());
+        let listed = Availability {
+            ninja_listed: true,
+            ..other
+        };
         let mut doc = with_ninjalooter();
         doc["version"] = 2.into();
         doc["ninjalooter"]["enabled"] = false.into();
         let (disabled, second) = signed(&doc, Some(&first))?;
-        assert_eq!(disabled.availability(), other);
+        assert_eq!(disabled.availability(), listed);
         assert!(disabled.ninjalooter().is_err());
         doc["version"] = 3.into();
         doc["ninjalooter"]["enabled"] = true.into();
@@ -570,7 +584,7 @@ mod tests {
             resources.availability(),
             Availability {
                 ninjalooter: size,
-                ..other
+                ..listed
             }
         );
         if let Some(bytes) = size {
@@ -584,7 +598,7 @@ mod tests {
             let mut doc = with_ninjalooter();
             let expected = Availability {
                 ninjalooter: size.filter(|_| platform != std::env::consts::OS),
-                ..other
+                ..listed
             };
             doc["ninjalooter"][platform]["enabled"] = false.into();
             assert_eq!(signed(&doc, None)?.0.availability(), expected);

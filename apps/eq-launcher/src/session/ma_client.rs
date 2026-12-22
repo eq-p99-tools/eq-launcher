@@ -611,6 +611,7 @@ mod tests {
     #[test]
     fn disabled_downloads_ignore_clicks_until_a_refresh() {
         let mut s = Session::default();
+        s.downloads.proxy_listed = true;
         let ctx = egui::Context::default();
         crate::view::theme(&ctx);
         frame(&mut s, &ctx, vec![]);

@@ -54,11 +54,9 @@ impl Editor {
         }
     }
 
-    fn draw(&mut self, ui: &mut Ui) -> bool {
+    fn draw(&mut self, ui: &mut Ui, show_connections: bool) -> bool {
         let mut commit = ui
-            .horizontal_wrapped(|ui| {
-                transfer_fields(ui, &mut self.values, transfers::MAX_MB_PER_SEC)
-            })
+            .horizontal_wrapped(|ui| transfer_fields(ui, &mut self.values, show_connections))
             .inner;
         if let Some(error) = &self.error {
             ui.colored_label(GOLD, error);
@@ -68,13 +66,13 @@ impl Editor {
     }
 
     pub fn inline(&mut self, ui: &mut Ui) {
-        field(ui, "Transfer limits", |ui| self.draw(ui));
+        field(ui, "Transfer limits", |ui| self.draw(ui, false));
     }
 
     fn popup(&mut self, ui: &mut Ui) -> bool {
         ui.set_width(448.);
         ui.spacing_mut().interact_size.y = crate::view::BUTTON_HEIGHT;
-        let saved = self.draw(ui);
+        let saved = self.draw(ui, true);
         ui.colored_label(MUTED, "Press Enter or finish dragging to save. Changes apply to new transfers. Enter 0 for unlimited speed.");
         saved
     }
