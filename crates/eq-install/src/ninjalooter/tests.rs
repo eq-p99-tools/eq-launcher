@@ -143,7 +143,45 @@ fn setup<'a>(root: &'a Path, config: &'a Path, size: u64, control: &'a Control<'
 }
 
 #[test]
-fn self_updates_work_offline_after_unchecking_and_preserve_settings() -> Result<()> {
+fn install_only_initializes_missing_portable_settings() -> Result<()> {
+    for before in [
+        None,
+        Some(&b""[..]),
+        Some(&b"[default]\nlogdir = custom\nother = yes\n"[..]),
+    ] {
+        let game = tempfile::tempdir()?;
+        let config = tempfile::tempdir()?;
+        let folder = game.path().join(FOLDER);
+        fs::create_dir(&folder)?;
+        let ini = folder.join("ninjalooter.ini");
+        if let Some(contents) = before {
+            fs::write(&ini, contents)?;
+        }
+        let bytes = package(b"test")?;
+        let size = bytes.len() as u64;
+        setup(game.path(), config.path(), size, &control()).run(
+            || release(VERSION, size, &sha256(&bytes), &sha256(b"test")),
+            |_, _| Ok(bytes.as_slice()),
+        )?;
+        let expected = if std::env::var_os("NINJALOOTER_HOME").is_none()
+            && before.is_none_or(<[u8]>::is_empty)
+        {
+            Some(&b"[default]\nlogdir = ../Logs\n"[..])
+        } else {
+            before
+        };
+        if let Some(contents) = expected {
+            assert_eq!(fs::read(&ini)?, contents);
+        } else {
+            assert!(!ini.exists());
+        }
+        assert!(!game.path().join("Logs").exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn self_updates_work_offline_and_preserve_settings() -> Result<()> {
     let game = tempfile::tempdir()?;
     let root = game.path();
     let settings = tempfile::tempdir()?;
@@ -171,8 +209,8 @@ fn self_updates_work_offline_after_unchecking_and_preserve_settings() -> Result<
         install().run(|| panic!("No metadata fetch"), no_body)?,
         path
     );
-    let preference = config.join("ninjalooter.json");
-    opt_in::save(&preference, root, false)?;
+    let ini = dir.join("ninjalooter.ini");
+    fs::write(&ini, b"changed")?;
     fs::write(&path, b"new")?;
     assert_eq!(
         verify_existing(root, config, &control(), || panic!("No release check"))?,
@@ -182,7 +220,7 @@ fn self_updates_work_offline_after_unchecking_and_preserve_settings() -> Result<
         setup(root, config, 0, &running).run(|| panic!("Already verified"), no_body)?,
         path
     );
-    assert_eq!(opt_in::load(&preference, root)?, Some(false));
+    assert_eq!(fs::read(ini)?, b"changed");
     assert_eq!(fs::read(&path)?, b"new");
     assert_eq!(fs::read(&prefs)?, b"mine");
     fs::hard_link(&path, dir.join("other"))?;
@@ -303,6 +341,7 @@ fn refuses_changed_size_bad_hashes_wrong_zip_members_and_concurrent_install() ->
             .is_err()
     );
     assert_eq!(fs::read(&exe)?, b"concurrent");
+    assert!(!root.join(FOLDER).join("ninjalooter.ini").exists());
     Ok(())
 }
 
@@ -341,6 +380,12 @@ fn rehearse_ninjalooter_install() -> Result<()> {
         |_, _| Ok(fs::File::open(&archive)?),
     )?;
     assert_eq!(observed(&exe, &control())?.sha256, inner);
+    if std::env::var_os("NINJALOOTER_HOME").is_none() {
+        assert_eq!(
+            fs::read(game.path().join(FOLDER).join("ninjalooter.ini"))?,
+            b"[default]\nlogdir = ../Logs\n"
+        );
+    }
     assert_eq!(
         verify_existing(game.path(), config.path(), &control(), || panic!(
             "offline reuse"

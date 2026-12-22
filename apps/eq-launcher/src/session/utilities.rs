@@ -213,6 +213,7 @@ fn utility_row(ui: &mut Ui, name: &str, installed: bool, checking: bool, availab
             egui::vec2(152., BUTTON_HEIGHT),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
+                ui.set_min_size(egui::vec2(152., BUTTON_HEIGHT));
                 ui.label(name);
             },
         );

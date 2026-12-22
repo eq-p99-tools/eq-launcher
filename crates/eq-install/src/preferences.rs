@@ -31,7 +31,7 @@ fn absolute(path: &Path) -> Result<PathBuf> {
 
 // Inspect ancestors first, including dangling symlinks and Windows junctions.
 // Limit the actual read even if the file changes after the metadata check.
-fn read<T: Preference>(path: &Path) -> Result<Option<T>> {
+pub(crate) fn read_bytes(path: &Path, limit: u64) -> Result<Option<Vec<u8>>> {
     for part in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
         let meta = match fs::symlink_metadata(part) {
             Ok(meta) => meta,
@@ -49,7 +49,7 @@ fn read<T: Preference>(path: &Path) -> Result<Option<T>> {
         ensure!(!meta.is_symlink(), "Settings path contains a link");
         if part == path {
             ensure!(meta.is_file(), "Expected a regular settings file");
-            ensure!(meta.len() <= T::MAX_BYTES, "Settings file is too large");
+            ensure!(meta.len() <= limit, "Settings file is too large");
         } else {
             ensure!(meta.is_dir(), "Expected a settings directory");
         }
@@ -62,11 +62,15 @@ fn read<T: Preference>(path: &Path) -> Result<Option<T>> {
     #[cfg(any(windows, unix))]
     ensure!(links == 1, "Settings file has multiple hard links");
     let mut bytes = Vec::new();
-    file.take(T::MAX_BYTES + 1).read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() as u64 <= T::MAX_BYTES,
-        "Settings file is too large"
-    );
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() as u64 <= limit, "Settings file is too large");
+    Ok(Some(bytes))
+}
+
+fn read<T: Preference>(path: &Path) -> Result<Option<T>> {
+    let Some(bytes) = read_bytes(path, T::MAX_BYTES)? else {
+        return Ok(None);
+    };
     let settings: T = serde_json::from_slice(&bytes).context("Invalid settings file")?;
     settings.validate()?;
     Ok(Some(settings))

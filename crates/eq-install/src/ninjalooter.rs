@@ -18,6 +18,7 @@ use std::{
     sync::atomic::Ordering,
 };
 
+mod ini;
 #[cfg(test)]
 mod tests;
 
@@ -62,6 +63,7 @@ pub fn install_budget(folder: &Path, package_bytes: u64) -> space::Plan {
     } else {
         plan.additions.push(cost(package_bytes));
     }
+    plan.additions.push(cost(ini::MAX_BYTES + 64));
     plan
 }
 
@@ -430,12 +432,16 @@ impl Install<'_> {
             },
         )?;
         enroll(&game, &destination, &trust, control)?;
+        if std::env::var_os("NINJALOOTER_HOME").is_none() {
+            game.check()?;
+            ini::initialize_logs(&destination).context("NinjaLooter is installed, but its log folder could not be set. Choose the Logs folder in NinjaLooter.")?;
+        }
         Ok(exe)
     }
 }
 
 /// Verify an existing installation or fetch exactly the approved package.
-/// Never overwrite a program, execute a download or modify app settings.
+/// Only a new install initializes a missing log path. Never execute the download.
 pub fn install(root: &Path, expected_bytes: u64, control: &Control<'_>) -> Result<PathBuf> {
     Install {
         root,

@@ -247,6 +247,10 @@ play, and **Launch EQ** always starts your selected game client normally.
   to manage login, settings and updates, or to exit. The launcher does
   not change your login settings or start or stop the proxy with EQ.
 - **Launch NinjaLooter** opens NinjaLooter separately, even during play.
+  On a fresh install, the launcher sets only `logdir = ../Logs` in the
+  `[default]` section of `NinjaLooter/ninjalooter.ini`. It fills in a missing
+  or blank log path and preserves any configured path, all other settings
+  and custom `NINJALOOTER_HOME` locations.
 
 Closing the launcher leaves both utilities running.
 
