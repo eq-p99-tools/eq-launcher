@@ -15,13 +15,15 @@ the player chooses **More → Refresh download list** on Play.
 | MA Client and MA Client options | `ma-client/ma-client-index.json` | `enabled` |
 | P99 Login Proxy | `resources/index.json` | `proxy.enabled` |
 | Proxy for one system | `resources/index.json` | `proxy.windows.enabled`, `proxy.linux.enabled` or `proxy.macos.enabled` |
+| NinjaLooter | `resources/index.json` | `ninjalooter.enabled` |
+| NinjaLooter for one system | `resources/index.json` | `ninjalooter.windows.enabled` or `ninjalooter.linux.enabled` |
 | Internet Archive | `resources/index.json` | `archive.enabled` |
 | P99 Files for setup and updates | `stable/manifest.json` | `p99.enabled` |
 
 Each flag is an optional JSON boolean that defaults to true. Retain valid
 fields and checksums when pausing an entry. To restore it, remove the flag
-or set it to true. Omitting the entire `p99`, `archive`, `proxy` or platform
-entry also disables that option. For MA, omit the corresponding target from
+or set it to true. Omitting the entire `p99`, `archive`, `proxy`, `ninjalooter`
+or platform entry also disables that option. For MA, omit the corresponding target from
 `assets` or publish an empty list. Keep the MA release and index fields.
 Turning off P99 ZIP delivery leaves the separate repair inventory intact.
 
@@ -31,6 +33,30 @@ index over the changed manifest before signing. Publish the changed data,
 index and signature together. See [MA releases](MA_CLIENT_RELEASES.md) for
 the separate client procedure. Deleting an index or its signature is not a
 withdrawal. A network outage can leave an unexpired verified copy in use.
+
+## NinjaLooter packages
+
+The optional `ninjalooter` object in `resources/index.json` requires a
+`version` such as `2.0.0-rc.10`. Use a 2.x release without a leading `v` or
+build metadata. Each optional platform object includes `url`, `size` in
+bytes, `sha256` for the download and `executable_sha256` for the installed
+program. Write both digests as 64 lowercase hexadecimal characters. The
+download limit is 128 MiB per package.
+
+Use the release URL
+`https://github.com/eq-p99-tools/ninjalooter/releases/download/v{version}/{filename}`.
+Replace both placeholders with the exact version and asset name.
+
+| Field | Asset name | Executable to hash |
+| --- | --- | --- |
+| `windows` | `ninjalooter-{version}.zip` | The single `ninjalooter-{version}.exe` in the ZIP |
+| `linux` | `ninjalooter-{version}-x86_64.AppImage` | The AppImage itself, so both digests match |
+
+Only x86-64 Windows and Linux can use these packages. Omit unavailable
+platforms. Before publishing the signed feed, verify that the tagged assets
+are publicly downloadable and match the reviewed release. GitHub draft
+links change at publication. Keep the complete signed index within 4,096
+bytes and check that the launcher version in use recognizes this field.
 
 ## Changing the tracker
 

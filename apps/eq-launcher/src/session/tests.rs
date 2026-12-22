@@ -172,6 +172,7 @@ fn missing_downloads_preserve_saved_choices_without_launching_them() {
     let downloads = Downloads {
         ma: true,
         proxy: true,
+        ninjalooter: None,
         archive: false,
     };
     session.set_downloads(downloads);
@@ -525,6 +526,7 @@ fn main() {
             downloads: Downloads {
                 ma: true,
                 proxy: true,
+                ninjalooter: None,
                 archive: false,
             },
             root,

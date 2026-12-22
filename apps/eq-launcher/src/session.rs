@@ -13,6 +13,7 @@ use std::{
 };
 
 mod ma_client;
+mod ninja;
 mod remembered;
 #[cfg(test)]
 mod tests;
@@ -85,6 +86,7 @@ pub struct Session {
     selection: Option<ClientSelection>,
     offline: bool,
     use_sso: bool,
+    ninja: ninja::Utility,
     managed: Option<Job>,
     launch_after_proxy: bool,
     proxy_child: Option<Child>,
@@ -145,6 +147,7 @@ impl Session {
 
     pub(super) fn can_refresh_inventory(&self) -> bool {
         !self.updating
+            && !self.ninja_busy()
             && self.ma_dialog.is_none()
             && self.selection.is_none()
             && self.managed.is_none()
@@ -490,8 +493,8 @@ impl Session {
         }
     }
 
-    fn proxy_ui(&mut self, ui: &mut Ui) {
-        field(ui, "Single sign-on", |ui| {
+    fn utilities_ui(&mut self, ui: &mut Ui) {
+        field(ui, "Utilities", |ui| {
             ui.horizontal(|ui| {
             let available = self.downloads.proxy && crate::proxy_setup::SUPPORTED;
             let quitting = self
@@ -531,6 +534,7 @@ impl Session {
             ui.small(
                 "Choose this EQ folder in the proxy on first use. Mac proxy settings are shared.",
             );
+            self.ninja_checkbox(ui);
         });
     }
 
@@ -565,11 +569,13 @@ impl Session {
         }
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if primary(
-                    ui,
-                    "Launch EQ",
-                    unavailable.is_none() && self.can_refresh_inventory(),
-                ) {
+                if !self.active()
+                    && primary(
+                        ui,
+                        "Launch EQ",
+                        unavailable.is_none() && self.can_refresh_inventory(),
+                    )
+                {
                     if self.managed_client {
                         self.automatic = None;
                         self.ma_dialog = Some(ma_client::Dialog::start(ma_client::Trigger::Launch));
@@ -577,6 +583,7 @@ impl Session {
                         self.message = Some(format!("{error:#}"));
                     }
                 }
+                self.ninja_button(ui);
             });
         });
     }
@@ -605,6 +612,7 @@ impl Session {
             }
         }
         let enabled = !self.active()
+            && !self.ninja_busy()
             && self.ma_dialog.is_none()
             && self.selection.is_none()
             && self.managed.is_none();
@@ -701,10 +709,10 @@ impl Session {
         }
         ui.add_enabled_ui(enabled, |ui| {
             form_card(ui, |ui| self.client_ui(ui));
-            form_card(ui, |ui| self.proxy_ui(ui));
-            if !self.active() {
-                self.launch_ui(ui);
-            }
+            form_card(ui, |ui| self.utilities_ui(ui));
+        });
+        ui.add_enabled_ui(enabled || self.active(), |ui| {
+            self.launch_ui(ui);
         });
         if let Some(msg) = &self.message {
             ui.colored_label(GOLD, msg);

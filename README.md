@@ -3,7 +3,7 @@
 EQ Launcher is a standalone EverQuest installation manager in development.
 This preview installs the five-disc Titanium game files in a new directory,
 checks installations against an inventory, installs optional Project 1999
-files and P99 Login Proxy, and starts an existing game client. No game data
+files, P99 Login Proxy and NinjaLooter, and starts an existing game client. No game data
 or account information is included.
 
 Release candidates are previews. Compatibility guarantees begin with the
@@ -28,6 +28,7 @@ cargo run --locked --release -p eq-launcher
 | Titanium Client | Native | Requires Wine | Requires compatible Wine |
 | MA Client | Requires a listed Windows build | Requires a listed Linux build | Unavailable until DMG support is ready |
 | P99 Login Proxy | Portable EXE | AppImage | Universal app from signed DMG |
+| NinjaLooter | Portable EXE | AppImage | Unavailable |
 
 The launcher does not include Wine or either game client. The Linux
 package targets Ubuntu 22.04 or compatible newer systems. It needs a
@@ -198,7 +199,7 @@ Opening the launcher does not start a game scan, the proxy or the game.
 ### When an option is greyed out
 
 The launcher checks signed download lists at startup. Choose **More →
-Refresh download list** on Play to check again. MA Client, P99 Login Proxy,
+Refresh download list** on Play to check again. MA Client, P99 Login Proxy, NinjaLooter,
 Internet Archive and Project 1999 files need an enabled entry for your system.
 Local ISOs, physical CDs and Titanium Client remain available independently.
 
@@ -234,6 +235,21 @@ in its own `maps/packs/<id>/` folder. MA Client 0.1.1 requires command-line
 selection. When running the client directly, use `--map-pack brewalls` or
 `--map-pack goods`. Repeat the option in drawing order to use both.
 Verification and repair leave your own labels in `maps/player/` alone.
+
+### Utilities on Play
+
+**NinjaLooter** is optional and starts unchecked. Select **Install NinjaLooter**
+when reviewing a new Titanium installation, or check **NinjaLooter** under
+**Utilities** on Play. The launcher installs it in the game folder under
+`NinjaLooter/NinjaLooter.exe` on Windows or `NinjaLooter/NinjaLooter.AppImage`
+on Linux. If utility setup fails, your game installation is still usable.
+
+Choose **Launch NinjaLooter** to open it separately, even while EQ is running.
+Unchecking it hides the button for this game folder. Its files, settings and
+running process stay untouched. Check it again to reuse the existing copy.
+NinjaLooter manages its own settings and updates. After a self-update the
+launcher needs a matching signed release to verify the changed program.
+Choose **More → Refresh download list** after the resource list is updated.
 
 ### P99 Login Proxy
 

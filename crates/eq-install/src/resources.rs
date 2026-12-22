@@ -30,6 +30,8 @@ const KEYS: &[TrustedKey<'static>] = &[TrustedKey {
 pub struct Availability {
     pub archive: bool,
     pub proxy: bool,
+    /// Package bytes for this platform if offered in the verified feed.
+    pub ninjalooter: Option<u64>,
 }
 
 fn enabled_by_default() -> bool {
@@ -44,7 +46,7 @@ fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
     T::deserialize(d).map(Some)
 }
 
-#[derive(Deserialize, Debug)]
+#[derive(Clone, Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Resource {
     #[serde(default = "enabled_by_default")]
@@ -85,37 +87,91 @@ impl Proxy {
     }
 
     fn validate(&self) -> Result<()> {
-        let v = &self.version;
-        trust::validate_release(v, "preview")?;
-        ensure!(
-            semver::Version::parse(v)?.major == 2,
-            "Unsupported proxy release"
-        );
-        for (file, suffix) in [
-            (&self.windows, ".zip"),
-            (&self.linux, "-x86_64.AppImage"),
-            (&self.macos, "-universal.dmg"),
-        ] {
-            let Some(file) = file else { continue };
-            let expected = format!(
-                "https://github.com/eq-p99-tools/p99-login-proxy/releases/download/v{v}/P99LoginProxy-{v}{suffix}"
-            );
-            ensure!(
-                file.url == expected
-                    && (1..=128 << 20).contains(&file.size)
-                    && digest(&file.sha256)
-                    && file.executable_sha256.as_deref().is_some_and(digest),
-                "Invalid proxy resource for {suffix}"
-            );
-        }
-        ensure!(
-            self.linux
-                .as_ref()
-                .is_none_or(|file| file.executable_sha256.as_ref() == Some(&file.sha256)),
-            "Invalid AppImage digest"
-        );
-        Ok(())
+        validate_packages(
+            &self.version,
+            "p99-login-proxy",
+            "P99LoginProxy",
+            self.windows.as_ref(),
+            self.linux.as_ref(),
+            self.macos.as_ref(),
+        )
     }
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+struct NinjaLooter {
+    #[serde(default = "enabled_by_default")]
+    enabled: bool,
+    version: String,
+    #[serde(default, deserialize_with = "present")]
+    windows: Option<Resource>,
+    #[serde(default, deserialize_with = "present")]
+    linux: Option<Resource>,
+}
+
+impl NinjaLooter {
+    fn current(&self) -> Option<&Resource> {
+        if !self.enabled || !crate::ninjalooter::supported() {
+            return None;
+        }
+        let package = if cfg!(windows) {
+            &self.windows
+        } else {
+            &self.linux
+        };
+        package.as_ref().filter(|file| file.enabled)
+    }
+
+    fn validate(&self) -> Result<()> {
+        validate_packages(
+            &self.version,
+            "ninjalooter",
+            "ninjalooter",
+            self.windows.as_ref(),
+            self.linux.as_ref(),
+            None,
+        )
+    }
+}
+
+// Both apps publish versioned v2 assets. The repository and asset prefix
+// belong to the launcher, so a feed cannot substitute one app for the other.
+fn validate_packages(
+    v: &str,
+    repo: &str,
+    app: &str,
+    windows: Option<&Resource>,
+    linux: Option<&Resource>,
+    macos: Option<&Resource>,
+) -> Result<()> {
+    trust::validate_release(v, "preview")?;
+    ensure!(
+        semver::Version::parse(v)?.major == 2,
+        "Unsupported {app} release"
+    );
+    for (file, suffix) in [
+        (windows, ".zip"),
+        (linux, "-x86_64.AppImage"),
+        (macos, "-universal.dmg"),
+    ] {
+        let Some(file) = file else { continue };
+        let expected = format!(
+            "https://github.com/eq-p99-tools/{repo}/releases/download/v{v}/{app}-{v}{suffix}"
+        );
+        ensure!(
+            file.url == expected
+                && (1..=128 << 20).contains(&file.size)
+                && digest(&file.sha256)
+                && file.executable_sha256.as_deref().is_some_and(digest),
+            "Invalid {app} resource for {suffix}"
+        );
+    }
+    ensure!(
+        linux.is_none_or(|file| file.executable_sha256.as_ref() == Some(&file.sha256)),
+        "Invalid AppImage digest"
+    );
+    Ok(())
 }
 
 #[derive(Deserialize, Debug)]
@@ -132,6 +188,8 @@ pub(crate) struct Resources {
     archive: Option<Resource>,
     #[serde(default, deserialize_with = "present")]
     proxy: Option<Proxy>,
+    #[serde(default, deserialize_with = "present")]
+    ninjalooter: Option<NinjaLooter>,
     p99_lite: Lite,
 }
 
@@ -156,10 +214,18 @@ impl Resources {
             .context("P99 Login Proxy is unavailable for this platform.")
     }
 
+    fn ninjalooter(&self) -> Result<(&str, &Resource)> {
+        self.ninjalooter
+            .as_ref()
+            .and_then(|app| app.current().map(|file| (app.version.as_str(), file)))
+            .context("NinjaLooter is unavailable for this platform.")
+    }
+
     fn availability(&self) -> Availability {
         Availability {
             archive: self.archive().is_ok(),
             proxy: self.proxy().is_ok(),
+            ninjalooter: self.ninjalooter().ok().map(|(_, file)| file.size),
         }
     }
 
@@ -183,6 +249,9 @@ impl Resources {
         }
         if let Some(proxy) = &self.proxy {
             proxy.validate()?;
+        }
+        if let Some(app) = &self.ninjalooter {
+            app.validate()?;
         }
         let mut last = 0;
         ensure!(
@@ -291,6 +360,12 @@ pub fn refresh(control: &Control<'_>) -> Result<()> {
     load(control).map(|_| ())
 }
 
+pub(crate) fn ninjalooter(control: &Control<'_>) -> Result<(String, Resource)> {
+    let resources = load(control)?;
+    let (version, file) = resources.ninjalooter()?;
+    Ok((version.to_owned(), file.clone()))
+}
+
 /// Narrow only a managed P99 health check. Keep all patch files and any
 /// explicitly selected packs. Never change the installer or recovery receipt.
 pub fn apply_p99_scope(selection: &mut Selection) {
@@ -391,6 +466,7 @@ mod tests {
         let expected = Availability {
             archive: true,
             proxy: crate::proxy_install::supported(),
+            ninjalooter: None,
         };
         assert_eq!(original.availability(), expected);
         doc["version"] = 2.into();
@@ -414,7 +490,8 @@ mod tests {
             disabled.availability(),
             Availability {
                 archive: true,
-                proxy: false
+                proxy: false,
+                ninjalooter: None,
             }
         );
         doc["version"] = 4.into();
@@ -426,7 +503,8 @@ mod tests {
             none.availability(),
             Availability {
                 archive: false,
-                proxy: false
+                proxy: false,
+                ninjalooter: None,
             }
         );
         assert_eq!(none.p99_lite.omit, [[0, 5], [8, 10]]);
@@ -451,6 +529,106 @@ mod tests {
             assert_eq!(omitted.proxy().is_ok(), expected);
         }
         Ok(())
+    }
+
+    fn with_ninjalooter() -> serde_json::Value {
+        let mut doc = fixture();
+        doc["ninjalooter"] = serde_json::json!({
+            "version": "2.0.0-rc.10",
+            "windows": {
+                "url": "https://github.com/eq-p99-tools/ninjalooter/releases/download/v2.0.0-rc.10/ninjalooter-2.0.0-rc.10.zip",
+                "size": 101, "sha256": "a".repeat(64), "executable_sha256": "b".repeat(64)
+            },
+            "linux": {
+                "url": "https://github.com/eq-p99-tools/ninjalooter/releases/download/v2.0.0-rc.10/ninjalooter-2.0.0-rc.10-x86_64.AppImage",
+                "size": 102, "sha256": "c".repeat(64), "executable_sha256": "c".repeat(64)
+            }
+        });
+        doc
+    }
+
+    #[test]
+    fn ninjalooter_availability_tracks_signed_app_and_platform_flags() -> Result<()> {
+        let (omitted, first) = signed(&fixture(), None)?;
+        let other = omitted.availability();
+        assert!(other.ninjalooter.is_none() && omitted.ninjalooter().is_err());
+        let mut doc = with_ninjalooter();
+        doc["version"] = 2.into();
+        doc["ninjalooter"]["enabled"] = false.into();
+        let (disabled, second) = signed(&doc, Some(&first))?;
+        assert_eq!(disabled.availability(), other);
+        assert!(disabled.ninjalooter().is_err());
+        doc["version"] = 3.into();
+        doc["ninjalooter"]["enabled"] = true.into();
+        let (resources, _) = signed(&doc, Some(&second))?;
+        let size = match (std::env::consts::ARCH, std::env::consts::OS) {
+            ("x86_64", "windows") => Some(101),
+            ("x86_64", "linux") => Some(102),
+            _ => None,
+        };
+        assert_eq!(
+            resources.availability(),
+            Availability {
+                ninjalooter: size,
+                ..other
+            }
+        );
+        if let Some(bytes) = size {
+            let (version, file) = resources.ninjalooter()?;
+            assert_eq!(version, "2.0.0-rc.10");
+            assert_eq!(file.size, bytes);
+        } else {
+            assert!(resources.ninjalooter().is_err());
+        }
+        for platform in ["windows", "linux"] {
+            let mut doc = with_ninjalooter();
+            let expected = Availability {
+                ninjalooter: size.filter(|_| platform != std::env::consts::OS),
+                ..other
+            };
+            doc["ninjalooter"][platform]["enabled"] = false.into();
+            assert_eq!(signed(&doc, None)?.0.availability(), expected);
+            doc["ninjalooter"].as_object_mut().unwrap().remove(platform);
+            assert_eq!(signed(&doc, None)?.0.availability(), expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ninjalooter_rejects_substituted_assets_even_when_disabled() {
+        let mut original = with_ninjalooter();
+        original["ninjalooter"]["enabled"] = false.into();
+        let app = &original["ninjalooter"];
+        let url = app["windows"]["url"].as_str().unwrap();
+        for (path, invalid) in [
+            ("/ninjalooter", serde_json::Value::Null),
+            ("/ninjalooter/windows", serde_json::Value::Null),
+            ("/ninjalooter/version", "1.0.0".into()),
+            ("/ninjalooter/version", "2.0.0-rc.9".into()),
+            (
+                "/ninjalooter/windows/url",
+                url.replace("/ninjalooter/", "/other/").into(),
+            ),
+            (
+                "/ninjalooter/windows/url",
+                url.replace(".zip", ".exe").into(),
+            ),
+            ("/ninjalooter/windows/url", app["linux"]["url"].clone()),
+            ("/ninjalooter/windows/sha256", "X".repeat(64).into()),
+            ("/ninjalooter/windows/executable_sha256", "bad".into()),
+            (
+                "/ninjalooter/linux/executable_sha256",
+                "a".repeat(64).into(),
+            ),
+            ("/ninjalooter/linux/size", 0.into()),
+            ("/ninjalooter/windows/size", ((128 << 20) + 1).into()),
+        ] {
+            let mut doc = original.clone();
+            *doc.pointer_mut(path).unwrap() = invalid;
+            assert!(signed(&doc, None).is_err(), "{path}");
+        }
+        original["ninjalooter"]["macos"] = original["proxy"]["macos"].clone();
+        assert!(signed(&original, None).is_err());
     }
 
     #[test]

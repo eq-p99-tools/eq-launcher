@@ -1,6 +1,5 @@
-//! Per-installation opt-in. Only `Ok(Some(true))` permits seeding. Treat
-//! unknown installations and all errors as disabled. Reload when changing
-//! folders and before starting a new session. Verify the files separately.
+//! Per-installation opt-ins, stored in separate files for each feature.
+//! Only `Ok(Some(true))` enables a feature. Verify the files separately.
 use crate::preferences::{self, Preference, identity, read_settings};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -25,7 +24,7 @@ impl Preference for Settings {
     const MAX_BYTES: u64 = 128 * 1024;
 
     fn validate(&self) -> Result<()> {
-        ensure!(self.version == 1, "Unsupported seeding settings version");
+        ensure!(self.version == 1, "Unsupported preference version");
         let mut seen = HashSet::new();
         for choice in &self.choices {
             for key in [&choice.location, &choice.directory] {
@@ -34,10 +33,13 @@ impl Preference for Settings {
                         && key
                             .bytes()
                             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
-                    "Invalid seeding installation identity"
+                    "Invalid installation identity"
                 );
             }
-            ensure!(seen.insert(&choice.location), "Duplicate seeding choice");
+            ensure!(
+                seen.insert(&choice.location),
+                "Duplicate installation choice"
+            );
         }
         Ok(())
     }

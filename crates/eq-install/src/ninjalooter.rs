@@ -1,0 +1,446 @@
+//! NinjaLooter owns its settings and self-update. The launcher installs once
+//! and checks each executable against trusted state outside the game folder.
+use crate::{
+    Control, Fingerprint, fingerprint,
+    preferences::{self, Preference},
+    proxy_install::{Asset, copy_verified},
+    repair::Root,
+    resources::Resource,
+    space, transfers,
+};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::{ErrorKind, Read},
+    path::{Component, Path, PathBuf},
+    sync::atomic::Ordering,
+};
+
+#[cfg(test)]
+mod tests;
+
+const FOLDER: &str = "NinjaLooter";
+const EXE: &str = if cfg!(windows) {
+    "NinjaLooter.exe"
+} else {
+    "NinjaLooter.AppImage"
+};
+pub const MAX_EXE_BYTES: u64 = 128 << 20;
+
+pub const fn supported() -> bool {
+    cfg!(all(
+        target_arch = "x86_64",
+        any(windows, target_os = "linux")
+    ))
+}
+
+fn active(control: &Control<'_>) -> Result<()> {
+    ensure!(
+        !control.cancel.load(Ordering::Relaxed),
+        "NinjaLooter setup cancelled"
+    );
+    Ok(())
+}
+
+/// Reserve the archive and the largest permitted extracted EXE together.
+/// An AppImage is published directly from staging on the same volume.
+pub fn install_budget(folder: &Path, package_bytes: u64) -> space::Plan {
+    let cost = |bytes| space::Allocation {
+        directory: folder.to_owned(),
+        bytes,
+        present: 0,
+    };
+    let mut plan = space::Plan {
+        scratch: vec![cost(0); 2],
+        ..Default::default()
+    };
+    if cfg!(windows) {
+        plan.zip.push(cost(package_bytes));
+        plan.additions.push(cost(MAX_EXE_BYTES));
+    } else {
+        plan.additions.push(cost(package_bytes));
+    }
+    plan
+}
+
+fn budget(folder: &Path, config: &Path, size: u64) -> Result<()> {
+    let mut plan = install_budget(folder, size);
+    let mut base = config;
+    while !base.try_exists()? {
+        base = base.parent().context("Missing settings volume")?;
+    }
+    for bytes in [0, 0, Receipt::MAX_BYTES] {
+        plan.additions.push(space::Allocation {
+            directory: base.to_owned(),
+            bytes,
+            present: 0,
+        });
+    }
+    space::check(&plan)?;
+    Ok(())
+}
+
+fn game(root: &Path) -> Result<Root> {
+    ensure!(
+        supported(),
+        "NinjaLooter requires Windows x64 or Linux x64."
+    );
+    ensure!(
+        root.is_absolute()
+            && root.file_name().is_some()
+            && !root.components().any(|c| c == Component::ParentDir)
+            && !root.ancestors().any(|p| p
+                .file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case(".git"))),
+        "Choose an existing game folder."
+    );
+    Root::open(&space::existing_directory(root)?)
+}
+
+fn present(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn regular(path: &Path) -> Result<()> {
+    space::existing_directory(path.parent().context("Missing NinjaLooter folder")?)?;
+    let meta = fs::symlink_metadata(path)?;
+    ensure!(
+        meta.is_file() && (1..=MAX_EXE_BYTES).contains(&meta.len()),
+        "Expected a regular NinjaLooter executable."
+    );
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        ensure!(
+            meta.file_attributes() & 0x400 == 0,
+            "Redirected NinjaLooter executable."
+        );
+        ensure!(
+            winapi_util::file::information(&fs::File::open(path)?)?.number_of_links() == 1,
+            "Linked NinjaLooter executable."
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        ensure!(
+            meta.nlink() == 1 && meta.mode() & 0o111 != 0 && meta.mode() & 0o6000 == 0,
+            "Invalid NinjaLooter permissions or link."
+        );
+    }
+    Ok(())
+}
+
+/// Local presence only. Never authorize a launch from this result alone.
+pub fn existing(root: &Path) -> Result<Option<PathBuf>> {
+    game(root)?.check()?;
+    let folder = root.join(FOLDER);
+    if !present(&folder)? {
+        return Ok(None);
+    }
+    space::existing_directory(&folder)?;
+    let exe = folder.join(EXE);
+    if !present(&exe)? {
+        return Ok(None);
+    }
+    regular(&exe)?;
+    Ok(Some(exe))
+}
+
+#[derive(Serialize, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Receipt {
+    version: String,
+    executable: Fingerprint,
+}
+
+impl Preference for Receipt {
+    const MAX_BYTES: u64 = 1024;
+    fn validate(&self) -> Result<()> {
+        crate::trust::validate_release(&self.version, "preview")?;
+        ensure!(
+            (1..=MAX_EXE_BYTES).contains(&self.executable.size)
+                && self.executable.sha256.len() == 64
+                && self
+                    .executable
+                    .sha256
+                    .bytes()
+                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+            "Invalid NinjaLooter receipt."
+        );
+        Ok(())
+    }
+}
+
+fn receipt(config: &Path, exe: &Fingerprint) -> PathBuf {
+    config
+        .join("verified-ninjalooter")
+        .join(format!("{}.json", exe.sha256))
+}
+
+fn observed(exe: &Path, control: &Control<'_>) -> Result<Fingerprint> {
+    regular(exe)?;
+    let digest = fingerprint(exe, control)?;
+    regular(exe)?;
+    Ok(digest)
+}
+
+fn verify_existing(
+    root: &Path,
+    config: &Path,
+    control: &Control<'_>,
+    release: impl FnOnce() -> Result<(String, Resource)>,
+) -> Result<Option<PathBuf>> {
+    active(control)?;
+    let Some(exe) = existing(root)? else {
+        return Ok(None);
+    };
+    let folder = Root::open(&root.join(FOLDER))?;
+    let digest = observed(&exe, control)?;
+    let path = receipt(config, &digest);
+    if let Some(saved) = preferences::load::<Receipt>(&path)? {
+        ensure!(saved.executable == digest, "Invalid NinjaLooter receipt.");
+    } else {
+        // A self-update may change the hash. A filename, local settings or
+        // self-reported version alone can never authorize a new binary.
+        let (version, package) = release().context("Cannot verify this NinjaLooter release.")?;
+        ensure!(
+            package.executable_sha256.as_ref() == Some(&digest.sha256),
+            "NinjaLooter differs from the signed release. Existing files were preserved."
+        );
+        ensure!(
+            observed(&exe, control)? == digest,
+            "NinjaLooter changed during verification."
+        );
+        folder.check()?;
+        active(control)?;
+        preferences::save(
+            &path,
+            &Receipt {
+                version,
+                executable: digest,
+            },
+        )?;
+    }
+    folder.check()?;
+    active(control)?;
+    Ok(Some(exe))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn extract(
+    zip: &Path,
+    exe: &Path,
+    version: &str,
+    expected: &str,
+    control: &Control<'_>,
+) -> Result<()> {
+    let name = format!("ninjalooter-{version}.exe");
+    let mut archive = crate::proxy_install::windows_member(fs::File::open(zip)?, &name)?;
+    let mut member = archive.by_index(0)?;
+    let size = member.size();
+    ensure!(
+        member.name_raw() == name.as_bytes()
+            && member.header_start() == 0
+            && member.is_file()
+            && !member.encrypted()
+            && member
+                .unix_mode()
+                .is_none_or(|m| matches!(m & 0o170000, 0 | 0o100000))
+            && matches!(
+                member.compression(),
+                zip::CompressionMethod::Stored | zip::CompressionMethod::Deflated
+            )
+            && (1..=MAX_EXE_BYTES).contains(&size),
+        "Unexpected NinjaLooter ZIP entry."
+    );
+    copy_verified(
+        &mut member,
+        exe,
+        &Asset {
+            name: EXE,
+            size,
+            sha256: expected.to_owned(),
+        },
+        None,
+        0,
+        size as usize,
+        &Control {
+            cancel: control.cancel,
+            progress: &|_, _| {},
+        },
+    )
+}
+
+struct Install<'a> {
+    root: &'a Path,
+    config: &'a Path,
+    expected_bytes: u64,
+    rate: Option<u64>,
+    control: &'a Control<'a>,
+}
+
+impl Install<'_> {
+    fn run<R: Read>(
+        self,
+        release: impl Fn() -> Result<(String, Resource)>,
+        fetch: impl FnOnce(&Resource, Option<u64>) -> Result<R>,
+    ) -> Result<PathBuf> {
+        let Self {
+            root,
+            config,
+            expected_bytes,
+            rate,
+            control,
+        } = self;
+        let game = game(root)?;
+        if let Some(path) = verify_existing(root, config, control, &release)? {
+            game.check()?;
+            return Ok(path);
+        }
+        let (version, asset) = release()?;
+        active(control)?;
+        ensure!(
+            asset.size == expected_bytes && (1..=MAX_EXE_BYTES).contains(&asset.size),
+            "NinjaLooter download size changed. Review the installation again."
+        );
+        let expected = asset
+            .executable_sha256
+            .as_deref()
+            .context("Missing NinjaLooter executable checksum.")?;
+        let folder = root.join(FOLDER);
+        game.check()?;
+        if !present(&folder)? {
+            fs::create_dir(&folder)?;
+        }
+        let destination = Root::open(&space::existing_directory(&folder)?)?;
+        let exe = folder.join(EXE);
+        ensure!(
+            !present(&exe)?,
+            "NinjaLooter appeared during setup. Files preserved."
+        );
+        budget(&folder, config, asset.size)?;
+        let work = tempfile::Builder::new()
+            .prefix(".eq-launcher-")
+            .tempdir_in(&folder)?;
+        let package = work.path().join("package");
+        let body = fetch(&asset, rate)?;
+        game.check()?;
+        destination.check()?;
+        space::existing_directory(work.path())?;
+        copy_verified(
+            body,
+            &package,
+            &Asset {
+                name: "NinjaLooter package",
+                size: asset.size,
+                sha256: asset.sha256,
+            },
+            rate,
+            0,
+            asset.size as usize,
+            control,
+        )?;
+        game.check()?;
+        destination.check()?;
+        let staged = if cfg!(windows) {
+            budget(&folder, config, 0)?;
+            let path = work.path().join(EXE);
+            #[cfg(not(target_os = "macos"))]
+            extract(&package, &path, &version, expected, control)?;
+            path
+        } else {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&package, fs::Permissions::from_mode(0o755))?;
+            }
+            package
+        };
+        let digest = observed(&staged, control)?;
+        ensure!(
+            digest.sha256 == expected,
+            "Incorrect NinjaLooter executable checksum."
+        );
+        active(control)?;
+        game.check()?;
+        destination.check()?;
+        tempfile::TempPath::try_from_path(staged)?.persist_noclobber(&exe)?;
+        ensure!(
+            observed(&exe, control)? == digest,
+            "NinjaLooter changed during setup."
+        );
+        preferences::save(
+            &receipt(config, &digest),
+            &Receipt {
+                version,
+                executable: digest,
+            },
+        )?;
+        Ok(exe)
+    }
+}
+
+/// Verify an existing installation or fetch exactly the approved package.
+/// Never overwrite a program, execute a download or modify app settings.
+pub fn install(root: &Path, expected_bytes: u64, control: &Control<'_>) -> Result<PathBuf> {
+    Install {
+        root,
+        config: &crate::config_dir()?,
+        expected_bytes,
+        rate: transfers::load(&crate::transfer_settings_path()?)?.bytes_per_second(),
+        control,
+    }
+    .run(
+        || crate::resources::ninjalooter(control),
+        |asset, rate| crate::github::request(&asset.url, asset.size, rate),
+    )
+}
+
+fn command(exe: &Path) -> Result<std::process::Command> {
+    let mut cmd = crate::independent_command(exe);
+    cmd.current_dir(exe.parent().context("Missing NinjaLooter folder.")?);
+    Ok(cmd)
+}
+
+/// Worker-only. Requalify self-updates against the signed release if needed.
+/// Never install here. Closing the launcher leaves NinjaLooter running.
+pub fn launch(root: &Path, control: &Control<'_>) -> Result<()> {
+    active(control)?;
+    let installed = existing(root)?.context("Install NinjaLooter first.")?;
+    // Keep the verified image stable through process creation. On Windows
+    // deny writes and deletion. Also reject a path swap on either platform.
+    let mut options = fs::File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(1);
+    }
+    let image = same_file::Handle::from_file(options.open(&installed)?)?;
+    let exe = verify_existing(root, &crate::config_dir()?, control, || {
+        crate::resources::ninjalooter(control)
+    })?
+    .context("Install NinjaLooter first.")?;
+    let mut cmd = command(&exe)?;
+    ensure!(
+        same_file::Handle::from_path(&exe)? == image,
+        "NinjaLooter changed before launch."
+    );
+    active(control)?;
+    let child = cmd.spawn().context("Could not start NinjaLooter.")?;
+    drop(image);
+    #[cfg(unix)]
+    std::thread::spawn(move || {
+        let mut child = child;
+        let _ = child.wait();
+    });
+    #[cfg(not(unix))]
+    drop(child);
+    Ok(())
+}

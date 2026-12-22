@@ -1290,6 +1290,8 @@ impl Launcher {
         if let Some(file) = &self.preferences {
             self.session
                 .restore_client(file.with_file_name("clients.json"));
+            self.session
+                .restore_ninja(file.with_file_name("ninjalooter.json"));
         }
         if !matches!(source, SelectionSource::Resume)
             && let Some(file) = &self.preferences
@@ -1410,6 +1412,15 @@ impl Launcher {
                 if let Err(e) = self.select_game(&path, SelectionSource::Installed) {
                     self.notice = Some(format!(
                         "Installed, but the folder could not be opened. {e:#}"
+                    ));
+                } else if let Some(bytes) = self
+                    .install
+                    .as_ref()
+                    .and_then(install::Wizard::ninjalooter_requested)
+                    && let Err(e) = self.session.install_ninja(bytes)
+                {
+                    self.notice = Some(format!(
+                        "EQ is installed. Try NinjaLooter again from Play. {e:#}"
                     ));
                 }
             }
@@ -1639,8 +1650,14 @@ impl Launcher {
             ui.colored_label(GOLD, message);
         }
         if let Some(wizard) = &mut self.install {
-            let action = wizard.draw(ui, self.session.visible);
-            self.installer_action(action);
+            wizard.set_ninjalooter(self.session.downloads.ninjalooter);
+            let busy = self.session.ninja_busy();
+            let action = ui
+                .add_enabled_ui(!busy, |ui| wizard.draw(ui, self.session.visible))
+                .inner;
+            if !busy {
+                self.installer_action(action);
+            }
             return;
         }
         if !self.files {
@@ -1877,6 +1894,16 @@ impl Launcher {
             };
             if let Some(approved) = answer {
                 self.answer_confirmation(approved);
+            }
+        } else if self.session.ninja_busy() {
+            if let Err(e) = self.session.ninja_progress(ui.ctx()) {
+                if self.install.is_some() {
+                    self.notice = Some(format!(
+                        "EQ is installed. Try NinjaLooter again from Play. {e:#}"
+                    ));
+                } else {
+                    self.session.ninja_error(e);
+                }
             }
         } else if let Some(sharing) = &mut self.sharing {
             sharing.dialog(ui.ctx());

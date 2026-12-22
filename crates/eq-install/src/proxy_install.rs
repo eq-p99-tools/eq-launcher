@@ -20,10 +20,10 @@ use std::{
 use zip::{CompressionMethod, ZipArchive};
 
 #[derive(Clone, Debug)]
-struct Asset {
-    name: &'static str,
-    size: u64,
-    sha256: String,
+pub(crate) struct Asset {
+    pub(crate) name: &'static str,
+    pub(crate) size: u64,
+    pub(crate) sha256: String,
 }
 
 /// Stable filename inside the portable installation folder.
@@ -104,12 +104,12 @@ pub fn existing(destination: &Path, control: &Control<'_>) -> Result<Option<Path
 fn active(control: &Control<'_>) -> Result<()> {
     ensure!(
         !control.cancel.load(Ordering::Relaxed),
-        "Proxy installation cancelled"
+        "Installation cancelled"
     );
     Ok(())
 }
 
-fn copy_verified(
+pub(crate) fn copy_verified(
     mut source: impl Read,
     path: &Path,
     asset: &Asset,
@@ -127,7 +127,7 @@ fn copy_verified(
     while done < length {
         let request = pace.limit(control, buffer.len().min(length - done), std::thread::sleep)?;
         let n = source.read(&mut buffer[..request])?;
-        ensure!(n != 0, "Truncated proxy package or executable");
+        ensure!(n != 0, "Truncated package or executable");
         pace.charge(n, control)?;
         out.write_all(&buffer[..n])?;
         done += n;
@@ -137,7 +137,7 @@ fn copy_verified(
     // A nonempty read at EOF also triggers the ZIP reader's CRC check.
     ensure!(
         source.read(&mut [0])? == 0,
-        "Oversized proxy package or executable"
+        "Oversized package or executable"
     );
     out.sync_all()?;
     drop(out);
@@ -151,7 +151,10 @@ fn copy_verified(
 }
 
 #[cfg(not(target_os = "macos"))]
-fn windows_member(mut file: File, expected: &str) -> Result<ZipArchive<BufReader<File>>> {
+pub(crate) fn windows_member(
+    mut file: File,
+    expected: &str,
+) -> Result<ZipArchive<BufReader<File>>> {
     // The pinned ZIP is a single-member ZIP32 archive without a comment.
     // Check the raw count because ZipArchive can coalesce identical names.
     file.seek(SeekFrom::End(-22))?;
@@ -159,7 +162,7 @@ fn windows_member(mut file: File, expected: &str) -> Result<ZipArchive<BufReader
     file.read_exact(&mut footer)?;
     ensure!(
         &footer[..12] == b"PK\x05\x06\0\0\0\0\x01\0\x01\0" && footer[20..] == [0; 2],
-        "Expected exactly one proxy ZIP member"
+        "Expected exactly one ZIP member"
     );
     let mut header = [0; 30];
     file.rewind()?;
@@ -170,13 +173,13 @@ fn windows_member(mut file: File, expected: &str) -> Result<ZipArchive<BufReader
         &header[..4] == b"PK\x03\x04"
             && u16::from_le_bytes([header[26], header[27]]) as usize == name.len()
             && name == expected.as_bytes(),
-        "Invalid local proxy ZIP header"
+        "Invalid local ZIP header"
     );
     file.rewind()?;
     let archive = ZipArchive::new(BufReader::new(file))?;
     ensure!(
         archive.len() == 1 && archive.offset() == 0,
-        "Expected one proxy ZIP entry"
+        "Expected one ZIP entry"
     );
     Ok(archive)
 }

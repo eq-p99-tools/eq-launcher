@@ -118,7 +118,7 @@ fn review_uses_metadata_only_and_cancel_does_not_download() -> Result<()> {
     }
     let plan = wizard.plan.as_ref().unwrap();
     assert_eq!(plan.download_bytes(), titanium::ZIP_SIZE + release.size);
-    assert!(download_summary(plan).ends_with("Titanium and Project 1999 files"));
+    assert!(download_summary(plan, 0).ends_with("Titanium and Project 1999 files"));
     assert!(plan.p99_package().is_none() && wizard.worker.is_none());
     let mut app = crate::Launcher::new()?;
     app.install = Some(wizard);
@@ -426,17 +426,104 @@ fn local_disc_review_describes_only_the_server_download() -> Result<()> {
         Err(err) => return Err(err),
     };
     assert_eq!(media_summary(plan.source()), "Titanium from 5 CDs");
-    assert_eq!(download_summary(&plan), "None needed");
+    assert_eq!(download_summary(&plan, 0), "None needed");
     let release = crate::server_files::synthetic_release();
     let plan = plan.request_p99(release)?;
     if plan.download_bytes() == 0 {
         // A recognized copy in the working directory needs no transfer.
-        assert_eq!(download_summary(&plan), "None needed");
+        assert_eq!(download_summary(&plan, 0), "None needed");
     } else {
-        assert!(download_summary(&plan).ends_with("Project 1999 files only"));
+        assert!(download_summary(&plan, 0).ends_with("Project 1999 files only"));
     }
     assert!(!plan.destination().exists());
     Ok(())
+}
+
+#[test]
+fn ninjalooter_is_a_separate_opt_in_even_when_installing_offline() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let parent = temp.path().canonicalize()?;
+    let mut wizard = Wizard::with_preferences(Ok(parent.join("transfers.json")));
+    wizard.media = Media::Cds(Some(parent.clone()));
+    wizard.parent = Some(parent.clone());
+    let size = 2 << 20;
+    wizard.set_ninjalooter(Some(size));
+    if let Err(error) = wizard.start_review() {
+        if error.to_string().contains("Insufficient disk space") {
+            return Ok(());
+        }
+        return Err(error);
+    }
+    let plan = wizard.plan.as_ref().unwrap();
+    assert_eq!(plan.download_bytes(), 0);
+    if plan
+        .budget()
+        .available
+        .saturating_sub(plan.budget().required)
+        < 256 << 20
+    {
+        return Ok(());
+    }
+    let combined = wizard.utility_budget.as_ref().unwrap();
+    assert!(combined.required >= plan.budget().required + size);
+    let space = format!(
+        "{} needed  ·  {} available",
+        capacity(combined.required),
+        capacity(combined.available)
+    );
+    let mut app = crate::Launcher::new()?;
+    app.session.downloads.ninjalooter = Some(size);
+    app.install = Some(wizard);
+    let ctx = egui::Context::default();
+    theme(&ctx);
+    for _ in 0..3 {
+        render_compact(&mut app, &ctx, vec![]);
+    }
+    let out = render_compact(&mut app, &ctx, vec![]);
+    button(&out, "Install NinjaLooter");
+    button(&out, "None needed");
+    button(&out, "Install from media");
+    assert!(!app.install.as_ref().unwrap().install_ninjalooter);
+    click(&mut app, &ctx, "Install NinjaLooter");
+    let out = render_compact(&mut app, &ctx, vec![]);
+    for label in [
+        "2.0 MiB · NinjaLooter only",
+        &space,
+        "Cancel",
+        "Download and install",
+    ] {
+        let center = button(&out, label);
+        assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, crate::DEFAULT_SIZE).contains(center));
+    }
+    let wizard = app.install.as_ref().unwrap();
+    assert!(wizard.install_ninjalooter);
+    assert_eq!(wizard.ninjalooter_requested(), None);
+    assert_eq!(wizard.plan.as_ref().unwrap().download_bytes(), 0);
+    click(&mut app, &ctx, "Cancel");
+    let mut wizard = app.install.unwrap();
+    assert!(!wizard.install_ninjalooter && wizard.worker.is_none());
+    wizard.start_review()?;
+    wizard.install_ninjalooter = true;
+    wizard.set_ninjalooter(Some(size + 1));
+    assert!(!wizard.install_ninjalooter && wizard.plan.is_none());
+    wizard.set_ninjalooter(Some(u64::MAX));
+    wizard.start_review()?;
+    assert!(wizard.utility_budget.is_none() && wizard.plan.is_some());
+    assert_eq!(fs::read_dir(&parent)?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn ninjalooter_handoff_requires_a_completed_install_and_keeps_the_approved_size() {
+    let mut wizard = Wizard::default();
+    wizard.set_ninjalooter(Some(123));
+    wizard.install_ninjalooter = true;
+    assert_eq!(wizard.ninjalooter_requested(), None);
+    wizard.installed = Some(PathBuf::from("game"));
+    wizard.set_ninjalooter(Some(456));
+    assert_eq!(wizard.ninjalooter_requested(), Some(123));
+    wizard.install_ninjalooter = false;
+    assert_eq!(wizard.ninjalooter_requested(), None);
 }
 
 #[test]

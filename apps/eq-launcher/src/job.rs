@@ -51,6 +51,7 @@ pub enum GraphicsChoice {
 pub struct Downloads {
     pub ma: bool,
     pub proxy: bool,
+    pub ninjalooter: Option<u64>,
     pub archive: bool,
 }
 
@@ -253,6 +254,7 @@ impl Job {
                 let downloads = Downloads {
                     ma: ma.join().unwrap_or(false),
                     proxy: resources.is_some_and(|r| r.proxy),
+                    ninjalooter: resources.and_then(|r| r.ninjalooter),
                     archive: resources.is_some_and(|r| r.archive),
                 };
                 Ok((
