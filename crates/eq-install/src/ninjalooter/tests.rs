@@ -56,13 +56,25 @@ fn launching_only_on_request_leaves_utility_running_after_launcher_exits() -> Re
             .status()?
             .success()
     );
-    let app = fs::read(binary)?;
-    let archive = package(&app)?;
+    let app = fs::read(&binary)?;
+    let previous = b"earlier release";
+    let archive = package(previous)?;
     let size = archive.len() as u64;
     let exe = setup(&root, &config.join("eq-launcher"), size, &control()).run(
-        || release(VERSION, size, &sha256(&archive), &sha256(&app)),
+        || release(VERSION, size, &sha256(&archive), &sha256(previous)),
         |_, _| Ok(Cursor::new(&archive)),
     )?;
+    // Emulate NinjaLooter's own update by replacing the original image.
+    // The new helper has no launcher receipt and must launch offline.
+    fs::rename(&exe, exe.with_extension("previous"))?;
+    fs::copy(&binary, &exe)?;
+    assert_eq!(fs::read(&exe)?, app);
+    assert_eq!(
+        verify_existing(&root, &config.join("eq-launcher"), &control(), || panic!(
+            "offline"
+        ))?,
+        Some(exe.clone())
+    );
     assert!(!exe.with_extension("ready").exists());
     let status = Command::new(std::env::current_exe()?)
         .current_dir(&root)
@@ -131,7 +143,7 @@ fn setup<'a>(root: &'a Path, config: &'a Path, size: u64, control: &'a Control<'
 }
 
 #[test]
-fn verified_reuse_requalifies_only_published_self_updates_and_preserves_settings() -> Result<()> {
+fn self_updates_work_offline_after_unchecking_and_preserve_settings() -> Result<()> {
     let game = tempfile::tempdir()?;
     let root = game.path();
     let settings = tempfile::tempdir()?;
@@ -159,20 +171,74 @@ fn verified_reuse_requalifies_only_published_self_updates_and_preserves_settings
         install().run(|| panic!("No metadata fetch"), no_body)?,
         path
     );
-    fs::write(&path, b"edited")?;
-    assert!(install().run(first, no_body).is_err());
-    assert_eq!(fs::read(&path)?, b"edited");
-    // Launch verifies an independently updated executable without replacing it.
+    let preference = config.join("ninjalooter.json");
+    opt_in::save(&preference, root, false)?;
     fs::write(&path, b"new")?;
-    let new = || release("2.0.0-rc.11", 3, &sha256(b"new"), &sha256(b"new"));
     assert_eq!(
-        verify_existing(root, config, &control(), new)?,
+        verify_existing(root, config, &control(), || panic!("No release check"))?,
         Some(path.clone())
     );
-    assert_eq!(install().run(|| panic!("Already verified"), no_body)?, path);
+    assert_eq!(
+        setup(root, config, 0, &running).run(|| panic!("Already verified"), no_body)?,
+        path
+    );
+    assert_eq!(opt_in::load(&preference, root)?, Some(false));
+    assert_eq!(fs::read(&path)?, b"new");
     assert_eq!(fs::read(&prefs)?, b"mine");
     fs::hard_link(&path, dir.join("other"))?;
     assert!(existing(root).is_err());
+    Ok(())
+}
+
+#[test]
+fn enrollment_binds_both_directories_and_never_comes_from_the_ui_choice() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("EQ");
+    let config = temp.path().join("launcher");
+    let folder = root.join(FOLDER);
+    let exe = folder.join(EXE);
+    let create = || -> Result<()> {
+        fs::create_dir_all(&folder)?;
+        fs::write(&exe, b"initial")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o755))?;
+        }
+        Ok(())
+    };
+    let offline = || verify_existing(&root, &config, &control(), || Ok(None));
+    create()?;
+    opt_in::save(&config.join("ninjalooter.json"), &root, true)?;
+    assert_eq!(offline()?, None);
+    let qualify = |bytes: &[u8]| {
+        verify_existing(&root, &config, &control(), || {
+            release(VERSION, 7, &sha256(bytes), &sha256(bytes)).map(Some)
+        })
+    };
+    assert!(qualify(b"wrong").is_err());
+    assert_eq!(offline()?, None);
+    assert_eq!(qualify(b"initial")?, Some(exe.clone()));
+    fs::write(&exe, b"self-updated")?;
+    assert_eq!(offline()?, Some(exe.clone()));
+
+    // Replacing only the utility directory requires fresh qualification.
+    fs::rename(&folder, root.join("old-utility"))?;
+    create()?;
+    fs::write(&exe, b"unknown")?;
+    assert_eq!(offline()?, None);
+    // An independently verified older receipt can migrate this folder once.
+    fs::write(&exe, b"initial")?;
+    assert_eq!(offline()?, Some(exe.clone()));
+    fs::write(&exe, b"updated again")?;
+    assert_eq!(offline()?, Some(exe.clone()));
+
+    // Moving the same utility back into a replaced game must also fail.
+    let old_game = temp.path().join("other");
+    fs::rename(&root, &old_game)?;
+    fs::create_dir(&root)?;
+    fs::rename(old_game.join(FOLDER), &folder)?;
+    assert_eq!(offline()?, None);
     Ok(())
 }
 

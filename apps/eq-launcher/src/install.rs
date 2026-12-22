@@ -8,7 +8,7 @@ use crate::{transfer_limits::Editor, view::*};
 use anyhow::{Result, ensure};
 use eframe::egui::{self, Ui};
 use eq_install::{
-    Control, space,
+    Control,
     titanium::{self, Plan, Source},
 };
 use std::{
@@ -38,38 +38,17 @@ fn media_summary(source: &Source) -> &'static str {
     }
 }
 
-fn download_summary(plan: &Plan, utility: u64) -> String {
+fn download_summary(plan: &Plan) -> String {
     let bytes = plan.download_bytes();
     if bytes == 0 {
-        return if utility == 0 {
-            "None needed".into()
-        } else {
-            format!("{} · NinjaLooter only", capacity(utility))
-        };
+        return "None needed".into();
     }
     let items = match plan.source() {
         Source::Archive if bytes > titanium::ZIP_SIZE => "Titanium and Project 1999 files",
-        Source::Archive if utility == 0 => "Titanium only",
-        Source::Archive => "Titanium",
-        _ if utility == 0 => "Project 1999 files only",
-        _ => "Project 1999 files",
+        Source::Archive => "Titanium only",
+        _ => "Project 1999 files only",
     };
-    let extra = if utility > 0 { " + NinjaLooter" } else { "" };
-    format!("{} · {items}{extra}", capacity(bytes + utility))
-}
-
-// The game is committed first. Reserve the utility's staging space on top
-// of the game's peak, then let the separate utility job recheck on disk.
-fn with_ninjalooter(plan: &Plan, bytes: u64) -> Option<space::VolumeBudget> {
-    plan.download_bytes().checked_add(bytes)?;
-    let game = plan.budget();
-    let mut combined = eq_install::ninjalooter::install_budget(&game.directory, bytes);
-    combined.scratch.push(space::Allocation {
-        directory: game.directory.clone(),
-        bytes: game.required.checked_sub(space::MARGIN)?,
-        present: 0,
-    });
-    space::check(&combined).ok()?.pop()
+    format!("{} · {items}", capacity(bytes))
 }
 
 fn cancel_hint(archive: bool) -> &'static str {
@@ -214,9 +193,6 @@ enum Media {
 pub struct Wizard {
     archive: bool,
     p99: bool,
-    ninjalooter: Option<u64>,
-    utility_budget: Option<space::VolumeBudget>,
-    install_ninjalooter: bool,
     prefer_stock: bool,
     release: Option<eq_install::manifest::P99Release>,
     completed: Option<History>,
@@ -250,27 +226,6 @@ impl Wizard {
 
     pub(super) fn can_refresh(&self) -> bool {
         self.worker.is_none() && self.plan.is_none() && self.discard_review.is_none()
-    }
-
-    pub(super) fn set_ninjalooter(&mut self, bytes: Option<u64>) {
-        let bytes = bytes.filter(|&n| n > 0);
-        if self.worker.is_some() || self.installed.is_some() || self.ninjalooter == bytes {
-            return;
-        }
-        self.ninjalooter = bytes;
-        if self.install_ninjalooter && self.plan.take().is_some() {
-            self.message = Some("Downloads changed. Review the installation again.".into());
-        }
-        self.utility_budget = self
-            .plan
-            .as_ref()
-            .and_then(|plan| bytes.and_then(|n| with_ninjalooter(plan, n)));
-        self.install_ninjalooter = false;
-    }
-
-    pub(super) fn ninjalooter_requested(&self) -> Option<u64> {
-        self.ninjalooter
-            .filter(|_| self.installed.is_some() && self.install_ninjalooter)
     }
 
     pub(super) fn set_availability(
@@ -311,9 +266,6 @@ impl Wizard {
         Self {
             archive: false,
             p99: false,
-            ninjalooter: None,
-            utility_budget: None,
-            install_ninjalooter: false,
             prefer_stock: false,
             release: None,
             completed: None,
@@ -376,10 +328,6 @@ impl Wizard {
             plan = plan.request_p99(release)?;
         }
         self.discard_saved = false;
-        self.install_ninjalooter = false;
-        self.utility_budget = self
-            .ninjalooter
-            .and_then(|bytes| with_ninjalooter(&plan, bytes));
         self.plan = Some(plan);
         Ok(())
     }
@@ -596,42 +544,10 @@ impl Wizard {
     fn confirmation(&mut self, ctx: &egui::Context) {
         let Some(plan) = &self.plan else { return };
         let opening = ctx.memory(|m| m.top_modal_layer().is_none());
+        let download = plan.download_bytes();
         let dialog = egui::Modal::new(egui::Id::new("titanium confirm")).show(ctx, |ui| {
             ui.set_width(510.);
             ui.heading("Review installation");
-            let issue = if self.discard_saved {
-                Some("Only the saved ZIP will be removed.")
-            } else if self.ninjalooter.is_none() {
-                Some("No NinjaLooter download is available for this system.")
-            } else if !self.limits.ready() {
-                Some("Save valid transfer limits to include NinjaLooter.")
-            } else if self.utility_budget.is_none() {
-                Some("Couldn’t confirm enough space for NinjaLooter.")
-            } else {
-                None
-            };
-            if issue.is_some() {
-                self.install_ninjalooter = false;
-            }
-            ui.horizontal(|ui| {
-                ui.add_enabled(
-                    issue.is_none(),
-                    egui::Checkbox::new(&mut self.install_ninjalooter, "Install NinjaLooter"),
-                );
-                if let Some(bytes) = self.ninjalooter {
-                    ui.colored_label(MUTED, format!("Optional · {} download", capacity(bytes)));
-                }
-            });
-            ui.colored_label(
-                MUTED,
-                issue.unwrap_or("Installs separately after the game. If it fails, EQ stays installed."),
-            );
-            let utility = if self.install_ninjalooter {
-                self.ninjalooter.unwrap_or(0)
-            } else {
-                0
-            };
-            let download = plan.download_bytes() + utility;
             ui.add_space(6.);
             egui::ScrollArea::vertical()
                 .max_height((ctx.content_rect().height() - 155.).clamp(100., 305.))
@@ -657,24 +573,17 @@ impl Wizard {
                         field(ui, "Download", |ui| {
                             let saved = plan.saved_archive_bytes();
                             if saved > 0 {
-                                ui.label(format!(
-                                    "{} saved · {} remaining if valid",
-                                    capacity(saved),
-                                    capacity(download - saved)
-                                ));
+                                ui.label(format!("{} saved · {} remaining if valid",capacity(saved),capacity(download-saved)));
                                 ui.colored_label(MUTED, format!(
                                     "Setup checks the saved ZIP and can restart the download (up to {}).",
                                     capacity(download)
                                 ));
                                 ui.checkbox(&mut self.discard_saved, "Discard the saved ZIP instead of installing");
                             } else {
-                                ui.label(download_summary(plan, utility));
+                                ui.label(download_summary(plan));
                             }
                         });
-                        let budget = self.utility_budget
-                            .as_ref()
-                            .filter(|_| self.install_ninjalooter)
-                            .unwrap_or_else(|| plan.budget());
+                        let budget = plan.budget();
                         field(ui, "Disk space", |ui| {
                             ui.label(format!(
                                 "{} needed  ·  {} available",
@@ -713,11 +622,9 @@ impl Wizard {
             .inner
         });
         if dialog.should_close() || dialog.inner == Some(false) {
-            self.install_ninjalooter = false;
             self.plan = None;
         } else if dialog.is_top_modal && !dialog.any_popup_open && dialog.inner == Some(true) {
             if self.discard_saved {
-                self.install_ninjalooter = false;
                 if let Some(plan) = self.plan.take() {
                     self.message = Some(match plan.discard_archive() {
                         Ok(()) => "Saved Titanium download discarded.".to_owned(),

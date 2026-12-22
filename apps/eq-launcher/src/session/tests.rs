@@ -1,7 +1,60 @@
 //! A harmless recorder simulates the game and a running standalone proxy.
 use super::*;
-use anyhow::Context;
 use std::{fs, process::Command};
+
+#[test]
+fn arrow_only_offers_installed_utilities_and_keeps_the_main_action() {
+    for (proxy, ninja) in [(true, true), (false, true), (true, false)] {
+        let mut s = Session::default();
+        s.utilities.proxy = proxy;
+        s.utilities.ninja = ninja;
+        let ctx = egui::Context::default();
+        theme(&ctx);
+        let mut frame = |events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        crate::DEFAULT_SIZE,
+                    )),
+                    ..Default::default()
+                },
+                |ui| s.launch_ui(ui),
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let label = |out: &egui::FullOutput, name: &str| {
+            out.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == name => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+        };
+        let out = frame(vec![]);
+        let main = label(&out, "Launch EQ").unwrap();
+        assert!(
+            label(&out, "Launch Proxy").is_none() && label(&out, "Launch NinjaLooter").is_none()
+        );
+        let pos = main + egui::vec2(84., 0.);
+        let mut events = vec![egui::Event::PointerMoved(pos)];
+        events.extend([true, false].map(|pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }));
+        frame(events);
+        frame(vec![]);
+        let open = frame(vec![]);
+        assert_eq!(label(&open, "Launch Proxy").is_some(), proxy);
+        assert_eq!(label(&open, "Launch NinjaLooter").is_some(), ninja);
+        assert_eq!(label(&open, "Launch EQ"), Some(main));
+        assert!(s.managed.is_none() && s.proxy_child.is_none() && !s.active());
+    }
+}
 
 #[test]
 fn truncated_install_path_shows_one_full_tooltip() {
@@ -58,8 +111,8 @@ fn truncated_install_path_shows_one_full_tooltip() {
 }
 
 #[test]
-fn proxy_choice_preserves_play_layout_and_has_no_setup_dialog() {
-    if !crate::proxy_setup::SUPPORTED {
+fn installed_utilities_preserve_play_layout_and_have_no_login_preference() {
+    if !crate::utility_setup::PROXY_SUPPORTED {
         return;
     }
     let ctx = egui::Context::default();
@@ -67,7 +120,8 @@ fn proxy_choice_preserves_play_layout_and_has_no_setup_dialog() {
     let mut session = Session::default();
     session.downloads.proxy = true;
     let frame = |s: &mut Session, checked| {
-        s.use_sso = checked;
+        s.utilities.proxy = checked;
+        s.utilities.ninja = checked;
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.set_width(545.);
             assert_eq!(s.draw(ui, "Not checked", true, None, None), Action::Stay);
@@ -81,6 +135,8 @@ fn proxy_choice_preserves_play_layout_and_has_no_setup_dialog() {
         };
         for obsolete in [
             "Choose proxy",
+            "Use P99 Login Proxy",
+            "Use proxy for login",
             "Proxy settings",
             "Advanced proxy setup",
             "Install proxy",
@@ -97,36 +153,17 @@ fn proxy_choice_preserves_play_layout_and_has_no_setup_dialog() {
             "Verify files",
             "Titanium Client",
             "MA Client",
-            "Use P99 Login Proxy",
+            "P99 Login Proxy",
             "Launch EQ",
         ]
-        .map(|label| find(label).unwrap_or_else(|| panic!("Missing {label}")))
+        .map(|label| {
+            find(label)
+                .unwrap_or_else(|| panic!("Missing {label}"))
+                .y_range()
+        })
     };
     let before = frame(&mut session, false);
     assert_eq!(before, frame(&mut session, true));
-    session.finish_proxy(Ok(None));
-    assert_eq!(session.proxy_status(false), Some(("Running", MINT)));
-    assert_eq!(before, frame(&mut session, true));
-    session.other_proxy.as_mut().unwrap().running = None;
-    assert_eq!(
-        session.proxy_status(false),
-        Some(("Status unavailable", MUTED))
-    );
-    assert_eq!(before, frame(&mut session, true));
-    session.other_proxy.as_mut().unwrap().running = Some(false);
-    assert_eq!(
-        session.proxy_status(false),
-        Some(("Starts on launch", MUTED))
-    );
-    assert_eq!(before, frame(&mut session, true));
-    session.turn_off_proxy();
-    assert!(session.other_proxy.is_none());
-    assert_eq!(before, frame(&mut session, false));
-    session.offline = true;
-    assert_eq!(
-        session.proxy_status(false),
-        Some(("Not used offline", MUTED))
-    );
     assert_eq!(before, frame(&mut session, false));
     assert!(session.game.is_none() && session.proxy_child.is_none());
 }
@@ -179,20 +216,18 @@ fn missing_downloads_preserve_saved_choices_without_launching_them() {
     session.resume(Path::new("first"));
     assert_eq!(session.downloads, downloads);
     session.select_client(saved.clone());
-    session.use_sso = true;
     session.set_downloads(Downloads::default());
     assert!(session.launch_game().is_err());
     assert!(session.managed.is_none() && !session.active());
-    assert!(session.native.as_ref() == Some(&saved) && session.use_sso);
+    assert_eq!(session.native.as_ref(), Some(&saved));
     session.set_downloads(Downloads {
         proxy: false,
         ..downloads
     });
-    assert!(session.launch_game().is_err());
+    assert!(session.check_downloads().is_ok());
     session.set_downloads(downloads);
     assert!(session.check_downloads().is_ok());
     assert_eq!(session.native, Some(saved));
-    assert!(session.use_sso);
     session.set_downloads(Downloads::default());
     session.resume(Path::new("second"));
     assert!(session.check_downloads().is_ok());
@@ -200,8 +235,8 @@ fn missing_downloads_preserve_saved_choices_without_launching_them() {
 }
 
 #[test]
-fn checkbox_starts_proxy_setup_without_a_second_prompt() {
-    if !crate::proxy_setup::SUPPORTED {
+fn install_starts_utility_setup_without_a_second_prompt() {
+    if !crate::utility_setup::PROXY_SUPPORTED {
         return;
     }
     let ctx = egui::Context::default();
@@ -226,7 +261,7 @@ fn checkbox_starts_proxy_setup_without_a_second_prompt() {
         .shapes
         .iter()
         .find_map(|s| match &s.shape {
-            egui::Shape::Text(t) if t.galley.text() == "Use P99 Login Proxy" => {
+            egui::Shape::Text(t) if t.galley.text() == "Install" => {
                 Some(t.visual_bounding_rect().center())
             }
             _ => None,
@@ -240,8 +275,11 @@ fn checkbox_starts_proxy_setup_without_a_second_prompt() {
         modifiers: egui::Modifiers::NONE,
     }));
     frame(events).textures_delta.clear();
-    assert!(session.use_sso && session.managed.is_some());
-    assert!(!session.launch_after_proxy && !session.active());
+    assert!(session.managed.is_some() && !session.utilities.proxy);
+    assert!(
+        session.managed.as_ref().unwrap().request == crate::utility_setup::Request::InstallProxy
+            && !session.active()
+    );
 }
 
 #[test]
@@ -250,7 +288,6 @@ fn proxy_progress_is_modal_without_changing_play_layout_or_leaking_clicks() {
     theme(&ctx);
     let mut session = Session::default();
     session.downloads.proxy = true;
-    session.use_sso = true;
     let frame = |s: &mut Session, events| {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -288,16 +325,11 @@ fn proxy_progress_is_modal_without_changing_play_layout_or_leaking_clicks() {
     }
     let (busy_height, busy) = frame(&mut session, vec![]);
     assert_eq!(busy_height, height);
-    for label in [
-        "Verify files",
-        "MA Client",
-        "Use P99 Login Proxy",
-        "Launch EQ",
-    ] {
+    for label in ["Verify files", "MA Client", "P99 Login Proxy", "Launch EQ"] {
         assert_eq!(rect(&initial, label), rect(&busy, label));
     }
     assert!(ctx.memory(|m| m.top_modal_layer().is_some()));
-    for label in ["Starting P99 Login Proxy…", "Cancel", "1.0 / 2.0 MiB"] {
+    for label in ["Installing P99 Login Proxy", "Cancel", "1.0 / 2.0 MiB"] {
         assert!(ctx.content_rect().contains_rect(rect(&busy, label)));
     }
     // A backdrop click over Verify must cancel setup without navigating.
@@ -316,14 +348,13 @@ fn proxy_progress_is_modal_without_changing_play_layout_or_leaking_clicks() {
 }
 
 #[test]
-fn escape_precedes_completed_proxy_setup_and_prevents_launch() {
+fn escape_precedes_completed_utility_setup_and_prevents_launch() {
     let ctx = egui::Context::default();
     theme(&ctx);
     let (job, tx) = Job::pending();
     let mut session = Session {
         managed: Some(job),
-        use_sso: true,
-        launch_after_proxy: true,
+
         ..Session::default()
     };
     session.downloads.proxy = true;
@@ -346,7 +377,7 @@ fn escape_precedes_completed_proxy_setup_and_prevents_launch() {
     })
     .textures_delta
     .clear();
-    assert!(!session.use_sso && !session.launch_after_proxy && session.managed.is_none());
+    assert!(!session.utilities.proxy && session.managed.is_none());
     assert!(!session.active() && session.message.is_none());
 }
 
@@ -488,11 +519,6 @@ fn main() {
     let cwd = env::current_dir().unwrap().canonicalize().unwrap();
     let args: Vec<_> = env::args_os().skip(1).collect();
     writeln!(output, "{}\t{:?}", cwd.display(), args).unwrap();
-    if env::var_os("RECORD_PROXY_STDIN").is_some() {
-        let mut bytes = Vec::new();
-        std::io::Read::read_to_end(&mut std::io::stdin(), &mut bytes).unwrap();
-        std::fs::write(env::current_exe().unwrap().with_extension("input"), bytes).unwrap();
-    }
     if let Ok(port) = std::fs::read_to_string(env::current_exe().unwrap().with_extension("hold")) {
         let exe = env::current_exe().unwrap();
         let _socket = std::net::UdpSocket::bind(format!("127.0.0.1:{port}")).unwrap();
@@ -531,7 +557,7 @@ fn main() {
             },
             root,
             native: None,
-            use_sso: true,
+
             ..Default::default()
         };
         let fixture = Self {
@@ -588,71 +614,40 @@ fn wait_until_bound(proxy: &Path) -> Result<()> {
 }
 
 #[test]
-fn only_explicit_proxy_opt_out_writes_one_quit_line() -> Result<()> {
-    let mut f = Fixture::new(false)?;
-    for explicit in [false, true] {
-        let child = Command::new(&f.proxy)
-            .env("RECORD_PROXY_STDIN", "1")
-            .stdin(std::process::Stdio::piped())
-            .spawn()?;
-        let s = &mut f.session;
-        s.use_sso = true;
-        s.finish_proxy(Ok(Some(child)));
-        if explicit {
-            s.turn_off_proxy();
-            let deadline = s.proxy_quit_deadline.expect("pending graceful exit");
-            s.turn_off_proxy();
-            assert_eq!(s.proxy_quit_deadline, Some(deadline));
-            assert!(!s.use_sso);
-            assert!(s.proxy_child.as_ref().unwrap().stdin.is_none());
-            assert!(s.proxy_child.as_mut().unwrap().wait()?.success());
-            s.poll(&egui::Context::default());
-            assert!(s.proxy_child.is_none() && s.proxy_quit_deadline.is_none());
-        } else {
-            // Closing a launcher drops only the control pipe.
-            let mut child = s.proxy_child.take().unwrap();
-            drop(child.stdin.take());
-            assert!(child.wait()?.success());
-        }
-        let expected = if explicit { "quit\n" } else { "" };
-        assert_eq!(
-            fs::read(f.proxy.with_extension("input"))?,
-            expected.as_bytes()
-        );
+fn installing_a_utility_only_adds_its_launch_action() {
+    use crate::utility_setup::Request;
+    let mut s = Session::default();
+    for request in [Request::InstallNinja(10), Request::InstallProxy] {
+        let (mut job, _tx) = Job::pending();
+        job.request = request;
+        s.managed = Some(job);
+        s.finish_utility(Ok(None));
+        assert!(s.utilities.ninja);
+        assert_eq!(s.utilities.proxy, request == Request::InstallProxy);
+        assert!(s.managed.is_none() && s.proxy_child.is_none() && !s.active());
     }
-    Ok(())
 }
 
 #[test]
-fn older_proxy_gets_tray_fallback_and_stays_running() -> Result<()> {
+fn manual_proxy_launch_never_starts_eq() -> Result<()> {
     let mut f = Fixture::new(false)?;
     f.hold()?;
     let child = Command::new(&f.proxy)
         .stdin(std::process::Stdio::piped())
         .spawn()?;
     let s = &mut f.session;
-    s.finish_proxy(Ok(Some(child)));
+    let (mut job, _tx) = Job::pending();
+    job.request = crate::utility_setup::Request::LaunchProxy;
+    s.managed = Some(job);
+    s.finish_utility(Ok(Some(child)));
     wait_until_bound(&f.proxy)?;
-    s.turn_off_proxy();
-    assert!(
-        s.proxy_quit_deadline
-            .is_some_and(|end| end > Instant::now())
-    );
-    s.proxy_quit_deadline = Some(Instant::now());
-    let ctx = egui::Context::default();
-    theme(&ctx);
-    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-        s.draw(ui, "Not yet verified", true, None, None);
-    });
-    out.textures_delta.clear();
-    assert!(out.shapes.iter().any(|shape| matches!(
-        &shape.shape, egui::Shape::Text(t) if t.galley.text().contains("Exit from its tray menu")
-    )));
+    assert!(!s.active());
+    assert!(s.proxy_child.as_ref().unwrap().stdin.is_some());
     assert!(s.proxy_child.as_mut().unwrap().try_wait()?.is_none());
     fs::write(f.proxy.with_extension("stop"), b"")?;
     assert!(s.proxy_child.as_mut().unwrap().wait()?.success());
-    s.poll(&ctx);
-    assert!(s.proxy_child.is_none() && s.proxy_quit_deadline.is_none());
+    s.poll(&egui::Context::default());
+    assert!(s.proxy_child.is_none());
     Ok(())
 }
 
@@ -681,7 +676,7 @@ fn titanium_and_proxy_are_independent_without_an_ini() -> Result<()> {
     let mut standalone = f.standalone()?;
     let s = &mut f.session;
     let original = s.root.join("eqgame.exe");
-    s.finish_proxy(Ok(None));
+    s.utilities.proxy = true;
     assert!(!s.active());
     s.launch_game()?;
     assert!(s.active() && s.launch_game().is_err());
@@ -694,37 +689,18 @@ fn titanium_and_proxy_are_independent_without_an_ini() -> Result<()> {
 }
 
 #[test]
-fn ma_proxy_mode_never_uses_a_remote_login_host() -> Result<()> {
+fn ma_client_does_not_depend_on_a_stopped_proxy_or_its_settings() -> Result<()> {
     let mut f = Fixture::new(false)?;
-    f.session.native = Some(f.client.clone());
-    fs::write(
-        f.session.root.join("eqhost.txt"),
-        "[LoginServer]\nHost=203.0.113.5:6998\n",
-    )?;
-    let error = f
-        .session
-        .preview_game()
-        .err()
-        .context("remote address accepted")?
-        .to_string();
-    assert!(error.contains("Finish setup") && !error.contains("proxyconfig.ini"));
-    assert!(!f.client.with_extension("calls").exists());
-    Ok(())
-}
-
-#[test]
-fn rust_client_launch_is_a_separate_non_sso_decision() -> Result<()> {
-    let mut f = Fixture::new(false)?;
+    fs::remove_file(&f.config)?;
     let s = &mut f.session;
+    s.utilities.proxy = true;
     s.native = Some(f.client.clone());
-    let plan = s.preview_game()?;
+    s.offline = true;
     assert_eq!(
-        plan.native_mode(),
-        Some(play::NativeMode::Proxy(
-            format!("127.0.0.1:{}", f.port).parse()?
-        ))
+        s.preview_game()?.native_mode(),
+        Some(play::NativeMode::Offline)
     );
-    s.use_sso = false;
+    s.offline = false;
     let plan = s.preview_game()?;
     assert_eq!(plan.native_mode(), Some(play::NativeMode::P99));
     assert!(s.game.is_none());
@@ -742,7 +718,7 @@ fn rust_client_launch_is_a_separate_non_sso_decision() -> Result<()> {
 
 #[test]
 fn reuse_standalone_without_relaunch_or_preference_changes() -> Result<()> {
-    if !crate::proxy_setup::SUPPORTED {
+    if !crate::utility_setup::PROXY_SUPPORTED {
         return Ok(());
     }
     let mut f = Fixture::new(true)?;
@@ -750,14 +726,15 @@ fn reuse_standalone_without_relaunch_or_preference_changes() -> Result<()> {
     let mut standalone = f.standalone()?;
     let s = &mut f.session;
     s.native = Some(f.client.clone());
-    assert!(sso::detected()?);
+    assert!(eq_install::sso::detected()?);
+    s.utilities.proxy = true;
+    assert_eq!(s.preview_game()?.native_mode(), Some(play::NativeMode::P99));
     s.launch_game()?;
     assert!(s.launch_game().is_err());
     assert!(s.game.as_mut().unwrap().wait()?.success());
     s.poll(&egui::Context::default());
     assert!(s.proxy_child.is_none() && s.managed.is_none());
-    s.turn_off_proxy();
-    assert!(s.proxy_quit_deadline.is_none() && standalone.0.try_wait()?.is_none());
+    assert!(standalone.0.try_wait()?.is_none());
     one_call(
         &f.client,
         &s.root,

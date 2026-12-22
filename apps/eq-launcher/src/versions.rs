@@ -7,9 +7,9 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use eframe::egui::{self, Ui};
-use eq_install::{Control, ma_update, proxy_install, transfers};
+use eq_install::{Control, ma_update};
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -20,7 +20,6 @@ use std::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum App {
-    Proxy,
     Managed,
     Local,
 }
@@ -28,7 +27,6 @@ enum App {
 impl App {
     fn name(self) -> &'static str {
         match self {
-            Self::Proxy => "P99 Login Proxy",
             Self::Managed => "MA Client",
             Self::Local => "Local MA Client",
         }
@@ -107,16 +105,10 @@ impl Version {
         .inner
     }
 
-    fn install(&self, root: &Path, control: &Control<'_>) -> Result<Option<PathBuf>> {
+    fn install(&self, control: &Control<'_>) -> Result<PathBuf> {
         let (from, to) = self.offer().context("Check for updates again.")?;
         match self.app {
-            App::Managed => ma_update::update(from, to, control).map(Some),
-            App::Proxy => {
-                let limit = transfers::load(&eq_install::transfer_settings_path()?)?
-                    .max_download_mb_per_sec;
-                proxy_install::update(root, from, to, limit, control)?;
-                Ok(None)
-            }
+            App::Managed => ma_update::update(from, to, control),
             App::Local => anyhow::bail!("Local clients are managed outside the launcher."),
         }
     }
@@ -125,7 +117,7 @@ impl Version {
 struct Transfer {
     app: App,
     progress: Arc<Mutex<(usize, usize)>>,
-    task: thread::JoinHandle<Result<Option<PathBuf>>>,
+    task: thread::JoinHandle<Result<PathBuf>>,
 }
 
 pub struct Check {
@@ -142,7 +134,6 @@ impl Check {
     pub fn start(root: PathBuf, manual: Option<PathBuf>, downloads: Downloads) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let cancel = stop.clone();
-        let game = root.clone();
         let pending = thread::Builder::new()
             .name("installed-program-versions".into())
             .spawn(move || {
@@ -151,12 +142,6 @@ impl Check {
                     progress: &|_, _| {},
                 };
                 let mut versions = vec![];
-                if downloads.proxy && crate::proxy_setup::SUPPORTED {
-                    versions.extend(Version::observe(
-                        App::Proxy,
-                        proxy_install::check_version(&game, &control),
-                    ));
-                }
                 if downloads.ma && ma_update::configured() && !cancel.load(Ordering::Relaxed) {
                     if let Some(path) = manual {
                         versions.extend(Version::observe(
@@ -174,7 +159,7 @@ impl Check {
             .ok();
         let message = pending
             .is_none()
-            .then(|| "Couldn’t check for application updates.".into());
+            .then(|| "Couldn’t check for MA Client updates.".into());
         Self {
             root,
             stop,
@@ -195,18 +180,14 @@ impl Check {
         cancel.store(false, Ordering::Relaxed);
         let progress = Arc::new(Mutex::new((0, 0)));
         let state = progress.clone();
-        let root = self.root.clone();
         let app = version.app;
         let task = thread::Builder::new()
             .name("application-update".into())
             .spawn(move || {
-                version.install(
-                    &root,
-                    &Control {
-                        cancel: &cancel,
-                        progress: &|done, total| *state.lock().unwrap() = (done, total),
-                    },
-                )
+                version.install(&Control {
+                    cancel: &cancel,
+                    progress: &|done, total| *state.lock().unwrap() = (done, total),
+                })
             })?;
         self.transfer = Some(Transfer {
             app,
@@ -220,13 +201,13 @@ impl Check {
     pub fn draw(&mut self, ui: &mut Ui, session: &mut session::Session) {
         if let Some(task) = &self.pending {
             if !task.is_finished() {
-                ui.colored_label(MUTED, "Checking for application updates…");
+                ui.colored_label(MUTED, "Checking for MA Client updates…");
                 ui.ctx().request_repaint_after(Duration::from_millis(150));
                 return;
             }
             match self.pending.take().unwrap().join() {
                 Ok(rows) => self.versions = rows,
-                Err(_) => self.message = Some("Couldn’t check for application updates.".into()),
+                Err(_) => self.message = Some("Couldn’t check for MA Client updates.".into()),
             }
         }
         if self.versions.is_empty() && self.message.is_none() {
@@ -295,20 +276,13 @@ impl Check {
         }
     }
 
-    fn finish(
-        &mut self,
-        app: App,
-        result: Result<Option<PathBuf>>,
-        session: &mut session::Session,
-    ) {
+    fn finish(&mut self, app: App, result: Result<PathBuf>, session: &mut session::Session) {
         let Some(row) = self.versions.iter_mut().find(|v| v.app == app) else {
             return;
         };
         match result {
             Ok(path) => {
-                if let Some(path) = path {
-                    session.managed_updated(path);
-                }
+                session.managed_updated(path);
                 row.installed = row.latest.clone();
                 self.updated = Some((app, std::time::Instant::now()));
             }
@@ -335,14 +309,14 @@ mod tests {
     use super::*;
     #[test]
     fn only_managed_apps_with_a_verified_offer_have_an_update_button() {
-        assert!(Version::observe(App::Proxy, Ok(None)).is_none());
+        assert!(Version::observe(App::Managed, Ok(None)).is_none());
         assert!(
-            Version::observe(App::Proxy, Err(anyhow::anyhow!("unverified")))
+            Version::observe(App::Managed, Err(anyhow::anyhow!("unverified")))
                 .unwrap()
                 .offer()
                 .is_none()
         );
-        for app in [App::Proxy, App::Managed, App::Local] {
+        for app in [App::Managed, App::Local] {
             let observed = |latest: Option<&str>| {
                 Version::observe(app, Ok(Some(("1.0.0".into(), latest.map(str::to_owned)))))
                     .unwrap()

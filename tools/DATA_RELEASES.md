@@ -26,6 +26,11 @@ or set it to true. Omitting the entire `p99`, `archive`, `proxy`, `ninjalooter`
 or platform entry also disables that option. For MA, omit the corresponding target from
 `assets` or publish an empty list. Keep the MA release and index fields.
 Turning off P99 ZIP delivery leaves the separate repair inventory intact.
+For P99 Login Proxy and NinjaLooter these controls govern initial downloads.
+Once verified in a game folder, both utilities manage their own updates.
+Disabling a download does not revoke an existing installation or prevent
+launching it. The index can stay at the initial installer version while the
+utility updates itself.
 
 For every change, including reactivation, advance that list's index version
 and use the corresponding signing key. For P99 Files, regenerate the stable

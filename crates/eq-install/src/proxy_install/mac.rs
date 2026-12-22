@@ -99,9 +99,8 @@ fn check_pin(pin: &str) -> Result<()> {
 
 // Reject unknown resources too. Never descend into a directory until its
 // fixed path and all ancestors have been checked without following links.
-fn layout(base: &Path, pin: &str, control: &Control<'_>) -> Result<PathBuf> {
+fn checked_layout(base: &Path, control: &Control<'_>) -> Result<PathBuf> {
     active(control)?;
-    check_pin(pin)?;
     let app = base.join(APP);
     let mut remaining = LIMIT;
     let mut count = 0;
@@ -147,11 +146,26 @@ fn layout(base: &Path, pin: &str, control: &Control<'_>) -> Result<PathBuf> {
             "Invalid proxy executable permissions"
         );
     }
+    Ok(executable)
+}
+
+fn layout(base: &Path, pin: &str, control: &Control<'_>) -> Result<PathBuf> {
+    check_pin(pin)?;
+    let executable = checked_layout(base, control)?;
     ensure!(
         hash_file(&executable, control)? == pin,
         "Proxy executable checksum mismatch"
     );
     Ok(executable)
+}
+
+// The publisher, app identifier, notarization, bundle shape and link checks
+// remain mandatory when the proxy replaces its own signed app.
+pub(super) fn verify_enrolled(game: &Path, control: &Control<'_>) -> Result<()> {
+    let game = Root::open(game)?;
+    checked_layout(&game.path, control)?;
+    signed(&game.path.join(APP), true, control)?;
+    game.check()
 }
 
 pub(super) fn verify(game: &Path, exe_sha256: &str, control: &Control<'_>) -> Result<PathBuf> {

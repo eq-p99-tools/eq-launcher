@@ -1,4 +1,4 @@
-//! Launch the verified, portable proxy without taking over its configuration.
+//! Launch the enrolled proxy without taking over its configuration or lifetime.
 use super::*;
 use crate::{Control, proxy_install};
 use std::sync::atomic::Ordering;
@@ -6,18 +6,14 @@ use std::sync::atomic::Ordering;
 fn managed_command(exe: &Path, background: bool) -> Result<Command> {
     let dir = directory(exe)?;
     let mut cmd = crate::independent_command(exe);
-    cmd.current_dir(dir);
+    cmd.current_dir(dir).env_remove("P99_LOGIN_PROXY_CONTROL");
     if background {
-        // Only this launcher can write to the proxy's private control pipe.
-        // Closing the launcher only sends EOF, which is not a quit request.
-        cmd.arg("--background")
-            .env("P99_LOGIN_PROXY_CONTROL", "stdin-v1")
-            .stdin(std::process::Stdio::piped());
+        cmd.arg("--background");
     }
     Ok(cmd)
 }
 
-fn verify(exe: &Path, control: &Control<'_>) -> Result<()> {
+fn verify(exe: &Path, existing: impl FnOnce(&Path) -> Result<Option<PathBuf>>) -> Result<()> {
     ensure!(
         exe.file_name() == Some(std::ffi::OsStr::new(proxy_install::executable_name())),
         "Expected the installed P99 Login Proxy."
@@ -25,13 +21,14 @@ fn verify(exe: &Path, control: &Control<'_>) -> Result<()> {
     regular_file(exe)?;
     let dir = directory(exe)?;
     ensure!(
-        proxy_install::existing(dir, control)?.as_deref() == Some(exe),
+        existing(dir)?.as_deref() == Some(exe),
         "Cannot verify the installed P99 Login Proxy."
     );
+    executable_header(exe)?;
     Ok(())
 }
 
-/// Spawn the verified proxy independently, or return `None` if a proxy was
+/// Spawn the enrolled proxy independently, or return `None` if a proxy was
 /// already detected. A running process is a duplicate guard only. Neither
 /// outcome guarantees login readiness. A configured proxy may itself launch
 /// EverQuest even in the foreground. Keep and poll the child to reap its exit.
@@ -44,7 +41,7 @@ pub fn start_managed(exe: &Path, background: bool, control: &Control<'_>) -> Res
     if detected()? {
         return Ok(None);
     }
-    verify(exe, control)?;
+    verify(exe, |dir| proxy_install::existing(dir, control))?;
     let mut cmd = managed_command(exe, background)?;
     ensure!(!control.cancel.load(Ordering::Relaxed), "Cancelled");
     cmd.spawn()
@@ -83,9 +80,11 @@ mod tests {
         assert_eq!(command.get_program(), exe);
         assert_eq!(command.get_current_dir(), Some(base.as_path()));
         assert!(command.get_args().eq(["--background"]));
-        assert!(command.get_envs().any(|(name, value)| {
-            name == "P99_LOGIN_PROXY_CONTROL" && value == Some(std::ffi::OsStr::new("stdin-v1"))
-        }));
+        assert!(
+            command
+                .get_envs()
+                .any(|(name, value)| { name == "P99_LOGIN_PROXY_CONTROL" && value.is_none() })
+        );
         assert!(!config.exists());
 
         fs::write(&config, [])?;
@@ -95,9 +94,9 @@ mod tests {
         assert!(build(true)?.get_args().eq(["--background"]));
         assert_eq!(build(false)?.get_args().count(), 0);
         assert!(
-            !build(false)?
+            build(false)?
                 .get_envs()
-                .any(|(name, _)| name == "P99_LOGIN_PROXY_CONTROL")
+                .any(|(name, value)| name == "P99_LOGIN_PROXY_CONTROL" && value.is_none())
         );
         assert_eq!(fs::read(&config)?, opaque);
         Ok(())
@@ -119,6 +118,39 @@ mod tests {
     }
 
     #[test]
+    fn enrolled_proxy_can_change_in_place_but_still_needs_a_valid_header() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let base = root.path().canonicalize()?;
+        let exe = fixture(&base)?;
+        let existing = |dir: &Path| {
+            assert_eq!(dir, base);
+            Ok(Some(exe.clone()))
+        };
+        fs::write(&exe, b"broken")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o755))?;
+        }
+        assert!(verify(&exe, existing).is_err());
+        let header = if cfg!(target_os = "macos") {
+            *b"\xca\xfe\xba\xbe"
+        } else if cfg!(windows) {
+            *b"MZ00"
+        } else {
+            *b"\x7fELF"
+        };
+        for version in [1, 2] {
+            let mut bytes = header.to_vec();
+            bytes.push(version);
+            fs::write(&exe, bytes)?;
+            verify(&exe, existing)?;
+        }
+        assert!(verify(&exe, |_| Ok(None)).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn missing_renamed_or_unverified_executables_are_never_approved() -> Result<()> {
         let root = tempfile::tempdir()?;
         let base = root.path().canonicalize()?;
@@ -128,12 +160,13 @@ mod tests {
             cancel: &cancel,
             progress: &|_, _| {},
         };
-        assert!(verify(&exe, &control).is_err());
+        let existing = |dir: &Path| proxy_install::existing(dir, &control);
+        assert!(verify(&exe, existing).is_err());
         fs::write(&exe, b"synthetic")?;
-        assert!(verify(&exe, &control).is_err());
+        assert!(verify(&exe, existing).is_err());
         let renamed = root.path().join("Other.exe");
         fs::rename(&exe, &renamed)?;
-        assert!(verify(&renamed, &control).is_err());
+        assert!(verify(&renamed, existing).is_err());
         cancel.store(true, Ordering::Relaxed);
         assert!(
             start_managed(&exe, true, &control)

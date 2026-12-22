@@ -1,9 +1,10 @@
-//! The signed resource manifest selects the launcher's proxy package.
-//! The local receipt is trusted launcher state outside the proxy folder.
-//! Never learn an executable hash from a self-reported version or sidecar.
+//! A signed package or an existing verified receipt enrolls one installation.
+//! The proxy owns subsequent updates at that exact location. Never turn an
+//! update into a verified receipt for a different installation.
 use super::*;
 use crate::{
     Fingerprint,
+    installation::opt_in,
     preferences::{self, Preference},
 };
 use semver::Version;
@@ -89,8 +90,7 @@ fn receipt_path(config: &Path, exe: &Fingerprint) -> PathBuf {
         .join(format!("{}.json", exe.sha256))
 }
 
-fn observed(destination: &Path, control: &Control<'_>) -> Result<Fingerprint> {
-    active(control)?;
+fn checked_path(destination: &Path) -> Result<PathBuf> {
     space::existing_directory(destination)?;
     let exe = executable(destination);
     let size = fs::symlink_metadata(&exe)
@@ -98,7 +98,12 @@ fn observed(destination: &Path, control: &Control<'_>) -> Result<Fingerprint> {
         .len();
     ensure!((1..=LIMIT).contains(&size), "Unexpected proxy size");
     regular(&exe, size)?;
-    fingerprint(&exe, control)
+    Ok(exe)
+}
+
+fn observed(destination: &Path, control: &Control<'_>) -> Result<Fingerprint> {
+    active(control)?;
+    fingerprint(&checked_path(destination)?, control)
 }
 
 fn verified_receipt(config: &Path, exe: &Fingerprint) -> Result<Receipt> {
@@ -111,13 +116,63 @@ fn verified_receipt(config: &Path, exe: &Fingerprint) -> Result<Receipt> {
     Ok(receipt)
 }
 
+// Bind the private record to the directory identity before verification.
+// A replacement directory cannot inherit the record, even during a save.
+fn enrollment(config: &Path, destination: &Path) -> Result<(crate::repair::Root, PathBuf)> {
+    check_folder(destination)?;
+    let (folder, _, id) = preferences::identity(destination)?;
+    Ok((
+        folder,
+        config
+            .join("proxy-installations")
+            .join(format!("{id}.json")),
+    ))
+}
+
+/// Fast local availability hint. The launch path rechecks the file and, on
+/// macOS, the signed bundle. Legacy receipt migration happens on the worker.
+pub fn enrolled(root: &Path) -> Result<bool> {
+    if !supported() {
+        return Ok(false);
+    }
+    enrolled_at(root, &crate::config_dir()?)
+}
+
+fn enrolled_at(root: &Path, config: &Path) -> Result<bool> {
+    let (folder, path) = enrollment(config, root)?;
+    if opt_in::load(&path, root)? != Some(true) {
+        return Ok(false);
+    }
+    if let Err(e) = fs::symlink_metadata(executable(root))
+        && e.kind() == ErrorKind::NotFound
+    {
+        return Ok(false);
+    }
+    checked_path(root)?;
+    folder.check()?;
+    Ok(true)
+}
+
 pub(super) fn cached(destination: &Path, config: &Path, control: &Control<'_>) -> Result<PathBuf> {
-    let installed = observed(destination, control)?;
-    verified_receipt(config, &installed)?;
+    active(control)?;
+    let (folder, path) = enrollment(config, destination)?;
+    let exe = checked_path(destination)?;
+    let enrolled = opt_in::load(&path, destination)? == Some(true);
+    if !enrolled {
+        let installed = fingerprint(&exe, control)?;
+        verified_receipt(config, &installed)?;
+        folder.check()?;
+        #[cfg(target_os = "macos")]
+        super::mac::verify(destination, &installed.sha256, control)?;
+        active(control)?;
+        opt_in::save(&path, destination, true)?;
+    }
     #[cfg(target_os = "macos")]
-    return super::mac::verify(destination, &installed.sha256, control);
-    #[cfg(not(target_os = "macos"))]
-    Ok(executable(destination))
+    if enrolled {
+        super::mac::verify_enrolled(destination, control)?;
+    }
+    folder.check()?;
+    Ok(exe)
 }
 
 /// Read-only scan. Missing files return None. Unknown executables fail before
@@ -227,7 +282,9 @@ fn budget(parent: &Path, package: u64, executable: u64, config: Option<&Path>) -
         while !existing.try_exists()? {
             existing = existing.parent().context("Missing proxy settings volume")?;
         }
-        for bytes in [0, 0, Receipt::MAX_BYTES] {
+        // The hash receipt and the private, one-installation enrollment
+        // each need a directory and a small settings file.
+        for bytes in [0, 0, Receipt::MAX_BYTES, 0, 1024] {
             plan.additions.push(space::Allocation {
                 directory: existing.to_path_buf(),
                 bytes,
@@ -300,18 +357,23 @@ struct Destination<'a> {
     previous: Option<Fingerprint>,
 }
 
+fn check_folder(folder: &Path) -> Result<()> {
+    ensure!(
+        folder.is_absolute()
+            && folder.file_name().is_some()
+            && !folder.components().any(|c| c == Component::ParentDir)
+            && !folder.ancestors().any(|p| p
+                .file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case(".git"))),
+        "Choose an existing game directory"
+    );
+    Ok(())
+}
+
 impl<'a> Destination<'a> {
     fn open(folder: &'a Path, control: &Control<'_>) -> Result<Self> {
         active(control)?;
-        ensure!(
-            folder.is_absolute()
-                && folder.file_name().is_some()
-                && !folder.components().any(|c| c == Component::ParentDir)
-                && !folder.ancestors().any(|p| p
-                    .file_name()
-                    .is_some_and(|n| n.eq_ignore_ascii_case(".git"))),
-            "Choose an existing game directory"
-        );
+        check_folder(folder)?;
         let identity = Handle::from_path(space::existing_directory(folder)?)?;
         let previous = match fs::symlink_metadata(executable(folder)) {
             Ok(_) => Some(observed(folder, control)?),
@@ -352,6 +414,28 @@ impl<'a> Destination<'a> {
 }
 
 fn qualify<R: Read>(
+    dest: &Destination<'_>,
+    config: &Path,
+    package: &Package,
+    rate: Option<u64>,
+    control: &Control<'_>,
+    fetch: impl FnOnce() -> Result<(u64, R)>,
+) -> Result<PathBuf> {
+    let (folder, path) = enrollment(config, dest.folder)?;
+    ensure!(
+        Handle::from_path(&folder.path)? == dest.identity,
+        "Game directory changed"
+    );
+    // Reject malformed or in-game private settings before publication.
+    let _ = opt_in::load(&path, dest.folder)?;
+    let exe = qualify_package(dest, config, package, rate, control, fetch)?;
+    folder.check()?;
+    opt_in::save(&path, dest.folder, true)?;
+    folder.check()?;
+    Ok(exe)
+}
+
+fn qualify_package<R: Read>(
     dest: &Destination<'_>,
     config: &Path,
     package: &Package,
@@ -465,21 +549,18 @@ fn download(package: &Package, rate: Option<u64>) -> Result<(u64, reqwest::block
     Ok((package.size, response))
 }
 
-/// Worker-only setup in an existing EQ folder. Verify a changed executable
-/// once against the signed executable hash. Updates require explicit review.
-/// Never execute a download or inspect proxy settings.
+/// Worker-only setup in an existing EQ folder. Verify the initial install
+/// once, then leave updates and settings to the proxy.
 pub fn managed(
     destination: &Path,
     max_download_mb_per_sec: u32,
     control: &Control<'_>,
 ) -> Result<PathBuf> {
     require_supported()?;
-    let dest = Destination::open(destination, control)?;
-    if dest.previous.is_some()
-        && let Ok(Some(exe)) = existing(destination, control)
-    {
+    if let Ok(Some(exe)) = existing(destination, control) {
         return Ok(exe);
     }
+    let dest = Destination::open(destination, control)?;
     let rate = download_rate(max_download_mb_per_sec)?;
     budget(dest.folder, 0, 0, None)?;
     let package = latest(control)?;

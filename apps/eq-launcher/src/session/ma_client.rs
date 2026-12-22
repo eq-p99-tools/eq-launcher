@@ -617,8 +617,8 @@ mod tests {
         let out = frame(&mut s, &ctx, vec![]);
         frame(&mut s, &ctx, click(&out, "MA Client"));
         assert!(s.selection.is_none() && s.ma_dialog.is_none());
-        frame(&mut s, &ctx, click(&out, "Use P99 Login Proxy"));
-        assert!(!s.use_sso && s.managed.is_none());
+        frame(&mut s, &ctx, click(&out, "Install"));
+        assert!(s.proxy_child.is_none() && s.managed.is_none());
         s.downloads.ma = true;
         let enabled = frame(&mut s, &ctx, vec![]);
         frame(&mut s, &ctx, click(&enabled, "MA Client"));

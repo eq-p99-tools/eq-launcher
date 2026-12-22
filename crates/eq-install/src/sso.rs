@@ -186,8 +186,7 @@ fn portable_name(exe: &Path) -> Result<()> {
     Ok(())
 }
 
-// Format sanity check only. Managed launches always reverify the release
-// via proxy_install::existing.
+// Format sanity check only. Managed launches also check local enrollment.
 #[cfg(any(target_os = "macos", test))]
 fn mac_header(header: [u8; 4]) -> bool {
     matches!(
@@ -196,9 +195,9 @@ fn mac_header(header: [u8; 4]) -> bool {
     )
 }
 
-/// Validate the user-selected program without launching it or requiring a
-/// configuration file. First-time setup must work without an existing INI.
-pub fn validate(exe: &Path) -> Result<Executable> {
+const MAX_PROXY_SIZE: u64 = 512 * 1024 * 1024;
+
+fn executable_header(exe: &Path) -> Result<(std::io::Take<File>, [u8; 4], u64)> {
     #[cfg(target_os = "macos")]
     mac_directory(exe)?;
     #[cfg(not(target_os = "macos"))]
@@ -213,12 +212,11 @@ pub fn validate(exe: &Path) -> Result<Executable> {
             "The proxy needs execute permission."
         );
     }
-    const MAX_SIZE: u64 = 512 * 1024 * 1024;
     ensure!(
-        meta.len() <= MAX_SIZE,
+        meta.len() <= MAX_PROXY_SIZE,
         "Unexpectedly large P99 Login Proxy executable."
     );
-    let mut input = File::open(exe)?.take(MAX_SIZE + 1);
+    let mut input = File::open(exe)?.take(MAX_PROXY_SIZE + 1);
     let mut header = [0; 4];
     input
         .read_exact(&mut header)
@@ -230,6 +228,13 @@ pub fn validate(exe: &Path) -> Result<Executable> {
     #[cfg(not(any(windows, target_os = "macos")))]
     let valid = header == *b"\x7fELF";
     ensure!(valid, "Unexpected P99 Login Proxy executable format.");
+    Ok((input, header, meta.len()))
+}
+
+/// Validate the user-selected program without launching it or requiring a
+/// configuration file. First-time setup must work without an existing INI.
+pub fn validate(exe: &Path) -> Result<Executable> {
+    let (mut input, header, size) = executable_header(exe)?;
     let mut hash = Sha256::new();
     hash.update(header);
     let mut buffer = vec![0; 128 * 1024];
@@ -241,7 +246,7 @@ pub fn validate(exe: &Path) -> Result<Executable> {
         hash.update(&buffer[..n]);
     }
     ensure!(
-        MAX_SIZE + 1 - input.limit() == meta.len(),
+        MAX_PROXY_SIZE + 1 - input.limit() == size,
         "Proxy executable changed during inspection."
     );
     Ok(Executable {

@@ -91,7 +91,7 @@ impl Review<'_> {
         let mut work = work;
         #[cfg(target_os = "macos")]
         work.disable_cleanup(true);
-        let result = qualify(&stage, config, &package, self.rate, control, || {
+        let result = qualify_package(&stage, config, &package, self.rate, control, || {
             fetch(&package, self.rate)
         });
         #[cfg(target_os = "macos")]

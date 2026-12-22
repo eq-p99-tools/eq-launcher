@@ -147,7 +147,7 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
         }
         assert!(same_path(&exe, next.native.as_ref().unwrap()));
-        assert!(!next.active() && !next.use_sso && !next.offline);
+        assert!(!next.active() && next.proxy_child.is_none() && !next.offline);
         next.check_remembered_client()?;
         std::fs::write(&exe, b"changed")?;
         assert!(next.check_remembered_client().is_err());

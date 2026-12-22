@@ -159,7 +159,7 @@ fn package(root: &Path, name: &str) -> Result<(Package, Vec<u8>)> {
 }
 
 #[test]
-fn missing_partial_and_changed_proxy_leave_settings_and_unknown_bytes_alone() -> Result<()> {
+fn initial_verification_enrolls_only_the_selected_proxy_and_preserves_settings() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let config = tmp.path().join("profile");
     let folder = tmp.path().join("Selected game");
@@ -179,8 +179,10 @@ fn missing_partial_and_changed_proxy_leave_settings_and_unknown_bytes_alone() ->
     assert_eq!(fs::read_dir(&folder)?.count(), 0);
     let exe = install()?;
     assert_eq!(exe, folder.join(executable_name()));
+    assert!(enrolled_at(&folder, &config)?);
     assert_eq!(cached(&folder, &config, &control())?, exe);
     fs::remove_file(&exe)?;
+    assert!(!enrolled_at(&folder, &config)?);
     fs::write(&ini, b"preserve")?;
     assert_eq!(install()?, exe);
     assert_eq!(fs::read(&exe)?, b"synthetic");
@@ -191,11 +193,81 @@ fn missing_partial_and_changed_proxy_leave_settings_and_unknown_bytes_alone() ->
         Ok((bytes.len() as u64, bytes.as_slice()))
     })?;
     assert_eq!(cached(&folder, &fresh_profile, &control())?, exe);
-    fs::write(&exe, b"untrusted")?;
-    assert!(cached(&folder, &config, &control()).is_err());
+    fs::write(&exe, b"updated")?;
+    assert_eq!(cached(&folder, &config, &control())?, exe);
+    assert_eq!(cached(&folder, &fresh_profile, &control())?, exe);
+    assert!(cached(&folder, &tmp.path().join("other"), &control()).is_err());
     assert!(install().is_err());
-    assert_eq!(fs::read(&exe)?, b"untrusted");
+    assert_eq!(fs::read(&exe)?, b"updated");
     assert_eq!(fs::read(&ini)?, b"preserve");
+    Ok(())
+}
+
+#[test]
+fn verified_receipt_enrolls_once_and_an_update_cannot_enroll_another_installation() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let config = tmp.path().join("profile");
+    let game = tmp.path().join("game");
+    fs::create_dir(&game)?;
+    let exe = executable(&game);
+    fs::write(&exe, b"previous proxy")?;
+    let old = observed(&game, &control())?;
+    let receipt = receipt_path(&config, &old);
+    preferences::save(
+        &receipt,
+        &Receipt {
+            version: "2.1.0".into(),
+            executable: old,
+        },
+    )?;
+    assert!(!enrolled_at(&game, &config)?);
+    assert_eq!(cached(&game, &config, &control())?, exe);
+    assert!(enrolled_at(&game, &config)?);
+    fs::remove_file(receipt)?;
+    fs::remove_file(&exe)?;
+    fs::write(&exe, b"self-updated proxy")?;
+    let offline = Control {
+        cancel: control().cancel,
+        progress: &|_, _| panic!("enrolled proxy must not be rehashed"),
+    };
+    assert_eq!(cached(&game, &config, &offline)?, exe);
+    assert!(!receipt_path(&config, &observed(&game, &control())?).exists());
+    let moved = tmp.path().join("moved");
+    fs::rename(&game, &moved)?;
+    fs::create_dir(&game)?;
+    fs::copy(executable(&moved), &exe)?;
+    for root in [&game, &moved] {
+        assert!(!enrolled_at(root, &config)?);
+        assert!(cached(root, &config, &control()).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn enrollment_never_allows_a_link_or_empty_executable() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let game = tmp.path().join("game");
+    let config = tmp.path().join("profile");
+    fs::create_dir(&game)?;
+    let (_, path) = enrollment(&config, &game)?;
+    opt_in::save(&path, &game, true)?;
+    let exe = executable(&game);
+    fs::write(&exe, [])?;
+    assert!(cached(&game, &config, &control()).is_err());
+    fs::write(&exe, b"updated")?;
+    let alias = tmp.path().join("alias");
+    fs::hard_link(&exe, &alias)?;
+    assert!(enrolled_at(&game, &config).is_err());
+    assert!(cached(&game, &config, &control()).is_err());
+    fs::remove_file(&exe)?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&alias, &exe)?;
+    #[cfg(windows)]
+    if std::os::windows::fs::symlink_file(&alias, &exe).is_err() {
+        return Ok(());
+    }
+    assert!(enrolled_at(&game, &config).is_err());
+    assert!(cached(&game, &config, &control()).is_err());
     Ok(())
 }
 

@@ -6,7 +6,7 @@ mod mac;
 use crate::titanium::fetch::Pace;
 use crate::{Control, fingerprint, space, transfers::Settings};
 use anyhow::{Context, Result, ensure};
-pub use latest::{check_version, managed, update};
+pub use latest::{check_version, enrolled, managed, update};
 use same_file::Handle;
 #[cfg(not(target_os = "macos"))]
 use std::io::{BufReader, Seek, SeekFrom};
@@ -85,9 +85,8 @@ fn regular(path: &Path, size: u64) -> Result<()> {
     Ok(())
 }
 
-/// Offline recognition of the stable proxy filename beside eqgame.exe.
-/// Missing files return None. Unknown binaries require online qualification
-/// via managed(). This function never downloads, installs or alters settings.
+/// Recognize the stable proxy filename offline. A matching old receipt can
+/// enroll this installation once. Never download or change proxy settings.
 pub fn existing(destination: &Path, control: &Control<'_>) -> Result<Option<PathBuf>> {
     require_supported()?;
     active(control)?;

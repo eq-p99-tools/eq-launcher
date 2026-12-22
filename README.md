@@ -199,14 +199,14 @@ Opening the launcher does not start a game scan, the proxy or the game.
 ### When an option is greyed out
 
 The launcher checks signed download lists at startup. Choose **More →
-Refresh download list** on Play to check again. MA Client, P99 Login Proxy, NinjaLooter,
-Internet Archive and Project 1999 files need an enabled entry for your system.
-Local ISOs, physical CDs and Titanium Client remain available independently.
+Refresh download list** on Play to check again. Downloads of MA Client,
+P99 Login Proxy, NinjaLooter, Internet Archive media and Project 1999 files
+need an enabled entry for your system. Local ISOs, physical CDs and Titanium
+Client remain available independently.
 
-If a saved client or proxy becomes unavailable, the launcher keeps your
-files and waits for you to choose another client or turn off the proxy.
-You can refresh again when the download returns. The standalone proxy
-manages its own updates after it starts.
+If MA Client becomes unavailable, your files are kept. Choose Titanium
+Client or refresh when the download returns. Utilities already verified
+in this game folder remain available even if their downloads disappear.
 
 ## Play and optional SSO
 
@@ -238,44 +238,30 @@ Verification and repair leave your own labels in `maps/player/` alone.
 
 ### Utilities on Play
 
-**NinjaLooter** is optional and starts unchecked. Select **Install NinjaLooter**
-when reviewing a new Titanium installation, or check **NinjaLooter** under
-**Utilities** on Play. The launcher installs it in the game folder under
-`NinjaLooter/NinjaLooter.exe` on Windows or `NinjaLooter/NinjaLooter.AppImage`
-on Linux. If utility setup fails, your game installation is still usable.
+Choose **Install** beside a utility under **Play → Utilities**. Once it
+shows **Installed**, use the arrow beside **Launch EQ** to open it.
+Installing a utility does not start it. Neither utility is required to
+play, and **Launch EQ** always starts your selected game client normally.
 
-Choose **Launch NinjaLooter** to open it separately, even while EQ is running.
-Unchecking it hides the button for this game folder. Its files, settings and
-running process stay untouched. Check it again to reuse the existing copy.
-NinjaLooter manages its own settings and updates. After a self-update the
-launcher needs a matching signed release to verify the changed program.
-Choose **More → Refresh download list** after the resource list is updated.
+- **Launch Proxy** starts P99 Login Proxy in the tray. Use its tray menu
+  to manage login, settings and updates, or to exit. The launcher does
+  not change your login settings or start or stop the proxy with EQ.
+- **Launch NinjaLooter** opens NinjaLooter separately, even during play.
 
-### P99 Login Proxy
+Closing the launcher leaves both utilities running.
 
-**Use P99 Login Proxy** installs the version selected by the
-[signed resource list](https://github.com/eq-p99-tools/eq-launcher-data/tree/main/resources)
-if absent. Look beside `eqgame.exe` for `P99LoginProxy.exe` on Windows,
+The launcher checks space, respects transfer limits and verifies initial
+downloads against the [signed resource list](https://github.com/eq-p99-tools/eq-launcher-data/tree/main/resources).
+Both utilities manage their own settings and updates. The launcher trusts
+subsequent updates in the same verified location, even before a new version
+appears in the list. Keep the game folder private to trusted users. A program
+replaced locally at the same path can look like a self-update.
+
+The proxy lives beside `eqgame.exe` as `P99LoginProxy.exe` on Windows,
 `P99LoginProxy.AppImage` on Linux or `P99 Login Proxy.app` on macOS.
-On macOS the proxy uses shared preferences and may ask for the game folder. The launcher checks free space,
-respects transfer limits and verifies downloads. It preserves existing
-files and verifies a changed proxy against the published release before
-starting it. A running proxy is reused. The proxy manages its own setup,
-login routing and updates. The launcher requests tray startup even on the
-first run. No saved proxy configuration is required. **Running** means
-the proxy is open. Check its tray menu for your sign-in status. MA Client's
-**Offline viewer** skips sign-in and does not use the proxy.
-
-Uncheck **Use P99 Login Proxy** to ask a compatible proxy started by this
-launcher session to quit through its normal tray cleanup. A standalone
-proxy or a proxy started by an earlier launcher session stays running.
-Use **Exit** from the tray for those copies and for older versions.
-
-**Launch EQ** starts the selected client and restarts the proxy if
-selected and no longer running. MA Client uses the loopback address from
-`eqhost.txt` for proxy login. If the proxy is configured to start EQ
-itself, let it do so. Closing the launcher leaves both programs running.
-Keep the game folder trusted and close the game before modifying files.
+The Mac proxy uses shared preferences and may ask for the game folder.
+NinjaLooter lives in `NinjaLooter/NinjaLooter.exe` on Windows or
+`NinjaLooter/NinjaLooter.AppImage` on Linux.
 
 ## Check or repair an existing installation
 
@@ -312,9 +298,8 @@ Keep the game folder trusted and close the game before modifying files.
    checks cached files against the newly approved list and downloads
    incomplete or outdated files again.
 
-**Applications** lists installed versions separately. Close the program
-and choose **Update** to install a newer verified P99 Login Proxy or
-launcher-managed MA Client. Use **Check again** if offered after a failed
+**Applications** shows the MA Client version separately. Close MA Client
+and choose **Update** to install a newer launcher-managed version. Use **Check again** if offered after a failed
 check. Update local MA Client executables manually. Game file repair
 leaves these programs alone.
 

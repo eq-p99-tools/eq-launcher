@@ -1,7 +1,8 @@
-//! NinjaLooter owns its settings and self-update. The launcher installs once
-//! and checks each executable against trusted state outside the game folder.
+//! NinjaLooter owns its settings and updates. Verify the initial executable
+//! once, then trust updates in that exact game and utility directory pair.
 use crate::{
     Control, Fingerprint, fingerprint,
+    installation::opt_in,
     preferences::{self, Preference},
     proxy_install::{Asset, copy_verified},
     repair::Root,
@@ -70,7 +71,7 @@ fn budget(folder: &Path, config: &Path, size: u64) -> Result<()> {
     while !base.try_exists()? {
         base = base.parent().context("Missing settings volume")?;
     }
-    for bytes in [0, 0, Receipt::MAX_BYTES] {
+    for bytes in [0, 0, Receipt::MAX_BYTES, 0, 1024] {
         plan.additions.push(space::Allocation {
             directory: base.to_owned(),
             bytes,
@@ -190,25 +191,69 @@ fn observed(exe: &Path, control: &Control<'_>) -> Result<Fingerprint> {
     Ok(digest)
 }
 
+// The preference key identifies the utility directory and platform. The
+// preference value binds it to this game directory. Both identities include
+// canonical location, volume, file ID and birth time. The UI opt-in lives in
+// a different file and never grants or revokes trust in the installation.
+fn enrollment(config: &Path, folder: &Root) -> Result<PathBuf> {
+    let (_, location, directory) = preferences::identity(&folder.path)?;
+    folder.check()?;
+    let key = crate::trust::sha256(format!("{location}:{directory}:{EXE}").as_bytes());
+    Ok(config
+        .join("ninjalooter-installations")
+        .join(format!("{key}.json")))
+}
+
+fn enroll(game: &Root, folder: &Root, path: &Path, control: &Control<'_>) -> Result<()> {
+    game.check()?;
+    folder.check()?;
+    regular(&folder.path.join(EXE))?;
+    active(control)?;
+    opt_in::save(path, &game.path, true)?;
+    game.check()?;
+    folder.check()
+}
+
+/// Check local trust when the download list is unavailable. A prior verified
+/// receipt can enroll an existing installation offline on its first use.
+pub fn enrolled(root: &Path) -> Result<bool> {
+    let control = Control {
+        cancel: &std::sync::atomic::AtomicBool::new(false),
+        progress: &|_, _| {},
+    };
+    Ok(verify_existing(root, &crate::config_dir()?, &control, || Ok(None))?.is_some())
+}
+
 fn verify_existing(
     root: &Path,
     config: &Path,
     control: &Control<'_>,
-    release: impl FnOnce() -> Result<(String, Resource)>,
+    release: impl FnOnce() -> Result<Option<(String, Resource)>>,
 ) -> Result<Option<PathBuf>> {
     active(control)?;
     let Some(exe) = existing(root)? else {
         return Ok(None);
     };
+    let game = game(root)?;
     let folder = Root::open(&root.join(FOLDER))?;
+    let trust = enrollment(config, &folder)?;
+    if opt_in::load(&trust, &game.path)? == Some(true) {
+        game.check()?;
+        folder.check()?;
+        regular(&exe)?;
+        active(control)?;
+        return Ok(Some(exe));
+    }
     let digest = observed(&exe, control)?;
     let path = receipt(config, &digest);
-    if let Some(saved) = preferences::load::<Receipt>(&path)? {
+    if let Some(saved) = preferences::read_settings::<Receipt>(&path, &game)? {
         ensure!(saved.executable == digest, "Invalid NinjaLooter receipt.");
     } else {
-        // A self-update may change the hash. A filename, local settings or
-        // self-reported version alone can never authorize a new binary.
-        let (version, package) = release().context("Cannot verify this NinjaLooter release.")?;
+        let Some((version, package)) =
+            release().context("Cannot verify this NinjaLooter release.")?
+        else {
+            return Ok(None);
+        };
         ensure!(
             package.executable_sha256.as_ref() == Some(&digest.sha256),
             "NinjaLooter differs from the signed release. Existing files were preserved."
@@ -227,8 +272,7 @@ fn verify_existing(
             },
         )?;
     }
-    folder.check()?;
-    active(control)?;
+    enroll(&game, &folder, &trust, control)?;
     Ok(Some(exe))
 }
 
@@ -299,7 +343,7 @@ impl Install<'_> {
             control,
         } = self;
         let game = game(root)?;
-        if let Some(path) = verify_existing(root, config, control, &release)? {
+        if let Some(path) = verify_existing(root, config, control, || release().map(Some))? {
             game.check()?;
             return Ok(path);
         }
@@ -319,6 +363,9 @@ impl Install<'_> {
             fs::create_dir(&folder)?;
         }
         let destination = Root::open(&space::existing_directory(&folder)?)?;
+        let trust = enrollment(config, &destination)?;
+        // Also ensure settings are outside the game before downloading.
+        opt_in::load(&trust, &game.path)?;
         let exe = folder.join(EXE);
         ensure!(
             !present(&exe)?,
@@ -382,6 +429,7 @@ impl Install<'_> {
                 executable: digest,
             },
         )?;
+        enroll(&game, &destination, &trust, control)?;
         Ok(exe)
     }
 }
@@ -408,7 +456,7 @@ fn command(exe: &Path) -> Result<std::process::Command> {
     Ok(cmd)
 }
 
-/// Worker-only. Requalify self-updates against the signed release if needed.
+/// Worker-only. Only a previously unknown installation needs the release feed.
 /// Never install here. Closing the launcher leaves NinjaLooter running.
 pub fn launch(root: &Path, control: &Control<'_>) -> Result<()> {
     active(control)?;
@@ -424,7 +472,7 @@ pub fn launch(root: &Path, control: &Control<'_>) -> Result<()> {
     }
     let image = same_file::Handle::from_file(options.open(&installed)?)?;
     let exe = verify_existing(root, &crate::config_dir()?, control, || {
-        crate::resources::ninjalooter(control)
+        crate::resources::ninjalooter(control).map(Some)
     })?
     .context("Install NinjaLooter first.")?;
     let mut cmd = command(&exe)?;
