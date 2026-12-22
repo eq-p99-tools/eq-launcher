@@ -1,0 +1,4 @@
+- Set up Titanium from Internet Archive, local ISOs or CDs, or open an existing installation.
+- Verify game files, review differences and approve a repair while keeping your own edits.
+- Install maps, graphics packs and UI skins. Switch Titanium maps and graphics back to the originals without downloading them again.
+- Choose Titanium or MA Client on Play. Install NinjaLooter and P99 Login Proxy separately, then use the arrow beside **Launch EQ** to open them.

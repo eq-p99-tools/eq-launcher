@@ -19,7 +19,7 @@ jobs:
     permissions:
       actions: read
       contents: read
-    uses: eq-p99-tools/release-workflows/.github/workflows/validate.yml@9fcf8eec392f8eac216467157c7f96d144c7dd6b
+    uses: eq-p99-tools/release-workflows/.github/workflows/validate.yml@d131c1041639f9f50cd7aabe7edf6bf1f9b57b00
     with:
       app: launcher
 
@@ -144,7 +144,7 @@ jobs:
           $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
           if ($hash -cne $env:EXPECTED) { throw 'Unsigned executable changed' }
       - name: Sign the Windows executable
-        uses: eq-p99-tools/release-workflows/actions/sign-windows@9fcf8eec392f8eac216467157c7f96d144c7dd6b
+        uses: eq-p99-tools/release-workflows/actions/sign-windows@d131c1041639f9f50cd7aabe7edf6bf1f9b57b00
         with:
           path: ${{ runner.temp }}/unsigned/eq-launcher.exe
         env:
@@ -247,7 +247,7 @@ jobs:
           mkdir -p "$PWD/out"
           bash tools/package_dmg.sh prepare "$arm/bin/eq-launcher" "$intel/bin/eq-launcher" "$RUNNER_TEMP/eq-volume"
       - name: Sign, notarize and staple the universal image
-        uses: eq-p99-tools/release-workflows/actions/sign-macos@9fcf8eec392f8eac216467157c7f96d144c7dd6b
+        uses: eq-p99-tools/release-workflows/actions/sign-macos@d131c1041639f9f50cd7aabe7edf6bf1f9b57b00
         with:
           volume-directory: ${{ runner.temp }}/eq-volume
           app-path: ${{ runner.temp }}/eq-volume/EQ Launcher.app
@@ -286,7 +286,7 @@ jobs:
       actions: read
       id-token: write
       attestations: write
-    uses: eq-p99-tools/release-workflows/.github/workflows/draft.yml@9fcf8eec392f8eac216467157c7f96d144c7dd6b
+    uses: eq-p99-tools/release-workflows/.github/workflows/draft.yml@d131c1041639f9f50cd7aabe7edf6bf1f9b57b00
     with:
       app: launcher
       include-macos: ${{ vars.ENABLE_MACOS == 'true' }}

@@ -11,8 +11,9 @@ before running CI and tagging. That makes both Mac builds, signing and
 notarization mandatory for the draft. Leave the variable unset or set it
 to `false` to omit the DMG. Keep the setting unchanged throughout the run.
 
-1. Update the workspace version, lockfile and
-   [release notes](DRAFT.md) together. Verify the signed data expiry
+1. Update the workspace version and lockfile. Review the
+   [release notes](../changelog.d/README.md) and [installation instructions](RELEASE_FOOTER.md).
+   The shared action builds the description from the tagged revision. Verify the signed data expiry
    dates and notices. Push a new protected `vX.Y.Z` or `vX.Y.Z-rc.N` tag
    matching the version on a reviewed main commit with passing CI.
 2. The workflow checks the selected revision and builds from the lockfile
