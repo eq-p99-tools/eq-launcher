@@ -91,10 +91,11 @@ impl Catalog {
         if let Some(client) = &mut self.client {
             let id = &self.options[index].id;
             client.touched.insert(id.clone());
-            if let Some(found) = &mut client.detected {
-                found.selected.remove(id);
-            }
         }
+    }
+
+    pub(super) fn explicit(&self, id: &str) -> bool {
+        self.client.as_ref().is_some_and(|c| c.touched.contains(id))
     }
 
     pub(super) fn needs_detection(&self) -> bool {

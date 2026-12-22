@@ -391,14 +391,15 @@ impl Catalog {
                         };
                         // Let the wrapping row allocate a whole checkbox, including
                         // its label. A nested UI can inherit only a few spare pixels.
-                        let detected = enabled
-                            && self
-                                .detected()
-                                .is_some_and(|d| d.selected.contains(&item.id));
+                        let found = self
+                            .detected()
+                            .is_some_and(|d| d.selected.contains(&item.id));
+                        let detected = enabled && found && !self.explicit(&item.id);
                         let response = if single {
                             ui.radio(enabled, name)
                         } else {
-                            show_detection_hint |= detected;
+                            // Keep the row in place when the last dash is cleared.
+                            show_detection_hint |= found;
                             ui.add(egui::Checkbox::new(&mut enabled, name).indeterminate(detected))
                         };
                         let response = response.on_hover_ui(|ui| {
@@ -444,7 +445,7 @@ impl Catalog {
             field(ui, "", |ui| {
                 ui.colored_label(
                     MUTED,
-                    "A dash means we found this pack. It’s included until you turn it off.",
+                    "A dash means detected. Both dashes and checkmarks include a pack in the scan.",
                 )
             });
         }

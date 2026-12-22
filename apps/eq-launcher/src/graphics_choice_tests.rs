@@ -312,6 +312,7 @@ fn detecting_loose_files_never_requests_a_switch_or_repairs_the_cache() -> Resul
             .any(|f| f.kind == Kind::Map)
     );
     assert!(catalog.detected().unwrap().selected.contains("two"));
+    assert!(!catalog.explicit("two"));
     let out = frame(&mut catalog, &ctx, vec![]);
     assert!(out.shapes.iter().any(|shape| matches!(&shape.shape,
         egui::Shape::Text(t) if t.galley.text().contains("A dash means"))));
@@ -319,12 +320,15 @@ fn detecting_loose_files_never_requests_a_switch_or_repairs_the_cache() -> Resul
     catalog.bind_client(root.path(), false);
     assert!(!catalog.needs_detection() && !catalog.extras.contains("two"));
     click(&mut catalog, &ctx, "Second skin");
-    assert!(
-        catalog.extras.contains("two") && !catalog.detected().unwrap().selected.contains("two")
-    );
+    assert!(catalog.extras.contains("two") && catalog.explicit("two"));
     let out = frame(&mut catalog, &ctx, vec![]);
-    assert!(!out.shapes.iter().any(|shape| matches!(&shape.shape,
+    assert!(out.shapes.iter().any(|shape| matches!(&shape.shape,
         egui::Shape::Text(t) if t.galley.text().contains("A dash means"))));
+    for enabled in [false, true] {
+        click(&mut catalog, &ctx, "Second skin");
+        assert_eq!(catalog.extras.contains("two"), enabled);
+        assert!(catalog.explicit("two"));
+    }
     click(&mut catalog, &ctx, "Routes");
     assert_eq!(catalog.activation().maps, Some(Some("routes".into())));
     assert!(
