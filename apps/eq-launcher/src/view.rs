@@ -358,7 +358,7 @@ fn download_details(ui: &mut Ui, preview: &crate::https_packs::Preview) {
                     continue;
                 }
                 let count = group.indices.len();
-                egui::CollapsingHeader::new(file_group(format!("{} ({count} files)", group.label)))
+                egui::CollapsingHeader::new(file_group(group.title()))
                     .id_salt(("planned files", &first.component))
                     .show(ui, |ui| {
                         review_files(ui, &first.component, count, |i| path(group.indices[i]));

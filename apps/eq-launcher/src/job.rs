@@ -336,6 +336,13 @@ impl Job {
                     bundle.as_ref(),
                     control,
                 );
+                if let Some(report) = outcome.report() {
+                    let labels = bundle
+                        .as_ref()
+                        .and_then(|b| eq_install::manifest::component_labels(b.manifest()).ok())
+                        .unwrap_or_default();
+                    review.group_files(report, &labels);
+                }
                 review.verified = verified;
                 review
             });

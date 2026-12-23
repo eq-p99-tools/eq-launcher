@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod brand;
+mod file_groups;
 mod https_packs;
 mod install;
 mod job;

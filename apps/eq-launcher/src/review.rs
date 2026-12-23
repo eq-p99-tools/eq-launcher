@@ -1,4 +1,5 @@
 //! Local overrides change the review list, never the scanner's evidence.
+use crate::file_groups::{FileGroup, file_groups};
 use crate::view::{BUTTON_HEIGHT, GOLD, MINT, MUTED, choice, primary, state};
 use anyhow::{Context, Result};
 use eframe::egui::{self, RichText, Ui};
@@ -34,6 +35,24 @@ enum Tab {
     Verified,
 }
 
+#[derive(Clone, Copy)]
+enum Row {
+    File(usize),
+    Group(usize),
+}
+
+enum GroupKind {
+    Install,
+    Missing,
+    Edits(Tab),
+}
+
+struct ScanGroup {
+    files: FileGroup,
+    expanded: bool,
+    kind: GroupKind,
+}
+
 pub struct Review {
     pub verified: Option<std::sync::Arc<eq_install::repair::torrent::VerifiedFiles>>,
     rules: Result<Rules>,
@@ -41,6 +60,8 @@ pub struct Review {
     replaceable: BTreeSet<String>,
     previous: BTreeMap<String, Vec<(u64, String)>>,
     expected: BTreeMap<String, Entry>,
+    groups: Vec<ScanGroup>,
+    membership: Vec<Option<usize>>,
     indices: BTreeSet<usize>,
     tab: Tab,
     message: Option<String>,
@@ -53,6 +74,8 @@ impl Review {
             repairable: BTreeSet::new(),
             replaceable: BTreeSet::new(),
             previous: BTreeMap::new(),
+            groups: Vec::new(),
+            membership: Vec::new(),
             rules: config.and_then(|path| Rules::load(&path, root, &selection)),
             expected: selection
                 .files
@@ -121,6 +144,100 @@ impl Review {
         }
     }
 
+    // Keep edited files out of missing-pack groups even in the same folder.
+    pub fn group_files(&mut self, report: &Report, labels: &BTreeMap<String, String>) {
+        let missing = report.findings.iter().enumerate().filter_map(|(i, f)| {
+            if f.state != State::Missing {
+                return None;
+            }
+            self.expected.get(&f.path).map(|entry| (i, entry))
+        });
+        self.groups.clear();
+        for files in file_groups(missing, labels) {
+            if files.indices.len() < 2 {
+                continue;
+            }
+            let installable = files
+                .indices
+                .iter()
+                .all(|&i| self.repairable.contains(&report.findings[i].path));
+            self.groups.push(ScanGroup {
+                files,
+                expanded: false,
+                kind: if installable {
+                    GroupKind::Install
+                } else {
+                    GroupKind::Missing
+                },
+            });
+        }
+        self.group_edits(report);
+    }
+
+    // Rebuild after an ignore or undo. No folder rule is persisted. Each
+    // selected file must still pass the normal exact-fingerprint checks.
+    fn group_edits(&mut self, report: &Report) {
+        self.groups
+            .retain(|g| !matches!(g.kind, GroupKind::Edits(_)));
+        let mut folders = BTreeMap::<(&str, bool), Vec<usize>>::new();
+        for (i, f) in report.findings.iter().enumerate() {
+            if matches!(
+                f.state,
+                State::HashMismatch | State::SizeMismatch | State::Customized
+            ) && f.actual.is_some()
+                && let Some((folder, _)) = f.path.rsplit_once('/')
+            {
+                folders
+                    .entry((folder, self.ignored(f)))
+                    .or_default()
+                    .push(i);
+            }
+        }
+        for ((folder, ignored), indices) in folders {
+            if indices.len() > 1 {
+                self.groups.push(ScanGroup {
+                    files: FileGroup {
+                        label: folder.into(),
+                        indices,
+                    },
+                    expanded: false,
+                    kind: GroupKind::Edits(if ignored {
+                        Tab::Allowed
+                    } else {
+                        Tab::Differences
+                    }),
+                });
+            }
+        }
+        self.membership = vec![None; report.findings.len()];
+        for (index, group) in self.groups.iter().enumerate() {
+            for &i in &group.files.indices {
+                self.membership[i] = Some(index);
+            }
+        }
+    }
+
+    fn visible_rows(&self, indices: Vec<usize>) -> Vec<Row> {
+        if self.tab == Tab::Verified || self.groups.is_empty() {
+            return indices.into_iter().map(Row::File).collect();
+        }
+        let mut visible = Vec::new();
+        for i in indices {
+            let Some(&Some(group)) = self.membership.get(i) else {
+                visible.push(Row::File(i));
+                continue;
+            };
+            let item = &self.groups[group];
+            if item.files.indices[0] == i {
+                visible.push(Row::Group(group));
+                if item.expanded {
+                    visible.extend(item.files.indices.iter().copied().map(Row::File));
+                }
+            }
+        }
+        visible
+    }
+
     fn repair_counts(&self, differences: &[usize], report: &Report) -> (usize, usize) {
         let mut standard = 0;
         let mut edited = 0;
@@ -182,6 +299,7 @@ impl Review {
             .as_mut()
             .map_err(|e| anyhow::anyhow!("{e:#}"))?
             .set(&files, allow)?;
+        self.group_edits(report);
         self.indices.clear();
         self.message = None;
         Ok(())
@@ -278,11 +396,11 @@ impl Review {
                 }
             }
         });
-        let rows = match self.tab {
+        let rows = self.visible_rows(match self.tab {
             Tab::Differences => different,
             Tab::Allowed => ignored,
             Tab::Verified => verified,
-        };
+        });
         let can_select = self.rules.is_ok()
             && match self.tab {
                 Tab::Differences => modified > 0,
@@ -356,9 +474,26 @@ impl Review {
                     .auto_shrink([false, true])
                     .max_height(available)
                     .show_rows(ui, row_height, rows.len(), |ui, range| {
-                        for &index in &rows[range] {
-                            let finding = &report.findings[index];
-                            ui.push_id(index, |ui| self.row(ui, index, finding, can_select));
+                        for &row in &rows[range] {
+                            match row {
+                                Row::File(index) => {
+                                    let finding = &report.findings[index];
+                                    let child = self.membership.get(index).is_some_and(Option::is_some);
+                                    ui.push_id(index, |ui| {
+                                        if child {
+                                            ui.horizontal(|ui| {
+                                                ui.add_space(26.);
+                                                self.row(ui, index, finding, can_select);
+                                            });
+                                        } else {
+                                            self.row(ui, index, finding, can_select);
+                                        }
+                                    });
+                                }
+                                Row::Group(index) => {
+                                    ui.push_id(("group", self.tab, index), |ui| self.groups[index].draw(ui, can_select, &mut self.indices));
+                                }
+                            }
                         }
                     });
             },
@@ -398,5 +533,71 @@ impl Review {
             return false;
         }
         preview
+    }
+}
+
+impl ScanGroup {
+    fn draw(&mut self, ui: &mut Ui, can_select: bool, selected: &mut BTreeSet<usize>) {
+        ui.horizontal(|ui| {
+            let height = ui.spacing().interact_size.y;
+            ui.set_height(height);
+            if matches!(self.kind, GroupKind::Edits(_)) && can_select {
+                let indices = &self.files.indices;
+                let count = indices.iter().filter(|i| selected.contains(i)).count();
+                let mut all = count == indices.len();
+                let mixed = count > 0 && !all;
+                ui.allocate_ui(egui::vec2(26., height), |ui| {
+                    ui.set_width(26.);
+                    if ui.add(egui::Checkbox::new(&mut all, "").indeterminate(mixed))
+                        .on_hover_text(format!("Select the {} listed edits in this folder. Future changes will still be checked.", indices.len()))
+                        .changed() {
+                        if all {
+                            selected.extend(indices.iter().copied());
+                        } else {
+                            for i in indices { selected.remove(i); }
+                        }
+                    }
+                });
+            }
+            let width = (ui.available_width() - 104. - ui.spacing().item_spacing.x).max(0.);
+            let (rect, response) =
+                ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+            let title = self.files.title();
+            response
+                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &title));
+            if response.clicked() {
+                self.expanded = !self.expanded;
+                ui.ctx().request_repaint();
+            }
+            if response.hovered() || response.has_focus() {
+                ui.painter()
+                    .rect_filled(rect, 4., ui.visuals().widgets.hovered.bg_fill);
+            }
+            let mut icon = response.clone();
+            icon.rect = egui::Rect::from_center_size(
+                egui::pos2(rect.left() + 10., rect.center().y),
+                egui::vec2(16., 16.),
+            );
+            egui::collapsing_header::paint_default_icon(ui, f32::from(self.expanded), &icon);
+            let mut label = rect;
+            label.min.x += 26.;
+            let text = ui.painter().layout_no_wrap(
+                title.clone(),
+                egui::TextStyle::Body.resolve(ui.style()),
+                MINT,
+            );
+            if text.size().x > label.width() {
+                response.on_hover_text(title);
+            }
+            let pos = label.left_center() - egui::vec2(0., text.size().y * 0.5);
+            ui.painter().with_clip_rect(label).galley(pos, text, MINT);
+            let (color, label) = match self.kind {
+                GroupKind::Install => (MINT, "To install"),
+                GroupKind::Missing => (GOLD, "Missing"),
+                GroupKind::Edits(Tab::Allowed) => (MUTED, "Ignored"),
+                GroupKind::Edits(_) => (GOLD, "Modified"),
+            };
+            ui.colored_label(color, label);
+        });
     }
 }

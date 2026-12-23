@@ -1,0 +1,5 @@
+fixes:
+  - |
+    Scan results group missing files by pack and edits by folder. Expand
+    a group to see its files, or select a folder to ignore its current
+    edits together. New changes still show up on the next scan.

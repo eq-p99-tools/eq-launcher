@@ -3,6 +3,226 @@ use eq_install::{Control, manifest, repair, scan};
 use std::fs;
 
 #[test]
+fn large_missing_pack_expands_without_hiding_edits_or_changing_the_review() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut selection = manifest::resolve(
+        include_bytes!("../../../../fixtures/demo.json"),
+        "classic",
+        &[],
+    )?;
+    let mut report = Report {
+        revision: selection.revision.clone(),
+        findings: vec![],
+    };
+    let mut add = |component: &str, path: String, state: State| {
+        selection.files.push(Entry {
+            component: component.into(),
+            path: path.clone(),
+            kind: eq_install::Kind::Map,
+            size: 7,
+            sha256: "a".repeat(64),
+        });
+        report.findings.push(Finding {
+            path,
+            state,
+            actual: (state == State::HashMismatch).then(|| eq_install::Fingerprint {
+                size: 7,
+                sha256: "b".repeat(64),
+            }),
+        });
+    };
+    add("stock", "maps/grobb_1.txt".into(), State::HashMismatch);
+    for i in 0..1868 {
+        add(
+            "maps",
+            format!("maps/packs/example/zone{i}.txt"),
+            State::Missing,
+        );
+    }
+    add(
+        "maps",
+        "maps/packs/example/edit.txt".into(),
+        State::HashMismatch,
+    );
+    add(
+        "maps",
+        "maps/packs/example/locked.txt".into(),
+        State::Unreadable,
+    );
+    add("other", "maps/single.txt".into(), State::Missing);
+    let mut review = Review::load(Ok(root.path().join("rules.json")), root.path(), selection);
+    review
+        .repairable
+        .extend(report.findings[1..=1868].iter().map(|f| f.path.clone()));
+    review.group_files(
+        &report,
+        &BTreeMap::from([("maps".into(), "Example maps".into())]),
+    );
+
+    let mut frame = scan_frames(&mut review, &report);
+    let title = "Example maps (1868 files)";
+    let first = "maps/packs/example/zone0.txt";
+    frame(vec![]);
+    let closed = frame(vec![]);
+    assert!(!closed.contains_key(first));
+    assert!(closed.contains_key("maps/grobb_1.txt"));
+    assert!(closed.contains_key("maps/packs/example/edit.txt"));
+    assert!(closed.contains_key("maps/packs/example/locked.txt"));
+    assert!(closed.contains_key("maps/single.txt"));
+    assert!(closed[title].right() < closed["To install"].left());
+    assert!(
+        closed["To install"]
+            .y_range()
+            .contains(closed[title].center().y)
+    );
+    assert!(closed.contains_key("Review changes (1868)"));
+    frame(click(closed[title].center()));
+    let open = frame(vec![]);
+    assert!(
+        open.contains_key(first),
+        "collapsed {closed:?}, expanded {open:?}"
+    );
+    assert!(open[title].bottom() < open[first].top());
+    assert!(open.contains_key("Review changes (1868)"));
+    assert!(!open.contains_key("maps/packs/example/zone1867.txt"));
+    frame(click(open[title].center()));
+    assert!(!frame(vec![]).contains_key(first));
+    Ok(())
+}
+
+fn scan_frames<'a>(
+    review: &'a mut Review,
+    report: &'a Report,
+) -> impl FnMut(Vec<egui::Event>) -> BTreeMap<String, egui::Rect> + 'a {
+    let ctx = egui::Context::default();
+    crate::view::theme(&ctx);
+    move |events| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(770., 310.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                review.draw(ui, report, &mut false, true, false);
+            },
+        );
+        out.textures_delta.clear();
+        out.shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                egui::Shape::Text(t) if s.clip_rect.intersects(t.visual_bounding_rect()) => {
+                    Some((t.galley.text().to_owned(), t.visual_bounding_rect()))
+                }
+                _ => None,
+            })
+            .collect::<BTreeMap<_, _>>()
+    }
+}
+
+fn click(pos: egui::Pos2) -> Vec<egui::Event> {
+    let mut events = vec![egui::Event::PointerMoved(pos)];
+    events.extend([true, false].map(|pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }));
+    events
+}
+
+#[test]
+fn folder_selection_ignores_only_the_current_edits_and_can_be_undone() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("install");
+    let config = temp.path().join("settings/allowed-files.json");
+    fs::create_dir_all(root.join("custom/theme/nested"))?;
+    let mut selection = manifest::resolve(
+        include_bytes!("../../../../fixtures/demo.json"),
+        "classic",
+        &[],
+    )?;
+    selection.files.clear();
+    for path in (0..80).map(|i| format!("custom/theme/file{i}.txt")).chain([
+        "custom/theme/nested/file.txt".into(),
+        "custom/theme/missing.txt".into(),
+        "root.txt".into(),
+    ]) {
+        if !path.ends_with("missing.txt") {
+            fs::write(root.join(&path), "changed")?;
+        }
+        selection.files.push(Entry {
+            component: "example".into(),
+            path,
+            kind: eq_install::Kind::Skin,
+            size: 7,
+            sha256: "a".repeat(64),
+        });
+    }
+    let scan = || {
+        scan::inspect(
+            &root,
+            &selection,
+            &Control {
+                cancel: &false.into(),
+                progress: &|_, _| {},
+            },
+        )
+    };
+    let reload = || Review::load(Ok(config.clone()), &root, selection.clone());
+    let report = scan()?;
+    let mut review = reload();
+    review.group_files(&report, &BTreeMap::new());
+    let title = "custom/theme (80 files)";
+    let checkbox = |rect: egui::Rect| click(rect.left_center() - egui::vec2(54., 0.));
+    {
+        let mut frame = scan_frames(&mut review, &report);
+        frame(vec![]);
+        let closed = frame(vec![]);
+        assert!(closed.contains_key("custom/theme/nested/file.txt"));
+        assert!(closed.contains_key("custom/theme/missing.txt"));
+        frame(checkbox(closed[title]));
+        let selected = frame(vec![]);
+        assert!(
+            selected.contains_key("Ignore selected (80)"),
+            "{selected:?}"
+        );
+        frame(click(selected[title].center()));
+        let open = frame(vec![]);
+        let child = open["custom/theme/file0.txt"];
+        frame(click(child.left_center() - egui::vec2(28., 0.)));
+        assert!(frame(vec![]).contains_key("Ignore selected (79)"));
+        frame(checkbox(open[title]));
+        let all = frame(vec![]);
+        frame(click(all["Ignore selected (80)"].center()));
+    }
+    let mut restored = reload();
+    let count = |review: &Review, report: &Report| {
+        report.findings.iter().filter(|f| review.ignored(f)).count()
+    };
+    assert_eq!(count(&restored, &report), 80);
+    fs::write(root.join("custom/theme/file0.txt"), "CHANGED")?;
+    fs::write(root.join("custom/theme/missing.txt"), "new")?;
+    let next = scan()?;
+    assert_eq!(count(&restored, &next), 79);
+    restored.group_files(&next, &BTreeMap::new());
+    restored.tab = Tab::Allowed;
+    {
+        let mut frame = scan_frames(&mut restored, &next);
+        frame(vec![]);
+        let ignored = frame(vec![]);
+        frame(checkbox(ignored["custom/theme (79 files)"]));
+        let all = frame(vec![]);
+        frame(click(all["Stop ignoring (79)"].center()));
+    }
+    assert_eq!(count(&reload(), &next), 0);
+    Ok(())
+}
+
+#[test]
 fn scan_status_leaves_room_for_the_expanded_scrollbar() -> Result<()> {
     use egui::{Pos2, Rect, Shape, vec2};
 

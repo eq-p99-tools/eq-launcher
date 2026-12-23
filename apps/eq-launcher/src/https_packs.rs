@@ -1,4 +1,5 @@
 //! One approved selection, private stage and verified install for both download sources.
+use crate::file_groups::{FileGroup, file_groups};
 use crate::torrents::Bundle;
 use anyhow::{Context, Result, ensure};
 use eq_install::{
@@ -30,30 +31,6 @@ pub struct Preview {
     base: PathBuf,
     budgets: Vec<VolumeBudget>,
     space_error: Option<String>,
-}
-
-/// Index the approved destinations once, across both download methods.
-/// Keep the plan's order within each component and leave the plan untouched.
-#[derive(Debug)]
-pub struct FileGroup {
-    pub label: String,
-    pub indices: Vec<usize>,
-}
-
-fn file_groups(files: &[Entry], labels: &BTreeMap<String, String>) -> Vec<FileGroup> {
-    let mut groups = BTreeMap::<&str, Vec<usize>>::new();
-    for (index, file) in files.iter().enumerate() {
-        groups.entry(&file.component).or_default().push(index);
-    }
-    let mut groups: Vec<_> = groups
-        .into_iter()
-        .map(|(id, indices)| FileGroup {
-            label: labels.get(id).map_or_else(|| id.to_owned(), Clone::clone),
-            indices,
-        })
-        .collect();
-    groups.sort_by(|a, b| a.label.cmp(&b.label));
-    groups
 }
 
 #[derive(Debug)]
@@ -505,7 +482,7 @@ impl Preview {
             .cloned()
             .collect();
         let labels = manifest::component_labels(bundle.manifest())?;
-        let file_groups = file_groups(plan.additions(), &labels);
+        let file_groups = file_groups(plan.additions().iter().enumerate(), &labels);
         let torrent_downloads = Bundle::summary(release, &torrent_files, &labels)?;
         let download_bytes = downloads
             .iter()
@@ -956,7 +933,7 @@ mod tests {
                 }
             })
             .collect();
-        let groups = file_groups(&files, &labels);
+        let groups = file_groups(files.iter().enumerate(), &labels);
         assert_eq!(groups.len(), 2);
         for (start, group) in groups.iter().enumerate() {
             assert_eq!(group.label, "Example");
