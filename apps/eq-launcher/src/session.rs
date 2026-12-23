@@ -107,7 +107,7 @@ impl Session {
     fn unavailable_selection(&self) -> Option<&'static str> {
         if self.native.is_some() && !self.downloads.ma {
             Some(
-                "MA Client is unavailable. Select Titanium Client or use More → Refresh download list.",
+                "MA Client is unavailable. Select Titanium Client or open More and choose Refresh download list.",
             )
         } else {
             None
@@ -362,8 +362,9 @@ impl Session {
             Action::Stay | Action::Close => (),
             Action::Unavailable => {
                 self.downloads.ma = false;
-                self.message =
-                    Some("MA Client is unavailable. Use More → Refresh download list.".into());
+                self.message = Some(
+                    "MA Client is unavailable. Open More and choose Refresh download list.".into(),
+                );
             }
             Action::Error(message) => self.message = Some(message),
             Action::Select(path, managed) => self.select_ma(ClientSelection::Local(path, managed)),

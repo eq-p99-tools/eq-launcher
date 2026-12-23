@@ -232,7 +232,7 @@ impl Sharing {
                 ui.checkbox(&mut choice, RichText::new("Share files while the launcher is open").strong().color(MINT));
                 ui.label("Seeding uploads verified game files from this installation to other players.");
                 if initial {
-                    ui.colored_label(MUTED, "Choose Not now to leave sharing off. You can change this later under More → Seeding.");
+                    ui.colored_label(MUTED, "Choose Not now to leave sharing off. To change this later, open More and select Seeding.");
                 } else {
                     short_path(ui, &self.root);
                     ui.label(&self.status);
