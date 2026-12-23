@@ -60,7 +60,7 @@ pub(super) fn single_link(path: &Path) -> Result<()> {
     Ok(())
 }
 
-const RESERVED: &[&str] = &["original", "switch.lock", "switch.json"];
+const RESERVED: &[&str] = &["original", "composed", "switch.lock", "switch.json"];
 
 fn names_in(path: &Path, reserved: &[&str], archives: bool) -> Result<HashSet<String>> {
     let mut names = HashSet::new();
@@ -98,13 +98,18 @@ const RECEIPT: &str = ".eq-launcher-graphics/last-pack.json";
 struct Receipt {
     version: u8,
     pack: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    overlays: Vec<String>,
 }
 
 impl preferences::Preference for Receipt {
-    const MAX_BYTES: u64 = 1024;
+    const MAX_BYTES: u64 = 16384;
 
     fn validate(&self) -> Result<()> {
         ensure!(self.version == 1, "Unknown graphics receipt");
+        for id in &self.overlays {
+            packs::validate_pack_id(id)?;
+        }
         if let Some(id) = &self.pack {
             packs::validate_pack_id(id)?;
         }
@@ -123,18 +128,47 @@ pub fn active_pack(root: &Path) -> Result<Option<String>> {
     Ok(preferences::load::<Receipt>(&target.path.join(RECEIPT))?.and_then(|r| r.pack))
 }
 
+pub fn active_overlays(root: &Path) -> Result<Vec<String>> {
+    let target = Root::open(root)?;
+    if size(&target, &journal::internal(RECEIPT))?.is_none() || Journal::read(&target)?.is_some() {
+        return Ok(vec![]);
+    }
+    Ok(preferences::load::<Receipt>(&target.path.join(RECEIPT))?
+        .map(|r| r.overlays)
+        .unwrap_or_default())
+}
+
 fn save_receipt(target: &Root, archives: &[Archive]) -> Result<()> {
     let pack = selected_pack(archives).map(str::to_owned);
+    write_receipt(target, pack, vec![])
+}
+
+fn write_receipt(target: &Root, pack: Option<String>, overlays: Vec<String>) -> Result<()> {
     target.check()?;
     check_mounts(target, &journal::internal(RECEIPT))?;
-    preferences::save(&target.path.join(RECEIPT), &Receipt { version: 1, pack })
+    preferences::save(
+        &target.path.join(RECEIPT),
+        &Receipt {
+            version: 1,
+            pack,
+            overlays,
+        },
+    )
 }
 
 // While the switch lock is held, after successful verification and journal
 // removal. Failing to save a UI hint must not invalidate an approved switch.
 pub(super) fn remember(plan: &Plan) {
     if let Some(selection) = &plan.selection {
-        let _ = save_receipt(&plan.target, &selection.archives);
+        let _ = if plan.layers.overlays.is_empty() {
+            save_receipt(&plan.target, &selection.archives)
+        } else {
+            write_receipt(
+                &plan.target,
+                plan.layers.pack.clone(),
+                plan.layers.overlays.clone(),
+            )
+        };
     }
 }
 
@@ -173,6 +207,54 @@ pub fn preview_changes(
     preview_with(target, data, pack, Downloads::Reviewed(plan), control)
 }
 
+pub fn preview_install_with_overlays(
+    target: &Path,
+    data: &Release,
+    pack: Option<&str>,
+    overlays: &[String],
+    downloads: &[Entry],
+    control: &Control<'_>,
+) -> Result<Plan> {
+    preview_layers(
+        target,
+        data,
+        pack,
+        overlays,
+        Downloads::Missing(downloads),
+        control,
+    )
+}
+pub fn preview_changes_with_overlays(
+    target: &Path,
+    data: &Release,
+    pack: Option<&str>,
+    overlays: &[String],
+    plan: &torrent::Plan,
+    control: &Control<'_>,
+) -> Result<Plan> {
+    preview_layers(
+        target,
+        data,
+        pack,
+        overlays,
+        Downloads::Reviewed(plan),
+        control,
+    )
+}
+fn preview_layers(
+    target: &Path,
+    data: &Release,
+    pack: Option<&str>,
+    overlays: &[String],
+    downloads: Downloads<'_>,
+    control: &Control<'_>,
+) -> Result<Plan> {
+    data.recheck(control)?;
+    let (plan, profile, archives) =
+        layer_plan(target, data.manifest(), pack, overlays, downloads, control)?;
+    Ok(bind(plan, data, profile, archives))
+}
+
 fn preview_with(
     target: &Path,
     data: &Release,
@@ -192,6 +274,17 @@ fn pack_plan(
     downloads: Downloads<'_>,
     control: &Control<'_>,
 ) -> Result<(Plan, String, Vec<Archive>)> {
+    layer_plan(target, bytes, pack, &[], downloads, control)
+}
+
+fn layer_plan(
+    target: &Path,
+    bytes: &[u8],
+    pack: Option<&str>,
+    overlays: &[String],
+    downloads: Downloads<'_>,
+    control: &Control<'_>,
+) -> Result<(Plan, String, Vec<Archive>)> {
     check_cancel(control)?;
     let root = Root::open(target)?;
     let profile = match downloads {
@@ -207,8 +300,10 @@ fn pack_plan(
     let mut extras = Vec::new();
     let mut pending = BTreeMap::new();
     if let Some(id) = pack {
-        packs::validate_pack_id(id)?;
         extras.push(format!("legacy-{id}"));
+    }
+    for id in pack.into_iter().chain(overlays.iter().map(String::as_str)) {
+        packs::validate_pack_id(id)?;
         let prefix = format!("graphics/packs/{id}/");
         for file in downloads
             .entries()
@@ -237,14 +332,31 @@ fn pack_plan(
                         && pending.get(e.path.as_str()).map(|(file, _)| file) == Some(e)
                 })
                 .count();
-            ensure!(verified == pending.len(), "Unexpected graphics download");
+            ensure!(
+                verified == pending.keys().filter(|p| p.starts_with(&prefix)).count(),
+                "Unexpected graphics download"
+            );
         }
     }
-    let (plan, archives) =
-        preview_detected(&root, None, bytes, &profile, &extras, &pending, control)?;
+    let (plan, archives) = preview_detected(
+        &root,
+        None,
+        bytes,
+        &profile,
+        (&extras, overlays),
+        &pending,
+        control,
+    )?;
     downloads.check_switch(&plan.target, archives.iter().map(|a| &a.stock.path))?;
     ensure!(
-        selected_pack(&archives) == pack,
+        plan.layers.pack.as_deref() == pack
+            && (pack.is_none()
+                || selected_pack(&archives) == pack
+                || plan
+                    .layers
+                    .builds
+                    .values()
+                    .any(|b| Some(b.base.graphics_pack_id()) == pack)),
         "Graphics pack is unavailable for this installation"
     );
     Ok((plan, profile, archives))
@@ -253,7 +365,7 @@ fn pack_plan(
 fn selected_pack(archives: &[Archive]) -> Option<&str> {
     archives
         .iter()
-        .find(|a| a.desired != a.stock)
+        .find(|a| a.desired != a.stock && !overlay::generated(&a.desired))
         .map(|a| a.desired.graphics_pack_id())
 }
 
@@ -299,7 +411,7 @@ fn preview_profile(
         donor,
         bytes,
         profile,
-        extras,
+        (extras, &[]),
         &BTreeMap::new(),
         control,
     )
@@ -310,14 +422,16 @@ fn preview_detected(
     donor: Option<&Path>,
     bytes: &[u8],
     profile: &str,
-    extras: &[String],
+    choices: (&[String], &[String]),
     downloads: &Pending<'_>,
     control: &Control<'_>,
 ) -> Result<(Plan, Vec<Archive>)> {
     check_cache(root)?;
-    let changes = manifest::texture_changes(bytes, profile, extras)?;
+    let (extras, overlays) = choices;
+    let mut changes = manifest::texture_changes(bytes, profile, extras)?;
+    let layers = overlay::Layers::resolve(root, bytes, profile, extras, overlays, &mut changes)?;
     ensure!(!changes.is_empty(), "Missing graphics profile");
-    let plan = preview_with_downloads(&root.path, donor, &changes, downloads, control)?;
+    let plan = preview_with_downloads(&root.path, donor, &changes, downloads, layers, control)?;
     let switching = plan
         .switches
         .iter()
@@ -338,8 +452,9 @@ fn preview_detected(
         if change.desired != change.original {
             let id = change.desired.graphics_pack_id();
             ensure!(
-                change.desired.component == format!("legacy-{id}")
-                    && selected_pack.get_or_insert_with(|| id.to_owned()) == id,
+                overlay::generated(&change.desired)
+                    || (change.desired.component == format!("legacy-{id}")
+                        && selected_pack.get_or_insert_with(|| id.to_owned()) == id),
                 "Conflicting graphics replacements"
             );
             // An already active replacement must still be reversible.

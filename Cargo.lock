@@ -1576,6 +1576,7 @@ version = "0.1.0-rc.14"
 dependencies = [
  "anyhow",
  "cabriolet",
+ "flate2",
  "fs2",
  "iso9660",
  "md5",

@@ -14,11 +14,15 @@ use std::{
 use tempfile::TempPath;
 
 mod journal;
+mod overlay;
 mod signed;
 use journal::Journal;
 pub use journal::pending;
 pub(crate) use journal::{launch_guard, startup_lock};
-pub use signed::{active_pack, preview_changes, preview_install, preview_pack, preview_signed};
+pub use signed::{
+    active_overlays, active_pack, preview_changes, preview_changes_with_overlays, preview_install,
+    preview_install_with_overlays, preview_pack, preview_signed,
+};
 #[cfg(test)]
 mod crash_tests;
 #[cfg(test)]
@@ -35,6 +39,7 @@ pub(super) fn has_original(target: &Root, entry: &Entry) -> bool {
 
 #[derive(Clone, Debug)]
 enum Source {
+    Compose(overlay::Build),
     Cached,
     Download,
     Active(Entry),
@@ -58,6 +63,7 @@ struct Switch {
 /// An immutable preview. Approval applies to these exact files and sources.
 #[derive(Clone, Debug)]
 pub struct Plan {
+    layers: Box<overlay::Layers>,
     target: Root,
     donor: Option<Root>,
     cache: BTreeMap<String, CacheItem>,
@@ -125,6 +131,8 @@ impl Plan {
 fn cache_file(entry: &Entry, stock: &Entry) -> Entry {
     let path = if entry == stock {
         format!("{CACHE}/original/{}", entry.path)
+    } else if overlay::generated(entry) {
+        format!("{CACHE}/composed/{}/{}", entry.sha256, entry.path)
     } else {
         format!("graphics/packs/{}/{}", entry.graphics_pack_id(), entry.path)
     };
@@ -305,6 +313,13 @@ fn preview_one(
             Source::Cached
         } else if entry.sha256 == before.sha256 {
             Source::Active(before.clone())
+        } else if let Some(build) = plan
+            .layers
+            .builds
+            .get(&entry.path)
+            .filter(|_| overlay::generated(entry) && entry == desired)
+        {
+            Source::Compose(build.clone())
         } else {
             ensure!(
                 entry.sha256 != stock.sha256,
@@ -331,6 +346,7 @@ fn preview_one(
     let source = match &plan.cache[&desired_path.to_ascii_lowercase()].source {
         Source::Cached => "verified cache".to_string(),
         Source::Download => "download and verify".to_string(),
+        Source::Compose(_) => "build texture add-ons".to_string(),
         Source::Active(entry) => format!("cache active {}", entry.path),
         Source::Donor(entry) => format!("cache donor {}", entry.path),
     };
@@ -353,7 +369,14 @@ pub fn preview(
     files: &[TextureChange],
     control: &Control<'_>,
 ) -> Result<Plan> {
-    preview_with_downloads(target, donor, files, &BTreeMap::new(), control)
+    preview_with_downloads(
+        target,
+        donor,
+        files,
+        &BTreeMap::new(),
+        overlay::Layers::default(),
+        control,
+    )
 }
 
 fn preview_with_downloads(
@@ -361,6 +384,7 @@ fn preview_with_downloads(
     donor: Option<&Path>,
     files: &[TextureChange],
     downloads: &Pending<'_>,
+    layers: overlay::Layers,
     control: &Control<'_>,
 ) -> Result<Plan> {
     check_cancel(control)?;
@@ -373,6 +397,7 @@ fn preview_with_downloads(
         .map(|file| (file.stock.path.as_str(), file))
         .collect();
     let mut plan = Plan {
+        layers: Box::new(layers),
         target,
         prior: None,
         selection: None,
@@ -396,6 +421,7 @@ fn preview_with_downloads(
             continue;
         }
         let previous = interrupted.remove(change.original.path.as_str());
+        overlay::inputs(&mut plan, change, downloads, control)?;
         preview_one(&mut plan, donor, change, previous, downloads, control).map_err(|error| {
             anyhow::anyhow!("Cannot switch {}: {error:#}", change.original.path)
         })?;
@@ -447,21 +473,31 @@ fn sync_parent(target: &Root, file: &Entry) -> Result<()> {
 }
 
 fn populate_cache(plan: &Plan, control: &Control<'_>) -> Result<()> {
-    for item in plan.cache.values() {
+    // Assemble only after the stock backup and full pack inputs exist.
+    let (derived, inputs): (Vec<_>, Vec<_>) = plan
+        .cache
+        .values()
+        .partition(|i| matches!(i.source, Source::Compose(_)));
+    for item in inputs.into_iter().chain(derived) {
         check_cancel(control)?;
-        let (source, entry) = match &item.source {
+        let staged = match &item.source {
             Source::Cached | Source::Download => {
                 verify(&plan.target, &item.file, control)?;
                 continue;
             }
-            Source::Active(file) => (&plan.target, file),
-            Source::Donor(file) => (plan.donor.as_ref().context("Missing graphics donor")?, file),
+            Source::Active(file) => stage(plan, &plan.target, file, control)?,
+            Source::Donor(file) => stage(
+                plan,
+                plan.donor.as_ref().context("Missing graphics donor")?,
+                file,
+                control,
+            )?,
+            Source::Compose(build) => build.stage(plan, &item.file, control)?,
         };
         ensure!(
             size(&plan.target, &item.file)?.is_none(),
             "Cache changed after preview"
         );
-        let staged = stage(plan, source, entry, control)?;
         ensure!(
             plan.target.size(&item.file, true)?.is_none(),
             "Cache changed since preview"
@@ -548,7 +584,7 @@ pub fn recheck(plan: &Plan, control: &Control<'_>) -> Result<()> {
                     signed::single_link(&target.path.join(&item.file.path))?;
                 }
             }
-            Source::Active(_) | Source::Donor(_) => {
+            Source::Active(_) | Source::Donor(_) | Source::Compose(_) => {
                 ensure!(
                     size(target, &item.file)?.is_none(),
                     "Cache changed after preview"

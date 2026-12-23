@@ -306,9 +306,9 @@ impl Catalog {
             return false;
         }
         let mut replaced = false;
-        if self.single_graphics && item.graphics {
+        if self.single_graphics && item.graphics && !item.overlay {
             for other in &self.options {
-                if other.graphics && other.id != item.id {
+                if other.graphics && !other.overlay && other.id != item.id {
                     replaced |= self.extras.remove(&other.id);
                 }
             }
@@ -334,13 +334,15 @@ impl Catalog {
             });
         }
         let mut show_detection_hint = false;
-        for (kind, label) in [
-            (Some(Kind::Required), "Content"),
-            (Some(Kind::Map), "Map packs"),
-            (Some(Kind::Skin), "UI skins"),
-            (None, "Graphics packs"),
+        for (kind, overlay, label) in [
+            (Some(Kind::Required), false, "Content"),
+            (Some(Kind::Map), false, "Map packs"),
+            (Some(Kind::Skin), false, "UI skins"),
+            (None, false, "Graphics packs"),
+            (None, true, "Texture add-ons"),
         ] {
-            let single = self.titanium_choices() && matches!(kind, None | Some(Kind::Map));
+            let single =
+                !overlay && self.titanium_choices() && matches!(kind, None | Some(Kind::Map));
             let mut options = self
                 .options
                 .iter()
@@ -350,7 +352,7 @@ impl Catalog {
                         return false;
                     }
                     if item.graphics {
-                        kind.is_none()
+                        kind.is_none() && item.overlay == overlay
                     } else {
                         kind.as_ref() == Some(&item.kind)
                     }
@@ -403,6 +405,13 @@ impl Catalog {
                             if detected {
                                 ui.label("Detected in this folder and included in the scan.");
                             }
+                            if item.overlay {
+                                ui.label(if self.titanium_choices() {
+                                    "Applies to the selected graphics. Uncheck to remove the add-on from the game."
+                                } else {
+                                    "Install here, then enable the add-on in MA Client."
+                                });
+                            }
                             ui.label(&item.id);
                             if self.name == torrents::NAME
                                 && let Some(source) = &item.publisher
@@ -419,7 +428,7 @@ impl Catalog {
                             toggles.push((index, enabled));
                         }
                     }
-                    if kind.is_none() && self.single_graphics {
+                    if kind.is_none() && self.single_graphics && !overlay {
                         ui.colored_label(MUTED, "Choose one or none");
                     }
                 })
@@ -434,6 +443,9 @@ impl Catalog {
                 if self.set_extra(index, enabled) {
                     ui.ctx()
                         .request_discard("Refresh the previous graphics pack checkbox");
+                }
+                if overlay {
+                    self.request_graphics();
                 }
                 changed = true;
             }

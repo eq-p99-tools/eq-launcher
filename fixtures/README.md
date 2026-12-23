@@ -2,7 +2,7 @@
 
 These fixtures are synthetic. Keep game content, ISO images, private
 inventories and settings outside this repository. Live metadata belongs in
-the separate [stable manifest](https://github.com/eq-p99-tools/eq-launcher-data/blob/main/stable/manifest.json).
+the separate [stable manifest](https://github.com/eq-p99-tools/eq-launcher-data/blob/main/stable/v1/manifest.json).
 See [data releases](../tools/DATA_RELEASES.md) for signing, verification
 and the optional offline snapshot. Local inventories cannot authorize
 publisher downloads, server ZIPs or public sharing.

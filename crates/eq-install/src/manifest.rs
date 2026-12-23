@@ -7,6 +7,9 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 
 pub mod detect;
+pub(crate) mod overlays;
+use overlays::Composition;
+pub use overlays::overlay_files;
 #[cfg(test)]
 mod graphics_choice_tests;
 mod p99;
@@ -28,6 +31,8 @@ struct Manifest {
     publisher_domains: Vec<String>,
     #[serde(default)]
     p99: Option<P99Release>,
+    #[serde(default)]
+    compositions: Vec<Composition>,
     files: Vec<Entry>,
 }
 
@@ -82,6 +87,8 @@ struct Component {
     #[serde(default)]
     graphics: bool,
     #[serde(default)]
+    overlay: bool,
+    #[serde(default)]
     requires: Vec<String>,
     #[serde(default)]
     overrides: Vec<String>,
@@ -115,6 +122,7 @@ pub struct Choice {
     pub publisher: Option<Publisher>,
     pub kind: Kind,
     pub graphics: bool,
+    pub overlay: bool,
     /// Direct prerequisites that always apply when this option is checked.
     pub requires: Vec<String>,
 }
@@ -148,6 +156,7 @@ pub fn choices(json: &[u8], profile: &str) -> Result<Vec<Choice>> {
                     .flatten()
             }),
             graphics: index[id].graphics,
+            overlay: index[id].overlay,
             requires: index[id]
                 .requires
                 .iter()
@@ -705,6 +714,7 @@ impl Manifest {
         project_archives(&doc.components, &mut doc.files)?;
         doc.validate_files(&ids)?;
         doc.validate_map_layers()?;
+        overlays::validate(&doc)?;
         publisher::validate(&doc)?;
         if let Some(release) = &doc.p99 {
             release.validate()?;

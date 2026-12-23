@@ -236,6 +236,47 @@ fn local(bytes: &[u8], a: &Archive, wanted: &[Entry], root: &Path) -> Result<()>
 }
 
 #[test]
+fn flat_zip_stages_only_selected_members_in_the_named_s3d_folder() -> Result<()> {
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    // The member key can retain a .bmp suffix even when its content is DDS.
+    let payload = b"DDS sample";
+    for name in ["skin.bmp", "extra.dds"] {
+        zip.start_file(name, SimpleFileOptions::default())?;
+        zip.write_all(payload)?;
+    }
+    let bytes = zip.finish()?.into_inner();
+    let mut a = archive(&bytes);
+    a.strip_prefix.clear();
+    a.destination = "graphics/packs/example/zone.s3d".into();
+    let entry = Entry {
+        path: format!("{}/skin.bmp", a.destination),
+        component: "example".into(),
+        size: payload.len() as u64,
+        sha256: hex(Sha256::new().chain_update(payload)),
+        ..target()
+    };
+    let dir = tempfile::tempdir()?;
+    let wanted = std::slice::from_ref(&entry);
+    for destination in [
+        "graphics/packs/example/else.s3d",
+        "graphics/packs/example/zone",
+        "graphics/packs/other/zone.s3d",
+    ] {
+        let wrong = Archive {
+            destination: destination.into(),
+            ..a.clone()
+        };
+        assert!(local(&bytes, &wrong, wanted, dir.path()).is_err());
+    }
+    assert_eq!(dir.path().read_dir()?.count(), 0);
+    local(&bytes, &a, wanted, dir.path())?;
+    assert_eq!(fs::read(dir.path().join(&entry.path))?, payload);
+    assert_eq!(dir.path().join(&a.destination).read_dir()?.count(), 1);
+    assert!(local(&bytes, &a, wanted, dir.path()).is_err());
+    Ok(())
+}
+
+#[test]
 fn stage_only_selected_files_and_never_clobber() -> Result<()> {
     let bytes = make_zip(&["readme.txt", "Other/a.xml", "Skin/a.xml", "Skin/b.xml"])?;
     let dir = tempfile::tempdir()?;

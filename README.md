@@ -167,7 +167,7 @@ build are untested. Partial media installs are unsupported.
 
 Setup and Play use the same P99 release entry in the trusted resource
 manifest. It supplies the version, download URL, file size and SHA-256.
-The [current release entry](https://github.com/eq-p99-tools/eq-launcher-data/blob/main/stable/manifest.json)
+The [current release entry](https://github.com/eq-p99-tools/eq-launcher-data/blob/main/stable/v1/manifest.json)
 is the top-level `p99` object. A matching filename in the working directory
 takes precedence over downloading the selected version.
 Both sources must match the manifest before the launcher inspects the ZIP.
@@ -364,12 +364,23 @@ MA's separate pack folders retain their full contents. Switching or restoring
 Titanium graphics leaves server files alone. A missing or modified server
 file can only be repaired with the server version after review.
 
-The launcher fetches the [stable index and signature](https://github.com/eq-p99-tools/eq-launcher-data/tree/main/stable)
+**Texture add-ons** can be selected alongside a graphics pack. For Titanium,
+review the changes to apply or remove the selected add-ons. The launcher
+rebuilds affected archives from verified originals or the selected pack
+and checks the result before replacing any active file. MA Client reads
+the separate folders and controls which add-ons to enable. Missing files
+and approved repairs for HTTPS-only add-ons use the signed publisher ZIP.
+See [Texture add-ons](tools/TEXTURE_OVERLAYS.md) for catalog preparation.
+
+The launcher fetches the [stable index and signature](https://github.com/eq-p99-tools/eq-launcher-data/tree/main/stable/v1)
 on startup and before planning pack scans, downloads and torrent repairs.
 It verifies the signed version, expiry and SHA-256 digests. An unchanged
 index and signature reuse the verified manifest and catalog. A failed
 refresh can use an unexpired verified cache. On first use, builds with
-an embedded signed snapshot can use it if GitHub is unreachable.
+an embedded signed snapshot can use it if GitHub is unreachable. Builds using
+`stable/v1/` require signed data version 10 or higher and keep their own
+cache. The first scan after upgrading needs a fresh download or a compatible
+snapshot.
 
 A separate signed resource list supplies the Internet Archive ZIP,
 the platform-specific proxy packages and the managed P99 scan rules.

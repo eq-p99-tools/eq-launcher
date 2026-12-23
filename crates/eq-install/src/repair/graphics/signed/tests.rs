@@ -2,6 +2,8 @@ use super::*;
 use crate::trust::sha256;
 use serde_json::json;
 
+mod overlays;
+
 const PATCH: [&str; 3] = ["helmet.s3d", "world.s3d", "other.s3d"];
 const STOCK: &str = "titanium-graphics";
 const SERVER: &str = "p99-v62-graphics";

@@ -62,6 +62,11 @@ impl Catalog {
         let graphics = (!ma)
             .then(|| graphics::active_pack(root).ok().flatten())
             .flatten();
+        let overlays = if ma {
+            Vec::new()
+        } else {
+            graphics::active_overlays(root).unwrap_or_default()
+        };
         for option in &self.options {
             if !option.graphics && option.kind != Kind::Map {
                 continue;
@@ -69,8 +74,14 @@ impl Catalog {
             // Leave Content and UI skins alone. Never carry a pending switch
             // between clients or treat MA's installed packs as active.
             self.extras.remove(&option.id);
-            let selected = if option.graphics { &graphics } else { &maps };
-            if !ma && selected.as_ref() == Some(&option.id) {
+            let selected = if option.overlay {
+                overlays.contains(&option.id)
+            } else if option.graphics {
+                graphics.as_ref() == Some(&option.id)
+            } else {
+                maps.as_ref() == Some(&option.id)
+            };
+            if !ma && selected {
                 self.extras.insert(option.id.clone());
             }
         }
@@ -110,6 +121,7 @@ impl Catalog {
             || maps::pending(&client.root).unwrap_or(true);
         let keep_graphics = client.requested.graphics.is_some()
             || !matches!(graphics::active_pack(&client.root), Ok(None))
+            || !matches!(graphics::active_overlays(&client.root), Ok(ids) if ids.is_empty())
             || !matches!(graphics::pending(&client.root), Ok(p) if p.is_empty());
         if client.ma && keep_graphics {
             found.discard_loose_graphics();
@@ -166,7 +178,17 @@ impl Catalog {
             if let Some(maps) = client.requested.maps.take() {
                 client.protected = maps.is_some();
             }
-            client.requested.graphics = None;
+            if client.requested.graphics.take().is_some()
+                && let Some(found) = &mut client.detected
+            {
+                // The managed switch supersedes the loose installation we
+                // detected earlier. Never reuse its fingerprints for repairs.
+                for item in self.options.iter().filter(|o| o.graphics) {
+                    found.projected.remove(&item.id);
+                    found.selected.remove(&item.id);
+                }
+            }
+            client.requested.overlays.clear();
         }
     }
 
@@ -189,7 +211,8 @@ impl Catalog {
             return;
         }
         for item in &self.options {
-            if (graphics && item.graphics) || (!graphics && item.kind == Kind::Map) {
+            if (graphics && item.graphics && !item.overlay) || (!graphics && item.kind == Kind::Map)
+            {
                 if let Some(found) = &mut client.detected {
                     found.projected.remove(&item.id);
                     found.selected.remove(&item.id);
@@ -206,10 +229,37 @@ impl Catalog {
             }
         }
         if graphics {
-            client.requested.graphics = Some(id);
+            self.request_graphics();
         } else {
             client.requested.maps = Some(id);
         }
+    }
+
+    // Only a click requests a switch. Changing the base keeps the selected
+    // add-ons, and toggling an add-on keeps the base (including stock).
+    pub(super) fn request_graphics(&mut self) {
+        let Some(client) = &mut self.client else {
+            return;
+        };
+        if client.ma {
+            return;
+        }
+        let selected = self
+            .options
+            .iter()
+            .filter(|o| o.graphics && self.extras.contains(&o.id));
+        // A requested composition needs each selected input's named files
+        // even if the initial scan found an unmanaged loose copy.
+        client
+            .touched
+            .extend(selected.clone().map(|o| o.id.clone()));
+        client.requested.graphics =
+            Some(selected.clone().find(|o| !o.overlay).map(|o| o.id.clone()));
+        client.requested.overlays = selected
+            .filter(|o| o.overlay)
+            .map(|o| o.id.clone())
+            .collect();
+        client.requested.overlays.sort();
     }
 
     pub(super) fn protect_maps(&self, selection: &mut Selection) {

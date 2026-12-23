@@ -84,6 +84,40 @@ fn refresh(repo: &Repository<'_>) -> Result<Release> {
 }
 
 #[test]
+fn signed_https_overlay_members_cannot_be_substituted_or_turned_into_torrents() -> Result<()> {
+    use crate::repair::torrent::{catalog, signed_overlay_paths};
+    let f = Fixture::new("overlay")?;
+    let repo = f.repo();
+    let path = "graphics/packs/detail/example.s3d/face.bmp";
+    f.write(1, |_, m, _| {
+        m["profiles"][0]["optional"] = json!(["detail"]);
+        m["components"].as_array_mut().unwrap().push(json!({
+            "id":"detail", "graphics":true, "overlay":true,
+            "publisher":{"page":"https://www.project1999.com/forums/", "archives":[{
+                "url":"https://www.eqinterface.com/example.zip", "size":123,
+                "sha256":sha256(b"zip"), "strip_prefix":"",
+                "destination":"graphics/packs/detail/example.s3d"
+            }]}
+        }));
+        m["files"].as_array_mut().unwrap().push(json!({
+            "path":path, "component":"detail", "kind":"skin", "size":3, "sha256":sha256(b"abc")
+        }));
+    })?;
+    let release = refresh(&repo)?;
+    repo.recheck(&release, &control())?;
+    let mut members = crate::manifest::overlay_files(release.manifest())?;
+    assert_eq!(members.len(), 1);
+    assert!(signed_overlay_paths(&release, &members)?.contains(path));
+    assert!(catalog::parse(release.catalog())?.group(&members).is_err());
+    members[0].sha256 = sha256(b"bad");
+    assert!(signed_overlay_paths(&release, &members)?.is_empty());
+    members[0].sha256 = sha256(b"abc");
+    members[0].path = "example.s3d".into();
+    assert!(signed_overlay_paths(&release, &members)?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn manifest_cannot_override_a_torrent_tracker() -> Result<()> {
     let f = Fixture::new("tracker")?;
     let repo = f.repo();
@@ -94,6 +128,33 @@ fn manifest_cannot_override_a_torrent_tracker() -> Result<()> {
     assert!(!repo.path().exists());
     f.publish(2)?;
     assert_eq!(refresh(&repo)?.version(), 2);
+    Ok(())
+}
+
+#[test]
+fn stable_v1_uses_an_independent_cache_and_rejects_pre_v1_releases() -> Result<()> {
+    let configured = production()?;
+    assert!(matches!(configured.source, Source::Https(ref url) if url.ends_with("/stable/v1")));
+    let config = crate::config_dir()?;
+    let relative = configured.directory.strip_prefix(config)?;
+    assert_eq!(relative, Path::new("data-releases/stable/v1"));
+
+    let f = Fixture::new("v1")?;
+    let mut legacy = f.repo();
+    legacy.directory = f.dir.path().join("data-releases");
+    f.publish(9)?;
+    refresh(&legacy)?;
+    let before = fs::read(legacy.path())?;
+    let mut repo = f.repo();
+    repo.directory = f.dir.path().join(relative);
+    repo.minimum = configured.minimum;
+    assert!(repo.offline(&control()).is_err());
+    assert!(refresh(&repo).is_err());
+    assert!(!repo.path().exists());
+    f.publish(10)?;
+    assert_eq!(refresh(&repo)?.version(), 10);
+    assert_eq!(repo.offline(&control())?.version(), 10);
+    assert_eq!(fs::read(legacy.path())?, before);
     Ok(())
 }
 

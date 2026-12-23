@@ -44,15 +44,17 @@ impl Detected {
         if self.projected.is_empty() {
             return selection;
         }
-        let mut paths: BTreeMap<_, _> = self
-            .projected
-            .iter()
-            .flat_map(|(id, files)| {
-                files
-                    .iter()
-                    .map(move |e| (e.path.to_ascii_lowercase(), (id, e)))
-            })
-            .collect();
+        // A base and multiple add-ons can own the same observed archive.
+        // Keep it visible while any of those choices remains selected.
+        let mut paths = BTreeMap::new();
+        for (id, files) in &self.projected {
+            for file in files {
+                let row = paths
+                    .entry(file.path.to_ascii_lowercase())
+                    .or_insert((false, file));
+                row.0 |= enabled.contains(id);
+            }
+        }
         selection.files.retain(|e| {
             if super::p99_version(&e.component) {
                 paths.remove(&e.path.to_ascii_lowercase());
@@ -68,8 +70,8 @@ impl Detected {
         selection
             .excluded
             .retain(|p| !paths.contains_key(&p.to_ascii_lowercase()));
-        for (id, file) in paths.into_values() {
-            if inspect && enabled.contains(id) {
+        for (included, file) in paths.into_values() {
+            if inspect && included {
                 selection.files.push(file.clone());
             } else {
                 selection.excluded.push(file.path.clone());
@@ -170,10 +172,21 @@ fn allowed_misses(files: &[Entry]) -> usize {
 // Reject missing packs before hashing. For example, a partial Highres
 // directory can contain several GiB and still fall far short of 90%.
 fn plausible(root: &Root, files: &[Entry], control: &Control<'_>) -> Result<bool> {
+    plausible_with(root, files, control, &[])
+}
+
+fn plausible_with(
+    root: &Root,
+    files: &[Entry],
+    control: &Control<'_>,
+    recipes: &[super::Composition],
+) -> Result<bool> {
     let mut misses = 0;
     for file in files {
         ensure!(!control.cancel.load(Ordering::Relaxed), "cancelled");
-        if !matches!(root.size(file, false), Ok(Some(n)) if n == file.size) {
+        if !matches!(root.size(file, false), Ok(Some(n)) if n == file.size ||
+           recipes.iter().any(|r|r.archive==file.path && r.base_sha256==file.sha256 && (r.size==n || r.imports.iter().any(|i|i.size==n))))
+        {
             misses += 1;
             if misses > allowed_misses(files) {
                 return Ok(false);
@@ -295,10 +308,46 @@ pub(crate) fn managed_graphics(
     json: &[u8],
     selected: &Selection,
 ) -> Result<BTreeMap<String, Entry>> {
-    let Ok(Some(id)) = crate::repair::graphics::active_pack(root) else {
+    let Ok(pack) = crate::repair::graphics::active_pack(root) else {
         return Ok(BTreeMap::new());
     };
+    let overlays = crate::repair::graphics::active_overlays(root).unwrap_or_default();
+    if pack.is_none() && overlays.is_empty() {
+        return Ok(BTreeMap::new());
+    }
     let doc = Manifest::parse(json)?;
+    let mut active = if let Some(id) = pack {
+        managed_base(&doc, selected, &id)?
+    } else {
+        BTreeMap::new()
+    };
+    if !overlays.is_empty()
+        && doc.generation == selected.generation
+        && doc.revision == selected.revision
+    {
+        for stock in selected
+            .files
+            .iter()
+            .filter(|f| f.kind == Kind::Required && !super::p99_version(&f.component))
+        {
+            let base = active.get(&stock.path).unwrap_or(stock);
+            let mut ids: BTreeSet<_> = BTreeSet::new();
+            for r in doc.compositions.iter().filter(|r| r.archive == stock.path) {
+                ids.extend(r.overlays.iter().filter(|id| overlays.contains(id)));
+            }
+            if let Some(r) = doc.compositions.iter().find(|r| {
+                r.archive == stock.path
+                    && r.base_sha256 == base.sha256
+                    && r.overlays.iter().eq(ids.iter().copied())
+            }) {
+                active.insert(stock.path.clone(), r.entry());
+            }
+        }
+    }
+    Ok(active)
+}
+
+fn managed_base(doc: &Manifest, selected: &Selection, id: &str) -> Result<BTreeMap<String, Entry>> {
     let legacy = format!("legacy-{id}");
     let Some(graphics) = doc.components.iter().find(|c| c.graphics && c.id == legacy) else {
         return Ok(BTreeMap::new());
@@ -396,6 +445,7 @@ pub fn packs(
     let doc = Manifest::parse(json)?;
     let root = Root::open(root)?;
     let unmanaged = matches!(crate::repair::graphics::active_pack(&root.path), Ok(None))
+        && matches!(crate::repair::graphics::active_overlays(&root.path), Ok(ids) if ids.is_empty())
         && matches!(crate::repair::graphics::pending(&root.path), Ok(p) if p.is_empty());
     let mut result = Detected::default();
     let mut options = Vec::new();
@@ -419,11 +469,39 @@ pub fn packs(
         if option.location == Location::Graphics && !unmanaged {
             continue;
         }
-        if plausible(&root, &option.files, control)? {
+        let recipes = if option.location == Location::Graphics {
+            doc.compositions.as_slice()
+        } else {
+            &[]
+        };
+        if plausible_with(&root, &option.files, control, recipes)? {
             options.push(option);
         }
     }
-    let files = options.iter().flat_map(|o| &o.files);
+    // A recognized imported build is evidence only for these exact archive
+    // bytes. It never grants permission to write or creates a stock backup.
+    let mut imports = Vec::new();
+    for recipe in &doc.compositions {
+        if !unmanaged || server_paths.contains(&key(&recipe.archive)) {
+            continue;
+        }
+        for mut entry in
+            std::iter::once(recipe.entry()).chain(recipe.imports.iter().map(|fp| Entry {
+                size: fp.size,
+                sha256: fp.sha256.clone(),
+                ..recipe.entry()
+            }))
+        {
+            entry.component = recipe.overlays[0].clone();
+            if plausible(&root, std::slice::from_ref(&entry), control)? {
+                imports.push((recipe, entry));
+            }
+        }
+    }
+    let files = options
+        .iter()
+        .flat_map(|o| &o.files)
+        .chain(imports.iter().map(|(_, e)| e));
     let observed = observe(&root.path, &doc, files, control)?;
     root.check()?;
     let matches = |f: &Entry| {
@@ -434,6 +512,41 @@ pub fn packs(
     for option in options.iter().filter(|o| o.location == Location::Direct) {
         if detected(&option.files, matches) {
             result.selected.insert(option.id.clone());
+        }
+    }
+    let mut embedded = BTreeMap::<&String, Vec<Entry>>::new();
+    for (recipe, entry) in imports.iter().filter(|(_, f)| matches(f)) {
+        for id in &recipe.overlays {
+            if doc.profile(profile)?.optional.contains(id) {
+                embedded.entry(id).or_default().push(entry.clone());
+            }
+        }
+        for option in options
+            .iter_mut()
+            .filter(|o| o.location == Location::Graphics)
+        {
+            for f in &mut option.files {
+                if f.path == recipe.archive && f.sha256 == recipe.base_sha256 {
+                    *f = entry.clone();
+                }
+            }
+        }
+    }
+    for (id, files) in embedded {
+        let expected = doc
+            .files
+            .iter()
+            .filter(|e| &e.component == id)
+            .map(|e| super::overlays::member(e).map(|(path, _)| path))
+            .collect::<Result<BTreeSet<_>>>()?;
+        if expected
+            .iter()
+            .all(|path| server_paths.contains(&key(path)) || files.iter().any(|e| e.path == *path))
+        {
+            if !result.selected.insert(id.clone()) {
+                result.named_copies.insert(id.clone());
+            }
+            result.projected.insert(id.clone(), files);
         }
     }
     for location in [Location::Maps, Location::Graphics] {

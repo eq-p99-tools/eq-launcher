@@ -12,7 +12,7 @@ fn main() {
     let root = PathBuf::from(root);
     assert!(
         root.is_absolute() && !root.to_string_lossy().contains(['\r', '\n']),
-        "EQ_LAUNCHER_DATA_DIR must be the absolute path to eq-launcher-data/stable"
+        "EQ_LAUNCHER_DATA_DIR must be the absolute path to eq-launcher-data/stable/v1"
     );
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     for (name, max) in [

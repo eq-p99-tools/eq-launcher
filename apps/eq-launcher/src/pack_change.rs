@@ -15,6 +15,8 @@ pub struct Activation {
     // None leaves the installation alone. Some(None) restores originals.
     pub maps: Option<Option<String>>,
     pub graphics: Option<Option<String>>,
+    // Full set of add-ons to compose when graphics is Some, even on stock.
+    pub overlays: Vec<String>,
 }
 
 impl Activation {
@@ -26,6 +28,7 @@ impl Activation {
         self.pending()
             && self.maps.as_ref().is_none_or(Option::is_none)
             && self.graphics.as_ref().is_none_or(Option::is_none)
+            && self.overlays.is_empty()
     }
 
     #[cfg(test)]
@@ -65,8 +68,22 @@ impl Activation {
             .graphics
             .as_ref()
             .map(|pack| match plan {
-                Some(plan) => graphics::preview_changes(root, data, pack.as_deref(), plan, control),
-                None => graphics::preview_install(root, data, pack.as_deref(), downloads, control),
+                Some(plan) => graphics::preview_changes_with_overlays(
+                    root,
+                    data,
+                    pack.as_deref(),
+                    &self.overlays,
+                    plan,
+                    control,
+                ),
+                None => graphics::preview_install_with_overlays(
+                    root,
+                    data,
+                    pack.as_deref(),
+                    &self.overlays,
+                    downloads,
+                    control,
+                ),
             })
             .transpose()?;
         let maps = self
@@ -106,9 +123,16 @@ impl Activation {
                 None => original.to_string(),
             })
         };
+        let mut graphics_name = name(&self.graphics, "Original graphics");
+        if let Some(title) = graphics_name.as_mut() {
+            for id in &self.overlays {
+                title.push_str(" + ");
+                title.push_str(labels.get(id).unwrap_or(id));
+            }
+        }
         Ok(Box::new(Plan {
             map_name: name(&self.maps, "Original maps"),
-            graphics_name: name(&self.graphics, "Original graphics"),
+            graphics_name,
             restoring: self.restoring(),
             maps,
             graphics,

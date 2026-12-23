@@ -20,6 +20,7 @@ mod preferences;
 pub mod proxy_install;
 pub mod repair;
 pub mod resources;
+pub mod s3d;
 pub mod scan;
 pub use installation::opt_in as seeding;
 pub mod space;

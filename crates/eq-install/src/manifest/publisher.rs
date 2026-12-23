@@ -139,6 +139,14 @@ fn hex(s: &str, len: usize) -> bool {
 }
 
 impl Archive {
+    /// A ZIP can unpack at the pack root, or supply flat texture files
+    /// for one named S3D directory inside a graphics pack.
+    pub fn covers(&self, entry: &Entry) -> bool {
+        destination(entry).is_ok_and(|root| {
+            self.destination == root || texture_folder(entry, root) == Some(&self.destination)
+        })
+    }
+
     /// Recheck the URL and archive pin immediately before use.
     pub fn validate(&self) -> Result<()> {
         archive(self)
@@ -234,6 +242,20 @@ fn destination(entry: &Entry) -> Result<&str> {
     Ok(&path[..prefix.len() + folder.len()])
 }
 
+fn texture_folder<'a>(entry: &'a Entry, root: &str) -> Option<&'a str> {
+    let (folder, name) = entry.path.rsplit_once('/')?;
+    let archive = folder.strip_prefix(root)?.strip_prefix('/')?;
+    (root.strip_prefix("graphics/packs/")? == entry.component
+        && !archive.contains('/')
+        && archive.ends_with(".s3d")
+        && archive.len() > 4
+        && matches!(
+            name.to_ascii_lowercase().rsplit_once('.'),
+            Some((_, "bmp" | "dds"))
+        ))
+    .then_some(folder)
+}
+
 pub(super) fn validate(doc: &Manifest) -> Result<()> {
     let mut seen = BTreeSet::new();
     ensure!(
@@ -293,20 +315,26 @@ pub(super) fn validate(doc: &Manifest) -> Result<()> {
             ensure!(urls.insert(&a.url), "Duplicate publisher ZIP");
             folders.insert(a.destination.as_str(), false);
         }
-        sources.insert(component.id.as_str(), folders);
+        sources.insert(component.id.as_str(), (component.overlay, folders));
     }
     if !sources.is_empty() {
         for file in &doc.files {
-            if let Some(folders) = sources.get_mut(file.component.as_str()) {
+            if let Some((overlay, folders)) = sources.get_mut(file.component.as_str()) {
+                let root = destination(file)?;
+                let folder = if *overlay && !folders.contains_key(root) {
+                    texture_folder(file, root).context("Expected an S3D texture folder")?
+                } else {
+                    root
+                };
                 *folders
-                    .get_mut(destination(file)?)
+                    .get_mut(folder)
                     .context("Publisher mapping does not cover component")? = true;
             }
         }
         ensure!(
             sources
                 .values()
-                .all(|folders| folders.values().all(|used| *used)),
+                .all(|(_, folders)| folders.values().all(|used| *used)),
             "Unowned publisher destination"
         );
     }

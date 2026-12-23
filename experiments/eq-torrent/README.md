@@ -21,7 +21,7 @@ cargo fmt --check
 
 ## Launcher metadata
 
-The launcher verifies the [stable data release](https://github.com/eq-p99-tools/eq-launcher-data/tree/main/stable)
+The launcher verifies the [stable data release](https://github.com/eq-p99-tools/eq-launcher-data/tree/main/stable/v1)
 and uses its signed catalog pin. An optional build snapshot or a valid cache
 can supply the file list offline. Public torrent metadata still comes from
 the configured HTTPS directory. Repair fetches the selected layers after

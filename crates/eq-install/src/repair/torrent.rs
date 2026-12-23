@@ -548,9 +548,8 @@ impl<'a> Sources<'a> {
     }
 }
 
-/// Plan missing publisher pack files and torrent repairs in one pass. Only
-/// the original torrent inventory authorizes replacements. Overlap between
-/// inventories never produces a second entry in the approved download set.
+/// Plan missing publisher pack files and torrent repairs in one pass.
+/// Only a signed texture add-on can replace an edit without a torrent.
 pub fn preview_combined(
     target: &Path,
     staging_parent: &Path,
@@ -563,7 +562,15 @@ pub fn preview_combined(
     let signed_paths = match options.signed {
         Some(release) if options.include_damaged => {
             release.recheck(control)?;
-            Some(signed_replacements(release.catalog(), sources.torrents)?)
+            let mut paths = signed_replacements(release.catalog(), sources.torrents)?;
+            if sources
+                .publisher
+                .iter()
+                .any(|e| graphics_source(e).is_some())
+            {
+                paths.extend(signed_overlay_paths(release, sources.publisher)?);
+            }
+            Some(paths)
         }
         _ => None,
     };
@@ -620,6 +627,101 @@ fn graphics_source(file: &Entry) -> Option<&str> {
     let (id, relative) = file.path.strip_prefix("graphics/packs/")?.split_once('/')?;
     (file.kind == Kind::Skin && id == file.component && crate::packs::validate_pack_id(id).is_ok())
         .then_some(relative)
+}
+
+// A caller-supplied publisher list alone cannot grant replacement rights.
+// Bind each ZIP member to the exact signed path, component, kind and bytes.
+pub(crate) fn signed_overlay_paths(
+    release: &crate::trust::data::Release,
+    publisher: &[Entry],
+) -> Result<HashSet<String>> {
+    Ok(overlay_replacements(
+        crate::manifest::overlay_files(release.manifest())?,
+        publisher,
+    ))
+}
+
+fn overlay_replacements(signed: Vec<Entry>, publisher: &[Entry]) -> HashSet<String> {
+    let requested: HashMap<_, _> = publisher.iter().map(|e| (&e.path, e)).collect();
+    signed
+        .into_iter()
+        .filter(|e| {
+            requested.get(&e.path) == Some(&e) && graphics_source(e).is_some() && eligible(e)
+        })
+        .map(|e| e.path)
+        .collect()
+}
+
+#[test]
+fn overlay_edits_require_the_exact_signed_entry_and_explicit_approval() -> Result<()> {
+    let target = tempfile::tempdir()?;
+    let staging = tempfile::tempdir()?;
+    let file = Entry {
+        component: "example".into(),
+        kind: Kind::Skin,
+        path: "graphics/packs/example/zone.s3d/file.bmp".into(),
+        size: 3,
+        sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(),
+    };
+    let selected = Selection {
+        revision: "test".into(),
+        generation: "test".into(),
+        files: vec![file.clone()],
+        excluded: vec![],
+    };
+    let dest = target.path().join(&file.path);
+    fs::create_dir_all(dest.parent().unwrap())?;
+    fs::write(&dest, b"old")?;
+    let control = Control {
+        cancel: &false.into(),
+        progress: &|_, _| {},
+    };
+    let preview = |signed: Vec<Entry>, damaged| {
+        let paths = overlay_replacements(signed, &selected.files);
+        preview_impl(
+            target.path(),
+            staging.path(),
+            &selected,
+            Sources {
+                torrents: &[],
+                publisher: &selected.files,
+                verified: None,
+            },
+            &control,
+            None,
+            Replacements {
+                damaged,
+                packs: None,
+                signed_paths: Some(&paths),
+            },
+        )
+    };
+    let mut forged = file.clone();
+    forged.sha256 = "a".repeat(64);
+    assert!(preview(vec![forged], true)?.additions().is_empty());
+    assert!(preview(vec![], true)?.additions().is_empty());
+    assert!(
+        preview(selected.files.clone(), false)?
+            .additions()
+            .is_empty()
+    );
+    let plan = preview(selected.files.clone(), true)?;
+    assert_eq!(plan.replacements(), selected.files);
+    assert_eq!(plan.backup_bytes(), 3);
+    assert_eq!(fs::read(&dest)?, b"old");
+    let stage = plan.create_stage()?;
+    let path = stage.path().join(&file.path);
+    fs::create_dir_all(path.parent().unwrap())?;
+    fs::write(&path, b"bad")?;
+    assert!(staged(&plan, stage.path(), &control).is_err());
+    fs::write(&path, b"abc")?;
+    fs::write(&dest, b"new")?;
+    assert!(staged(&plan, stage.path(), &control).is_err());
+    fs::write(&dest, b"old")?;
+    let verified = staged(&plan, stage.path(), &control)?;
+    super::apply(&verified, &control)?;
+    assert_eq!(fs::read(&dest)?, b"abc");
+    Ok(())
 }
 
 pub(super) fn signed_replacements(signed: &[u8], available: &[Entry]) -> Result<HashSet<String>> {
@@ -743,6 +845,20 @@ pub(super) fn preview_impl(
         } else {
             target_candidate(&target, file, control, rules.as_ref(), replace, &server)
         };
+        let torrent = catalog.get(file.path.as_str());
+        let covered = torrent.is_some_and(|item| {
+            item.kind == file.kind && item.size == file.size && item.sha256 == file.sha256
+        });
+        // A modified publisher-only texture is eligible only after the
+        // signed overlay check. Never fall back from a mismatched torrent.
+        let signed_overlay = replace.damaged
+            && torrent.is_none()
+            && graphics_source(file).is_some()
+            && replace
+                .signed_paths
+                .is_some_and(|paths| paths.contains(&file.path));
+        let via_publisher = publisher.get(file.path.as_str()).copied() == Some(file)
+            && (previous.is_none() || signed_overlay);
         let decision = match action {
             Action::Add if protect_maps && loose_map(file) => {
                 Action::Skip("stock maps reserved for a Titanium map switch")
@@ -763,12 +879,7 @@ pub(super) fn preview_impl(
                 Action::Skip("active graphics pack preserved")
             }
             Action::Add if !eligible(file) => Action::Skip("missing, excluded from torrent repair"),
-            Action::Add
-                if !catalog.get(file.path.as_str()).is_some_and(|item| {
-                    item.kind == file.kind && item.size == file.size && item.sha256 == file.sha256
-                }) && (previous.is_some()
-                    || publisher.get(file.path.as_str()).copied() != Some(file)) =>
-            {
+            Action::Add if !covered && !via_publisher => {
                 Action::Skip("missing, no matching torrent file")
             }
             Action::Add if check_mounts(&target, file).is_err() => {

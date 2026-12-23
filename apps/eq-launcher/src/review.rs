@@ -100,7 +100,12 @@ impl Review {
         let mut review = Self::load(config, root, selection);
         review.limit_repairs(bundle, control);
         if let Some(paths) = publisher_paths {
-            review.repairable.extend(paths);
+            for (path, replaceable) in paths {
+                if replaceable {
+                    review.replaceable.insert(path.clone());
+                }
+                review.repairable.insert(path);
+            }
         }
         review
     }

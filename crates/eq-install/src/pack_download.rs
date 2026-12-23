@@ -223,15 +223,6 @@ fn selection<'a>(
     control: &Control<'_>,
 ) -> Result<(BTreeMap<String, &'a Entry>, space::Plan)> {
     ensure!(!wanted.is_empty(), "Empty pack selection");
-    let id = ["uifiles/", "maps/packs/", "graphics/packs/"]
-        .into_iter()
-        .find_map(|prefix| archive.destination.strip_prefix(prefix))
-        .context("Expected a separate pack folder")?;
-    crate::packs::validate_pack_id(id)?;
-    ensure!(
-        !archive.destination.eq_ignore_ascii_case("uifiles/default"),
-        "Cannot replace the default UI"
-    );
     let allocation = |bytes| Allocation {
         directory: root.path.clone(),
         bytes,
@@ -249,7 +240,7 @@ fn selection<'a>(
         active(control)?;
         validate_path(&entry.path)?;
         ensure!(
-            torrent::eligible(entry)
+            archive.covers(entry)
                 && names.insert(entry.path.to_ascii_lowercase())
                 && valid_pin(&entry.sha256),
             "Invalid or duplicate pack selection"

@@ -42,8 +42,10 @@ const KEYS: &[TrustedKey<'static>] = &[TrustedKey {
     ],
 }];
 const DIRECTORY: Option<&str> =
-    Some("https://raw.githubusercontent.com/eq-p99-tools/eq-launcher-data/main/stable");
-const MIN_VERSION: u64 = 2;
+    Some("https://raw.githubusercontent.com/eq-p99-tools/eq-launcher-data/main/stable/v1");
+// The first v1 release continues the signed stable sequence. Old builds
+// read a different directory and cannot parse this manifest's new fields.
+const MIN_VERSION: u64 = 10;
 const CHANNEL: &str = "stable";
 const LIFETIME: u64 = 31 * 86400;
 // Retain the existing slot on upgrade. Only signed metadata is kept.
@@ -106,7 +108,7 @@ fn production() -> Result<Repository<'static>> {
         "This launcher has no signed file list configured. Install a build with the stable data channel enabled."
     );
     Ok(Repository {
-        directory: crate::config_dir()?.join("data-releases"),
+        directory: crate::config_dir()?.join("data-releases/stable/v1"),
         source: Source::Https(DIRECTORY.context("Missing release location")?.into()),
         bootstrap: BOOTSTRAP,
         keys: KEYS,

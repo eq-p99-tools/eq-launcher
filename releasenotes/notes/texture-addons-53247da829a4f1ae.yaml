@@ -1,0 +1,5 @@
+features:
+  - |
+    Choose texture add-ons alongside a graphics pack in Files & packs.
+    Titanium backs up the original files and builds the combination you
+    approve. MA Client can load the add-ons from their own folders.

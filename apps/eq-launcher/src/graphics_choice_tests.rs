@@ -274,6 +274,118 @@ fn signed_choices() -> Result<Catalog> {
 }
 
 #[test]
+fn texture_addons_are_independent_of_the_graphics_base() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let ctx = egui::Context::default();
+    let mut doc: serde_json::Value = serde_json::from_slice(&signed_choices()?.bytes)?;
+    doc["files"].as_array_mut().unwrap().push(json!({
+        "path":"actors.s3d","kind":"required","component":"base","size":100,"sha256":"c".repeat(64)
+    }));
+    // Display order differs from the canonical order of composition IDs.
+    for (id, label) in [("rocks", "Rocks"), ("flames", "Flames")] {
+        doc["profiles"][0]["optional"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(id));
+        doc["components"].as_array_mut().unwrap().push(json!({
+            "id":id, "label":label, "graphics":true, "overlay":true
+        }));
+        doc["files"].as_array_mut().unwrap().push(json!({
+            "path":format!("graphics/packs/{id}/actors.s3d/{id}.bmp"),
+            "kind":"skin","component":id,"size":42,"sha256":"b".repeat(64)
+        }));
+    }
+    let mut catalog = Catalog::load(serde_json::to_vec(&doc)?, torrents::NAME.into())?;
+    catalog.bind_client(root.path(), false);
+    label(&frame(&mut catalog, &ctx, vec![]), "Texture add-ons");
+    let mut found = manifest::detect::Detected::default();
+    found.selected.insert("flames".into());
+    found.projected.insert(
+        "flames".into(),
+        vec![eq_install::Entry {
+            path: "actors.s3d".into(),
+            component: "flames".into(),
+            kind: Kind::Required,
+            size: 103,
+            sha256: "d".repeat(64),
+        }],
+    );
+    catalog.recognize(found);
+    assert!(!catalog.activation().pending());
+    let named = "graphics/packs/flames/actors.s3d/flames.bmp";
+    assert!(
+        catalog
+            .inspection()?
+            .files
+            .iter()
+            .any(|f| f.path == "actors.s3d" && f.size == 103)
+    );
+    assert!(
+        catalog
+            .repair_selection()?
+            .files
+            .iter()
+            .all(|f| f.path != named && f.path != "actors.s3d")
+    );
+    click(&mut catalog, &ctx, "Rocks");
+    let request = catalog.activation();
+    assert_eq!(request.graphics, Some(None));
+    assert_eq!(request.overlays, ["flames", "rocks"]);
+    assert!(!request.restoring());
+    assert!(
+        catalog
+            .repair_selection()?
+            .files
+            .iter()
+            .any(|f| f.path == named)
+    );
+    click(&mut catalog, &ctx, "EQ Classic HD (demo)");
+    click(&mut catalog, &ctx, "Highres 4X HD (demo)");
+    assert_eq!(catalog.activation().graphics, Some(Some("dark".into())));
+    assert_eq!(catalog.activation().overlays, ["flames", "rocks"]);
+    catalog.activation_done();
+    assert!(catalog.detected().unwrap().projected.is_empty());
+    assert!(!catalog.activation().pending());
+    click(&mut catalog, &ctx, "Flames");
+    assert_eq!(catalog.activation().graphics, Some(Some("dark".into())));
+    assert_eq!(catalog.activation().overlays, ["rocks"]);
+    click(&mut catalog, &ctx, "Original graphics");
+    assert_eq!(catalog.activation().overlays, ["rocks"]);
+    click(&mut catalog, &ctx, "Rocks");
+    assert!(catalog.activation().restoring());
+
+    std::fs::create_dir(root.path().join(".eq-launcher-graphics"))?;
+    std::fs::write(
+        root.path().join(".eq-launcher-graphics/last-pack.json"),
+        br#"{"version":1,"pack":null,"overlays":["rocks"]}"#,
+    )?;
+    catalog.bind_client(root.path(), true);
+    assert!(!catalog.extras.contains("rocks"));
+    for name in [
+        "Flames",
+        "Rocks",
+        "EQ Classic HD (demo)",
+        "Highres 4X HD (demo)",
+    ] {
+        click(&mut catalog, &ctx, name);
+    }
+    assert!(!catalog.activation().pending());
+    assert!(
+        catalog
+            .repair_selection()?
+            .files
+            .iter()
+            .any(|f| f.path == named)
+    );
+    catalog.bind_client(root.path(), false);
+    assert!(catalog.extras.contains("rocks") && !catalog.extras.contains("flames"));
+    assert!(!catalog.activation().pending());
+    click(&mut catalog, &ctx, "EQ Classic HD (demo)");
+    assert_eq!(catalog.activation().overlays, ["rocks"]);
+    Ok(())
+}
+
+#[test]
 fn detecting_loose_files_never_requests_a_switch_or_repairs_the_cache() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut catalog = signed_choices()?;

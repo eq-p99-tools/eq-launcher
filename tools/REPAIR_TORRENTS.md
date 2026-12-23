@@ -3,7 +3,7 @@
 Build and check offline with Python 3.10 or newer. Use a trusted, idle local
 tree containing only approved assets you have permission to distribute.
 Keep seed data and signing keys private. The separate
-[stable data repository](https://github.com/eq-p99-tools/eq-launcher-data/tree/main/stable)
+[stable data repository](https://github.com/eq-p99-tools/eq-launcher-data/tree/main/stable/v1)
 holds the signed index, manifest, catalog and individual torrent files.
 Follow [data release checks](DATA_RELEASES.md) before publishing metadata.
 The tools below run locally and publish nothing.

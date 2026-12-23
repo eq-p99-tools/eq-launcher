@@ -90,9 +90,11 @@ struct Scope {
     files: HashMap<String, String>,
 }
 
-// Count the same missing publisher files in scan results as in the plan.
-// Existing modified files still need torrent replacement eligibility.
-pub(super) fn publisher_paths(bundle: &Bundle, selection: &Selection) -> Result<Vec<String>> {
+// Keep the scan's missing files and repairable edits aligned with the planner.
+pub(super) fn publisher_paths(
+    bundle: &Bundle,
+    selection: &Selection,
+) -> Result<Vec<(String, bool)>> {
     if !selection
         .files
         .iter()
@@ -100,10 +102,17 @@ pub(super) fn publisher_paths(bundle: &Bundle, selection: &Selection) -> Result<
     {
         return Ok(Vec::new());
     }
-    Ok(scope(&bundle.inventory()?, selection)?
+    let inventory = bundle.inventory()?;
+    let overlays: HashSet<_> = inventory
+        .options
+        .iter()
+        .filter(|o| o.overlay && matches!(bundle, Bundle::Signed(_)))
+        .map(|o| &o.id)
+        .collect();
+    Ok(scope(&inventory, selection)?
         .available
         .into_iter()
-        .map(|f| f.path)
+        .map(|f| (f.path, overlays.contains(&f.component)))
         .collect())
 }
 
@@ -186,17 +195,13 @@ fn scope(inventory: &crate::Catalog, selection: &Selection) -> Result<Scope> {
             available.push(file.clone());
             continue;
         }
-        let folder = pack_folder(&file.path).context("Expected a named pack")?;
-        let mut candidates = publisher
-            .archives
-            .iter()
-            .filter(|a| a.destination == folder);
+        let mut candidates = publisher.archives.iter().filter(|a| a.covers(file));
         // No per-member assignment is available for overlapping ZIPs.
         if let (Some(archive), None) = (candidates.next(), candidates.next()) {
             sources
                 .entry(file.component.clone())
                 .or_default()
-                .entry(folder.to_owned())
+                .entry(archive.destination.clone())
                 .or_insert_with(|| archive.clone());
             available.push(file.clone());
         }
@@ -226,11 +231,10 @@ fn batches(scope: &Scope, additions: &[Entry]) -> Result<Vec<Batch>> {
             batches.push(Batch::File(url.clone(), file.clone()));
             continue;
         }
-        let folder = pack_folder(&file.path).context("Unrecognized publisher path")?;
         let archive = scope
             .sources
             .get(&file.component)
-            .and_then(|folders| folders.get(folder))
+            .and_then(|folders| folders.values().find(|a| a.covers(file)))
             .context("Missing publisher archive")?;
         let matched = batches.iter_mut().find_map(|batch| match batch {
             Batch::Zip(source, entries)
@@ -344,7 +348,7 @@ fn budget(
 }
 
 // Resolve the requested installation once. One entry belongs to exactly one
-// transport; local replacements are never sourced from a publisher archive.
+// transport. Only signed add-ons without torrent coverage can replace edits via HTTPS.
 pub fn combined_preview(
     bundle: Bundle,
     root: &Path,
@@ -394,11 +398,11 @@ fn publisher_batches(
         .additions()
         .iter()
         .filter(|f| {
-            let repair = plan.has_match(&f.component)
+            let repair = (plan.has_match(&f.component) || replacing.contains(&f.path))
                 && covered
                     .get(&f.path)
                     .is_some_and(|t| t.size == f.size && t.sha256 == f.sha256 && t.kind == f.kind);
-            publisher.contains(&f.path) && !replacing.contains(&f.path) && !repair
+            publisher.contains(&f.path) && !repair
         })
         .cloned()
         .collect();
@@ -757,6 +761,83 @@ mod tests {
             crate::Catalog::load(serde_json::to_vec(&doc)?, crate::torrents::NAME.into())?;
         catalog.extras = [id, "skin-rustle"].into_iter().map(String::from).collect();
         Ok(catalog)
+    }
+
+    #[test]
+    fn nested_overlay_zip_covers_new_and_partial_packs_without_torrents() -> Result<()> {
+        let mut doc: Value = serde_json::from_slice(&fixture(false)?.bytes)?;
+        let destination = "graphics/packs/addon/example.s3d";
+        doc["profiles"][0]["optional"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("addon"));
+        doc["components"].as_array_mut().unwrap().push(json!({
+            "id":"addon", "graphics":true, "overlay":true,
+            "publisher":{
+                "page":"https://www.project1999.com/forums/",
+                "archives":[{
+                    "url":"https://www.eqinterface.com/example.zip",
+                    "size":140, "sha256":"a".repeat(64),
+                    "strip_prefix":"", "destination":destination
+                }]
+            }
+        }));
+        for i in 0..29 {
+            doc["files"].as_array_mut().unwrap().push(json!({
+                "path":format!("{destination}/skin{i}.bmp"), "component":"addon",
+                "kind":"skin", "size":7,
+                "sha256":"4d4c7eee2e28d03cb2dbf3df639c3290ade66e18755e83caade2d8f37bd8c044"
+            }));
+        }
+        let mut catalog =
+            crate::Catalog::load(serde_json::to_vec(&doc)?, crate::torrents::NAME.into())?;
+        catalog.extras = std::collections::BTreeSet::from(["addon".into()]);
+        let scope = scope(&catalog, &catalog.selection()?)?;
+        assert_eq!(scope.available.len(), 29);
+        let game = tempfile::tempdir()?;
+        let stage = tempfile::tempdir()?;
+        let check = || {
+            let mut selected = scope.selected.clone();
+            selected.files = scope.available.clone();
+            torrent::preview_combined(
+                game.path(),
+                stage.path(),
+                &selected,
+                torrent::Sources {
+                    torrents: &[],
+                    publisher: &scope.available,
+                    verified: None,
+                },
+                &Control {
+                    cancel: &false.into(),
+                    progress: &|_, _| {},
+                },
+                None,
+                torrent::UpdateOptions {
+                    signed: None,
+                    previous: &[],
+                    include_damaged: true,
+                },
+            )
+        };
+        let fresh = publisher_batches(&scope, &check()?, &[])?;
+        assert_eq!(fresh.len(), 1);
+        assert_eq!(fresh[0].entries().len(), 29);
+        assert_eq!(fresh[0].size(), 140);
+        std::fs::create_dir_all(game.path().join(destination))?;
+        std::fs::write(game.path().join(&scope.available[0].path), b"present")?;
+        std::fs::write(game.path().join(&scope.available[1].path), b"edited")?;
+        let partial = check()?;
+        assert!(partial.has_match("addon"));
+        assert!(partial.replacements().is_empty()); // unsigned fixture
+        let repair = publisher_batches(&scope, &partial, &[])?;
+        assert_eq!(repair.len(), 1);
+        assert_eq!(repair[0].entries().len(), 27);
+        let i = doc["components"].as_array().unwrap().len() - 1;
+        doc["components"][i]["publisher"]["archives"][0]["destination"] =
+            "graphics/packs/addon/other.s3d".into();
+        assert!(manifest::profiles(&serde_json::to_vec(&doc)?).is_err());
+        Ok(())
     }
 
     #[test]
