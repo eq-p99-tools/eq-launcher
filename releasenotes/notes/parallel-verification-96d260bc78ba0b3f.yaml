@@ -1,0 +1,2 @@
+features:
+  - "**Verify files** can now check up to four files at a time to speed up scans on computers with multiple CPU cores."

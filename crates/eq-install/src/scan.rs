@@ -6,7 +6,11 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, Metadata},
     path::{Path, PathBuf},
-    sync::atomic::Ordering,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+    thread,
 };
 
 fn check(control: &Control<'_>) -> Result<()> {
@@ -114,6 +118,97 @@ fn classify(
         Kind::Map | Kind::Skin => State::Customized,
     };
     Ok((state, Some(actual)))
+}
+
+const MAX_WORKERS: usize = 4;
+
+// Use the on-disk spelling from the walk. Never turn a manifest path (or a
+// lossy conversion of a non-Unicode filename) into a path to open.
+struct Matched<'a> {
+    path: Option<PathBuf>,
+    entry: &'a Entry,
+}
+
+impl Matched<'_> {
+    fn inspect(&self, control: &Control<'_>) -> Result<Finding> {
+        check(control)?;
+        // Recheck every parent immediately before opening the file.
+        let (state, actual) = match &self.path {
+            Some(path) if metadata(path).is_some_and(|m| m.is_file()) => {
+                classify(path, self.entry, control)?
+            }
+            _ => (State::Unreadable, None),
+        };
+        Ok(Finding {
+            path: self.entry.path.clone(),
+            state,
+            actual,
+        })
+    }
+}
+
+fn inspect_matched(
+    files: &[Matched<'_>],
+    findings: &mut Vec<Finding>,
+    control: &Control<'_>,
+    total: usize,
+    workers: usize,
+) -> Result<()> {
+    // Only the caller touches findings and the UI callback (which need not
+    // be thread-safe). Workers borrow the cancellation flag for chunk reads.
+    let mut record = |index: usize, result: Result<Finding>| -> Result<()> {
+        check(control)?;
+        findings.push(result?);
+        (control.progress)(index + 1, total);
+        Ok(())
+    };
+    let count = workers.min(files.len()).min(MAX_WORKERS);
+    if count <= 1 {
+        for (i, file) in files.iter().enumerate() {
+            record(i, file.inspect(control))?;
+        }
+        return Ok(());
+    }
+    let next = AtomicUsize::new(0);
+    let cancel = control.cancel;
+    thread::scope(|scope| {
+        // Dropping the receiver on error releases any blocked senders before
+        // the scope joins them. Never return a partial report.
+        let (tx, rx) = mpsc::sync_channel(count);
+        let mut started = false;
+        for _ in 0..count {
+            let sender = tx.clone();
+            let next = &next;
+            let worker = thread::Builder::new().spawn_scoped(scope, move || {
+                let local = Control {
+                    cancel,
+                    progress: &|_, _| {},
+                };
+                while let Some(file) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    if cancel.load(Ordering::Relaxed) || sender.send(file.inspect(&local)).is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+            if worker.is_err() {
+                break;
+            }
+            started = true;
+        }
+        drop(tx);
+        for (i, file) in files.iter().enumerate() {
+            if started {
+                let result = rx.recv();
+                check(control)?;
+                record(i, result?)?;
+            } else {
+                // Even if the OS cannot create a single worker, finish in place.
+                record(i, file.inspect(control))?;
+            }
+        }
+        Ok(())
+    })
 }
 
 /// Exclude root settings and the exact proxy files verified separately.
@@ -267,6 +362,7 @@ fn inspect_tree(
     let total = pending.len();
     (control.progress)(0, total);
     let mut findings = Vec::new();
+    let mut matched = Vec::new();
     let mut blocked = BTreeSet::new();
     let mut dirs = vec![(root, String::new())];
     while let Some((dir, prefix)) = dirs.pop() {
@@ -288,47 +384,49 @@ fn inspect_tree(
             check(control)?;
             let child = child.map_err(|_| anyhow::anyhow!("incomplete directory listing"))?;
             let filename = child.file_name();
-            let mut path = if prefix.is_empty() {
+            let path = if prefix.is_empty() {
                 filename.to_string_lossy().into_owned()
             } else {
                 format!("{prefix}/{}", filename.to_string_lossy())
             };
             let name = key(&path, ignore_case);
             let disk_path = child.path();
-            let meta = metadata(&disk_path);
-            let expected = pending.remove(&name);
-            let (state, actual) = match meta {
-                Some(m) if m.is_dir() && expected.is_none() && filename.to_str().is_some() => {
+            if let Some(entry) = pending.remove(&name) {
+                blocked.insert(name);
+                matched.push(Matched {
+                    path: filename.to_str().map(|_| disk_path),
+                    entry,
+                });
+                continue;
+            }
+            let state = match metadata(&disk_path) {
+                Some(m) if m.is_dir() && filename.to_str().is_some() => {
                     dirs.push((disk_path, path));
                     continue;
                 }
                 Some(m) if m.is_file() && filename.to_str().is_some() => {
                     blocked.insert(name.clone());
-                    if let Some(entry) = expected {
-                        classify(&disk_path, entry, control)?
-                    } else if excluded.contains(&name) || (!staged && local_setting(&path)) {
-                        (State::Excluded, None)
+                    if excluded.contains(&name) || (!staged && local_setting(&path)) {
+                        State::Excluded
                     } else {
-                        (State::Unexpected, None)
+                        State::Unexpected
                     }
                 }
                 _ => {
                     blocked.insert(name);
-                    (State::Unreadable, None)
+                    State::Unreadable
                 }
             };
-            if let Some(entry) = expected {
-                path.clone_from(&entry.path);
-                (control.progress)(total - pending.len(), total);
-            }
             findings.push(Finding {
                 path,
                 state,
-                actual,
+                actual: None,
             });
         }
     }
 
+    let workers = thread::available_parallelism().map_or(1, usize::from);
+    inspect_matched(&matched, &mut findings, control, total, workers)?;
     for (i, (name, entry)) in pending.iter().enumerate() {
         check(control)?;
         let inaccessible = name
@@ -677,6 +775,80 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn parallel_verification_matches_serial_and_reports_on_the_caller() -> Result<()> {
+        let tmp = tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let mut selection = fixture(&["ok", "large", "edit", "folder", "lost", "skin"]);
+        selection.files[5].kind = Kind::Skin;
+        fs::write(root.join("ok"), "abc")?;
+        fs::write(root.join("large"), vec![1; 400_000])?;
+        fs::write(root.join("edit"), "abd")?;
+        fs::create_dir(root.join("folder"))?;
+        fs::write(root.join("skin"), "custom")?;
+        let files = selection
+            .files
+            .iter()
+            .map(|entry| Matched {
+                path: Some(root.join(&entry.path)),
+                entry,
+            })
+            .collect::<Vec<_>>();
+        let caller = thread::current().id();
+        let run = |workers| -> Result<Vec<Finding>> {
+            let mut results = Vec::new();
+            let done = std::cell::Cell::new(0);
+            let control = Control {
+                cancel: &AtomicBool::new(false),
+                progress: &|n, total| {
+                    assert_eq!(thread::current().id(), caller);
+                    assert_eq!(total, files.len());
+                    assert_eq!(n, done.get() + 1);
+                    done.set(n);
+                },
+            };
+            inspect_matched(&files, &mut results, &control, files.len(), workers)?;
+            assert_eq!(done.get(), files.len());
+            results.sort_by(|a, b| a.path.cmp(&b.path));
+            Ok(results)
+        };
+        let serial = run(1)?;
+        assert_eq!(serial, run(2)?);
+        assert_eq!(serial, run(4)?);
+        assert!(
+            serial
+                .iter()
+                .filter(|f| f.path == "lost" || f.path == "folder")
+                .all(|f| f.state == State::Unreadable)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cancellation_while_workers_are_sending_stops_progress() -> Result<()> {
+        let tmp = tempdir()?;
+        let path = tmp.path().canonicalize()?.join("zone");
+        fs::write(&path, "abc")?;
+        let selection = fixture(&["zone"]);
+        let files = (0..100)
+            .map(|_| Matched {
+                path: Some(path.clone()),
+                entry: &selection.files[0],
+            })
+            .collect::<Vec<_>>();
+        let cancel = AtomicBool::new(false);
+        let control = Control {
+            cancel: &cancel,
+            progress: &|n, _| {
+                assert_eq!(n, 1);
+                cancel.store(true, Ordering::Relaxed);
+            },
+        };
+        let result = inspect_matched(&files, &mut Vec::new(), &control, files.len(), 4);
+        assert_eq!(result.unwrap_err().to_string(), "cancelled");
+        Ok(())
     }
 
     #[test]
