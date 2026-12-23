@@ -291,6 +291,11 @@ pub fn inspect_for_review_with_packs(
                 *file = projected;
             }
         }
+        if !active.is_empty() {
+            selected.excluded.retain(|path| !active.contains_key(path));
+            selected.files.extend(active.into_values());
+            selected.files.sort_by(|a, b| a.path.cmp(&b.path));
+        }
     }
     inspect_for_review(root, selected, control)
 }

@@ -300,9 +300,11 @@ pub(crate) fn managed_graphics(
     };
     let doc = Manifest::parse(json)?;
     let legacy = format!("legacy-{id}");
+    let Some(graphics) = doc.components.iter().find(|c| c.graphics && c.id == legacy) else {
+        return Ok(BTreeMap::new());
+    };
     if doc.generation != selected.generation
         || doc.revision != selected.revision
-        || !doc.components.iter().any(|c| c.graphics && c.id == legacy)
         || !doc
             .profiles
             .iter()
@@ -312,7 +314,7 @@ pub(crate) fn managed_graphics(
     }
     // Preserve selection scope, imported projections and P99's ownership.
     // A named cache file is always inspected and repaired independently.
-    let stock: BTreeSet<_> = selected
+    let mut stock: BTreeSet<_> = selected
         .files
         .iter()
         .filter(|e| {
@@ -324,13 +326,37 @@ pub(crate) fn managed_graphics(
         })
         .map(|e| e.path.as_str())
         .collect();
+    // Some originals belong only to the Titanium graphics inventory.
+    // A managed switch installed those too. Include their projection for
+    // inspection without pulling deselected zone files into the scan.
+    let primary: BTreeSet<_> = doc
+        .profiles
+        .iter()
+        .filter(|p| p.executable == "native")
+        .flat_map(|p| p.components.iter().chain(&p.optional))
+        .collect();
+    let excluded: BTreeSet<_> = selected.excluded.iter().map(String::as_str).collect();
+    stock.extend(
+        doc.files
+            .iter()
+            .filter(|f| {
+                f.kind == Kind::Required
+                    && !f.path.contains('/')
+                    && f.path.ends_with(".s3d")
+                    && excluded.contains(f.path.as_str())
+                    && graphics.overrides.contains(&f.component)
+                    && !primary.contains(&f.component)
+                    && !super::p99_version(&f.component)
+            })
+            .map(|e| e.path.as_str()),
+    );
     Ok(doc
         .files
-        .into_iter()
+        .iter()
         .filter(|e| {
             e.component == legacy && e.kind == Kind::Required && stock.contains(e.path.as_str())
         })
-        .map(|e| (e.path.clone(), e))
+        .map(|e| (e.path.clone(), e.clone()))
         .collect())
 }
 
@@ -346,8 +372,14 @@ pub(crate) fn protect_managed_graphics<'a>(
         return Ok(std::borrow::Cow::Borrowed(selected));
     }
     let mut filtered = selected.clone();
-    filtered.files.retain(|e| !active.contains_key(&e.path));
-    filtered.excluded.extend(active.into_keys());
+    filtered.files.retain(|e| {
+        if active.contains_key(&e.path) {
+            filtered.excluded.push(e.path.clone());
+            false
+        } else {
+            true
+        }
+    });
     Ok(std::borrow::Cow::Owned(filtered))
 }
 
@@ -556,6 +588,59 @@ mod tests {
                 progress: &|_, _| {},
             },
         )
+    }
+
+    #[test]
+    fn managed_pack_includes_graphics_only_stock_without_authorizing_repairs() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let mut doc: serde_json::Value = serde_json::from_slice(&fixture()?)?;
+        let optional = doc["profiles"][0]["optional"].as_array_mut().unwrap();
+        optional.retain(|id| id != "kunark");
+        optional.push(json!("p99-v91"));
+        doc["components"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"p99-v91"}));
+        doc["files"].as_array_mut().unwrap().push(json!(file(
+            "p99-v91",
+            "zone.s3d",
+            Kind::Required,
+            b"patch"
+        )));
+        let json = serde_json::to_vec(&doc)?;
+        let control = Control {
+            cancel: &AtomicBool::new(false),
+            progress: &|_, _| {},
+        };
+        fs::create_dir(root.join(".eq-launcher-graphics"))?;
+        fs::write(
+            root.join(".eq-launcher-graphics/last-pack.json"),
+            br#"{"version":1,"pack":"hd"}"#,
+        )?;
+        let loose = root.join("zone.s3d");
+        let inspect = |extras: &[String]| -> Result<State> {
+            let selected = crate::manifest::resolve(&json, "primary", extras)?;
+            assert_eq!(
+                protect_managed_graphics(root, &json, &selected)?.as_ref(),
+                &selected
+            );
+            let (report, _) =
+                scan::inspect_for_review_with_packs(root, selected, Some(&json), &control)?;
+            Ok(report
+                .findings
+                .iter()
+                .find(|f| f.path == "zone.s3d")
+                .unwrap()
+                .state)
+        };
+        fs::write(&loose, b"hd")?;
+        assert_eq!(inspect(&[])?, State::Verified);
+        fs::write(&loose, b"xx")?;
+        assert_eq!(inspect(&[])?, State::HashMismatch);
+        fs::write(&loose, b"patch")?;
+        assert_eq!(inspect(&["p99-v91".into()])?, State::Verified);
+        Ok(())
     }
 
     #[test]
