@@ -51,6 +51,7 @@ impl Previews {
                 let (tx, rx) = mpsc::channel();
                 self.receiver = Some(rx);
                 self.cancel = Arc::default();
+                crate::startup::warm_descriptors(&self.cancel, Bundle::Signed(release.clone()));
                 let cancel = self.cancel.clone();
                 let release = release.clone();
                 let ctx = ctx.clone();
@@ -64,7 +65,11 @@ impl Previews {
                         };
                         release.recheck(&control)?;
                         let settings = transfers::load(&eq_install::transfer_settings_path()?)?;
-                        for (entry, url) in manifest::cursor_sources(release.manifest())? {
+                        let mut sources = manifest::cursor_sources(release.manifest())?;
+                        // One slow publisher shouldn't hide already cached previews.
+                        sources
+                            .sort_by_cached_key(|(entry, _)| !pack_download::cursor_cached(entry));
+                        for (entry, url) in sources {
                             if cancel.load(Ordering::Relaxed) {
                                 break;
                             }

@@ -1,0 +1,5 @@
+features:
+  - |
+    Open Play while the launcher checks for updates. Files & packs loads
+    independently of the utility and MA Client lists. The launcher caches
+    cursor previews and repair download details for later use.

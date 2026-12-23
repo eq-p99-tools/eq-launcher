@@ -46,6 +46,15 @@ on Play to export the text, or redirect `eq-launcher.exe --licenses` to a file.
 
 See [release verification](.github/RELEASE.md) and the [MIT license](LICENSE).
 
+### Background downloads
+
+At startup the launcher checks the signed pack, utility and MA Client lists
+in parallel. You can open your game folder and use Play while they load.
+Each list enables its own options as soon as verification finishes.
+The launcher also caches small cursor previews and torrent descriptors
+over HTTPS. It checks their hashes again before reuse. Loading these files
+doesn't join a torrent, download the packs or change your installation.
+
 ### Updating the launcher
 
 Packaged builds check for a newer signed stable launcher at startup. A missing

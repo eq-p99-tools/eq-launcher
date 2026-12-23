@@ -4,6 +4,8 @@
 //!
 //! Call on a blocking worker. Progress counts verified metadata documents.
 //! Cancellation is checked between bounded blocking requests and reads.
+mod cache;
+
 use super::{
     Root,
     catalog::{Catalog, Layer},
@@ -71,29 +73,27 @@ impl Source {
         let mut reader = Reader::open(self, settings, control)?;
         let mut files: [Vec<u8>; 4] = Default::default();
         report(control, 0, 4)?;
-        for (i, (name, cap)) in [
-            ("index.json", crate::trust::MAX_INDEX_BYTES),
-            ("index.sig", 64),
-            ("manifest.json", MAX_DOCUMENT),
-            ("catalog.json", MAX_DOCUMENT),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            files[i] = reader.read(name, cap, control)?;
-            report(control, i + 1, 4)?;
-            // The verifier authenticates the entire result again. Only reuse
-            // its validated payloads for a byte-identical signed index.
-            if i == 1
-                && let Some([index, signature, manifest, catalog]) = previous
-                && files[0] == index
-                && files[1] == signature
-            {
+        files[0] = reader.read("index.json", crate::trust::MAX_INDEX_BYTES, control)?;
+        report(control, 1, 4)?;
+        files[1] = reader.read("index.sig", 64, control)?;
+        report(control, 2, 4)?;
+        let reuse = if let Some([index, signature, manifest, catalog]) = previous {
+            if files[0] == index && files[1] == signature {
                 files[2] = manifest.to_vec();
                 files[3] = catalog.to_vec();
                 report(control, 4, 4)?;
-                break;
+                return Ok(files);
             }
+            crate::trust::data_reuse_hints(&files[0], manifest, catalog)
+        } else {
+            [None; 2]
+        };
+        for (i, name) in ["manifest.json", "catalog.json"].into_iter().enumerate() {
+            files[i + 2] = match reuse[i] {
+                Some(bytes) => bytes.to_vec(),
+                None => reader.read(name, MAX_DOCUMENT, control)?,
+            };
+            report(control, i + 3, 4)?;
         }
         Ok(files)
     }
@@ -133,6 +133,29 @@ impl Source {
         let bytes = reader.layer(layer, MAX_DOCUMENT, control)?;
         report(control, 1, 1)?;
         Ok(bytes)
+    }
+
+    /// Warm only HTTPS descriptors from an authenticated catalog. No engine,
+    /// tracker, peer, or game file is involved. A failure leaves earlier
+    /// verified descriptors usable and must not block the foreground job.
+    pub fn prefetch(
+        &self,
+        catalog: &Catalog,
+        settings: Settings,
+        control: &Control<'_>,
+    ) -> Result<()> {
+        if !matches!(self, Self::Https(_)) {
+            return Ok(());
+        }
+        let mut reader = Reader::open(self, settings, control)?;
+        let groups = catalog.group(catalog.available())?;
+        let mut remaining = MAX_SELECTED;
+        report(control, 0, groups.len())?;
+        for (i, group) in groups.iter().enumerate() {
+            remaining -= reader.layer(group.layer, remaining, control)?.len();
+            report(control, i + 1, groups.len())?;
+        }
+        Ok(())
     }
 
     /// Supply an authenticated catalog and the approved plan's additions.
@@ -213,7 +236,15 @@ impl Reader {
 
     fn layer(&mut self, layer: &Layer, remaining: usize, control: &Control<'_>) -> Result<Vec<u8>> {
         ensure!(remaining > 0, "Selected torrent metadata exceeds 64 MiB");
-        let bytes = self.read(layer.torrent(), remaining.min(MAX_DOCUMENT), control)?;
+        let cap = remaining.min(MAX_DOCUMENT);
+        if matches!(self.base, Base::Https(..))
+            && let Ok(config) = crate::config_dir()
+        {
+            return cache::get(&config, layer, cap, control, || {
+                self.read(layer.torrent(), cap, control)
+            });
+        }
+        let bytes = self.read(layer.torrent(), cap, control)?;
         layer.verify(&bytes)?;
         Ok(bytes)
     }
@@ -374,6 +405,103 @@ mod tests {
             },
         )?;
         Ok((dir, source, pin))
+    }
+
+    #[test]
+    fn descriptor_cache_reuses_only_current_pins_and_respects_remaining_budget() -> Result<()> {
+        let (dir, source, pin) = fixtures()?;
+        let root = dir.path().canonicalize()?;
+        let ctl = Control {
+            cancel: &AtomicBool::new(false),
+            progress: &|_, _| {},
+        };
+        let doc = source.catalog(&pin, Settings::default(), &ctl)?;
+        let catalog = catalog::parse(&doc)?;
+        let layer = catalog.group(catalog.available())?[0].layer;
+        let cached = root.join("torrent-cache/base.torrent");
+        // The fixture lacks extra.torrent. Neither local nor bundled sources
+        // should try to resolve it during a background warm.
+        source.prefetch(&catalog, Settings::default(), &ctl)?;
+        Source::Bundled(&[]).prefetch(&catalog, Settings::default(), &ctl)?;
+        let never = || -> Result<Vec<u8>> { panic!("unexpected metadata request") };
+        let fetch = || Ok(b"abc".to_vec());
+        assert_eq!(cache::get(&root, layer, 3, &ctl, fetch)?, b"abc");
+        assert_eq!(fs::read(&cached)?, b"abc");
+        assert_eq!(cache::get(&root, layer, 3, &ctl, never)?, b"abc");
+        assert!(cache::get(&root, layer, 2, &ctl, never).is_err());
+
+        fs::write(&cached, b"bad")?;
+        assert!(cache::get(&root, layer, 3, &ctl, || Ok(b"bad".to_vec())).is_err());
+        assert_eq!(cache::get(&root, layer, 3, &ctl, fetch)?, b"abc");
+        assert_eq!(fs::read(&cached)?, b"abc");
+        let mut next: serde_json::Value = serde_json::from_slice(&doc)?;
+        next["layers"][0]["sha256"] = json!(crate::trust::sha256(b"new"));
+        let next = catalog::parse(&serde_json::to_vec(&next)?)?;
+        let replacement = next.group(next.available())?[0].layer;
+        assert_eq!(
+            cache::get(&root, replacement, 3, &ctl, || Ok(b"new".to_vec()))?,
+            b"new"
+        );
+        assert_eq!(fs::read(&cached)?, b"new");
+        ctl.cancel.store(true, Ordering::Relaxed);
+        assert!(cache::get(&root, replacement, 3, &ctl, never).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn overlapping_requests_share_the_verified_descriptor() -> Result<()> {
+        use std::sync::{Barrier, atomic::AtomicUsize};
+        let (dir, source, pin) = fixtures()?;
+        let root = dir.path().canonicalize()?;
+        let stop = AtomicBool::new(false);
+        let control = || Control {
+            cancel: &stop,
+            progress: &|_, _| {},
+        };
+        let catalog = catalog::parse(&source.catalog(&pin, Settings::default(), &control())?)?;
+        let layer = catalog.group(catalog.available())?[0].layer;
+        let start = Barrier::new(2);
+        let calls = AtomicUsize::new(0);
+        let request = || {
+            start.wait();
+            cache::get(&root, layer, 3, &control(), || {
+                calls.fetch_add(1, Ordering::Relaxed);
+                Ok(b"abc".to_vec())
+            })
+        };
+        std::thread::scope(|scope| -> Result<()> {
+            let warm = scope.spawn(request);
+            let foreground = request();
+            assert_eq!(warm.join().unwrap()?, b"abc");
+            assert_eq!(foreground?, b"abc");
+            Ok(())
+        })?;
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn unsafe_or_full_descriptor_cache_does_not_block_verified_metadata() -> Result<()> {
+        let (dir, source, pin) = fixtures()?;
+        let root = dir.path().canonicalize()?;
+        let ctl = Control {
+            cancel: &AtomicBool::new(false),
+            progress: &|_, _| {},
+        };
+        let catalog = catalog::parse(&source.catalog(&pin, Settings::default(), &ctl)?)?;
+        let layer = catalog.group(catalog.available())?[0].layer;
+        let cache = root.join("torrent-cache");
+        let cached = cache.join("base.torrent");
+        let get = || cache::get(&root, layer, 3, &ctl, || Ok(b"abc".to_vec()));
+        fs::create_dir(&cache)?;
+        fs::hard_link(root.join("base.torrent"), &cached)?;
+        assert!(cache::get(&root, layer, 3, &ctl, || Ok(b"bad".to_vec())).is_err());
+        assert_eq!(get()?, b"abc");
+        fs::remove_file(&cached)?;
+        File::create(cache.join("old.torrent"))?.set_len(MAX_SELECTED as u64)?;
+        assert_eq!(get()?, b"abc");
+        assert!(!cached.exists());
+        Ok(())
     }
 
     #[test]

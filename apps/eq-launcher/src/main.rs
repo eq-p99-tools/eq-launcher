@@ -16,6 +16,7 @@ mod server_files;
 mod session;
 mod sharing;
 mod signed_inventory;
+mod startup;
 mod torrents;
 mod transfer_limits;
 mod utility_setup;
@@ -80,8 +81,10 @@ fn main() -> eframe::Result {
         opts,
         Box::new(|cc| {
             theme(&cc.egui_ctx);
+            let loading = startup::Loading::start();
             let mut launcher = Launcher::startup(installation::settings_path())?;
-            launcher.refresh_inventory(None);
+            launcher.loading = loading;
+            launcher.session.checking_ma = true;
             launcher.updates.start(cc.egui_ctx.clone());
             Ok(Box::new(launcher))
         }),
@@ -148,10 +151,10 @@ impl Catalog {
         )
     }
     fn profile_options(
-        bytes: &[u8],
+        doc: &manifest::Parsed,
         profile: &str,
     ) -> Result<(Vec<manifest::Choice>, BTreeSet<String>)> {
-        let mut options = manifest::choices(bytes, profile)?;
+        let mut options = doc.choices(profile)?;
         // Ranked choices come first, with profile order breaking ties.
         options.sort_by_key(|o| (o.order.is_none(), o.order));
         let defaults = options
@@ -162,11 +165,26 @@ impl Catalog {
         Ok((options, defaults))
     }
     fn load(bytes: Vec<u8>, name: String) -> Result<Self> {
-        let profiles = manifest::profiles(&bytes)?;
+        Ok(Self::load_with_release(bytes, name)?.0)
+    }
+
+    fn load_with_release(
+        bytes: Vec<u8>,
+        name: String,
+    ) -> Result<(Self, Option<manifest::P99Release>)> {
+        let doc = manifest::Parsed::parse(&bytes)?;
+        let profiles = doc.profiles();
         let profile = profiles.first().context("No profiles available")?.clone();
-        let (options, extras) = Self::profile_options(&bytes, &profile)?;
-        let single_graphics = manifest::single_graphics(&bytes, &profile)?;
-        let mut catalog = Self {
+        let (options, extras) = Self::profile_options(&doc, &profile)?;
+        let single_graphics = doc.single_graphics(&profile)?;
+        let selection = doc.resolve(&profile, &extras.iter().cloned().collect::<Vec<_>>());
+        if name == torrents::NAME {
+            ensure!(
+                selection.as_ref().is_ok_and(|s| s.generation == "titanium"),
+                "This pack source does not cover the Titanium installation"
+            );
+        }
+        let catalog = Self {
             client: None,
             bytes,
             name,
@@ -176,17 +194,9 @@ impl Catalog {
             installed_profile: None,
             options,
             extras,
-            conflict: None,
+            conflict: selection.err().map(|e| e.to_string()),
         };
-        let selection = catalog.selection();
-        if catalog.name == torrents::NAME {
-            ensure!(
-                selection.as_ref().is_ok_and(|s| s.generation == "titanium"),
-                "This pack source does not cover the Titanium installation"
-            );
-        }
-        catalog.conflict = selection.err().map(|e| e.to_string());
-        Ok(catalog)
+        Ok((catalog, doc.into_p99_release()))
     }
 
     fn installed(root: &Path) -> Result<Option<Self>> {
@@ -288,8 +298,9 @@ impl Catalog {
     }
 
     fn switch_profile(&mut self, profile: String) -> Result<()> {
-        let (options, extras) = Self::profile_options(&self.bytes, &profile)?;
-        let single_graphics = manifest::single_graphics(&self.bytes, &profile)?;
+        let doc = manifest::Parsed::parse(&self.bytes)?;
+        let (options, extras) = Self::profile_options(&doc, &profile)?;
+        let single_graphics = doc.single_graphics(&profile)?;
         self.client = None;
         self.profile = profile;
         self.options = options;
@@ -562,6 +573,7 @@ impl Navigation {
 
 struct Launcher {
     navigation: Navigation,
+    loading: startup::Loading,
     cursor_previews: cursor_preview::Previews,
     scan_open: bool,
     updates: self_update::Updates,
@@ -584,6 +596,7 @@ struct Launcher {
     scan_ma: Option<bool>,
     inventory_error: Option<String>,
     sharing: Option<sharing::Sharing>,
+    pending_sharing_setup: bool,
     target: Option<PathBuf>,
     include_damaged: bool,
     unfinished: Vec<String>,
@@ -601,6 +614,7 @@ impl Launcher {
     fn new() -> Result<Self> {
         Ok(Self {
             navigation: Navigation::default(),
+            loading: Default::default(),
             cursor_previews: Default::default(),
             scan_open: false,
             updates: Default::default(),
@@ -622,6 +636,7 @@ impl Launcher {
             scan_ma: None,
             inventory_error: None,
             sharing: None,
+            pending_sharing_setup: false,
             target: None,
             include_damaged: false,
             unfinished: Vec::new(),
@@ -653,6 +668,8 @@ impl Launcher {
     }
 
     fn bind_sharing(&mut self, setup: bool) {
+        // The user can choose an installation before the first catalog arrives.
+        self.pending_sharing_setup = setup && self.bundle.is_none();
         self.sharing = match (&self.preferences, self.bundle.clone(), self.session.visible) {
             (Some(file), Some(bundle), true) => Some(sharing::Sharing::open(
                 file,
@@ -937,6 +954,10 @@ impl Launcher {
     }
 
     fn enter_pack_selection(&mut self) {
+        self.enter_packs(false);
+    }
+
+    fn enter_packs(&mut self, just_refreshed: bool) {
         if self.inventory_error.is_some() || self.bundle.is_none() {
             return;
         }
@@ -960,7 +981,11 @@ impl Launcher {
         // A first scan detects only. Validation always needs the user's
         // explicit click after the inferred selection is visible.
         if self.catalog.needs_detection() && self.catalog.conflict.is_none() {
-            self.start(Request::Scan);
+            if just_refreshed {
+                self.start_checked(Request::Scan);
+            } else {
+                self.start(Request::Scan);
+            }
         }
     }
 
@@ -1332,6 +1357,9 @@ impl Launcher {
     }
 
     fn health(&self) -> String {
+        if self.loading.packs_pending() {
+            return "Loading file list…".into();
+        }
         if self.error.is_some() {
             return "Check file list or scan errors".into();
         }
@@ -1655,6 +1683,9 @@ impl Launcher {
     }
 
     fn page(&mut self, ui: &mut Ui) {
+        if self.waiting_for_lists(ui) {
+            return;
+        }
         if self.screen() == Screen::Changes {
             let idle = self.job.is_none();
             let back = back_to(ui, "Back to scan results", idle);
@@ -1855,6 +1886,7 @@ impl Launcher {
     }
 
     fn draw(&mut self, ui: &mut Ui) {
+        self.poll_startup(ui.ctx());
         self.poll();
         self.cursor_previews.poll(ui.ctx(), self.bundle.as_ref());
         if self.scan_refresh.is_some() {

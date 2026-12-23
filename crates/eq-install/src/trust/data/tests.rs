@@ -338,6 +338,43 @@ fn same_signed_index_reuses_only_verified_payloads() -> Result<()> {
 }
 
 #[test]
+fn changed_signed_index_reuses_each_unchanged_document_independently() -> Result<()> {
+    let f = Fixture::new("signer")?;
+    let repo = f.repo();
+    let remote = f.dir.path().join("remote");
+    f.publish(1)?;
+    let first = refresh(&repo)?;
+
+    f.publish(2)?;
+    fs::remove_file(remote.join("catalog.json"))?;
+    let second = repo.update(Settings::default(), &control())?;
+    assert_eq!(second.version(), 2);
+    assert_ne!(second.manifest(), first.manifest());
+    assert_eq!(second.catalog(), first.catalog());
+
+    for version in 3..=4 {
+        f.write(version, |_, manifest, catalog| {
+            manifest["revision"] = json!("test-2");
+            catalog["layers"][0]["version"] = json!("r2");
+        })?;
+        fs::remove_file(remote.join("manifest.json"))?;
+        if version == 4 {
+            // Only the index changed. Reuse both exact byte strings.
+            fs::remove_file(remote.join("catalog.json"))?;
+        }
+        let next = repo.update(Settings::default(), &control())?;
+        assert_eq!(next.version(), version);
+        assert_eq!(next.manifest(), second.manifest());
+        assert_ne!(next.catalog(), second.catalog());
+    }
+    // A matching pair of pins cannot authorize an invalid signature.
+    fs::write(remote.join("index.sig"), [0; 64])?;
+    assert!(repo.update(Settings::default(), &control()).is_err());
+    assert_eq!(repo.offline(&control())?.version(), 4);
+    Ok(())
+}
+
+#[test]
 fn fresh_offline_and_superseded_scans_are_distinct() -> Result<()> {
     let f = Fixture::new("old")?;
     let repo = f.repo();
@@ -394,7 +431,10 @@ fn bad_updates_leave_the_verified_record_unchanged() -> Result<()> {
         ("catalog.json", b"{}".to_vec()),
         ("index.json", vec![0; MAX_INDEX_BYTES + 1]),
     ] {
-        f.publish(4)?;
+        // Change both pins so corruption in either remote payload is read.
+        f.write(4, |_, _, catalog| {
+            catalog["layers"][0]["version"] = json!("r2");
+        })?;
         fs::write(f.dir.path().join("remote").join(name), bytes)?;
         rejected()?;
     }

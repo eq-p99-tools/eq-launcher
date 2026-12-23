@@ -89,6 +89,22 @@ struct Pins {
     catalog_sha256: String,
 }
 
+/// Untrusted download hints only. A match skips a transfer, never the
+/// signature, checkpoint, expiry or payload checks in [verify].
+pub(crate) fn data_reuse_hints<'a>(
+    index: &[u8],
+    manifest: &'a [u8],
+    catalog: &'a [u8],
+) -> [Option<&'a [u8]>; 2] {
+    let Ok(index) = serde_json::from_slice::<Index<Pins>>(index) else {
+        return [None; 2];
+    };
+    [
+        (sha256(manifest) == index.content.manifest_sha256).then_some(manifest),
+        (sha256(catalog) == index.content.catalog_sha256).then_some(catalog),
+    ]
+}
+
 /// The precise authenticated byte slices. Parse these directly instead of
 /// reopening files that could have changed after verification.
 #[derive(Debug)]

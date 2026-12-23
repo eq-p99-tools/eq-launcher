@@ -132,10 +132,43 @@ pub struct Choice {
     pub requires: Vec<String>,
 }
 
+/// Read several views of one validated inventory without re-parsing its files.
+/// The caller must still authenticate the source before using any download URL.
+pub struct Parsed(Manifest);
+
+impl Parsed {
+    pub fn parse(json: &[u8]) -> Result<Self> {
+        Manifest::parse(json).map(Self)
+    }
+
+    pub fn profiles(&self) -> Vec<String> {
+        self.0.profiles.iter().map(|p| p.id.clone()).collect()
+    }
+
+    pub fn choices(&self, profile: &str) -> Result<Vec<Choice>> {
+        choices_for(&self.0, profile)
+    }
+
+    pub fn single_graphics(&self, profile: &str) -> Result<bool> {
+        Ok(self.0.profile(profile)?.executable == "original")
+    }
+
+    pub fn resolve(&self, profile: &str, extras: &[String]) -> Result<Selection> {
+        resolve_for(&self.0, profile, extras)
+    }
+
+    pub fn into_p99_release(self) -> Option<P99Release> {
+        self.0.p99.filter(|release| release.enabled)
+    }
+}
+
 /// A mixed component stays in the general content list. Installing a skin
 /// does not select it as the active UI.
 pub fn choices(json: &[u8], profile: &str) -> Result<Vec<Choice>> {
-    let doc = Manifest::parse(json)?;
+    Parsed::parse(json)?.choices(profile)
+}
+
+fn choices_for(doc: &Manifest, profile: &str) -> Result<Vec<Choice>> {
     let mut kinds = BTreeMap::new();
     for file in &doc.files {
         let kind = kinds.entry(&file.component).or_insert(&file.kind);
@@ -183,7 +216,7 @@ pub fn release_revision(json: &[u8], catalog: &[Entry]) -> Result<String> {
     let doc = Manifest::parse(json)?;
     ensure!(doc.profiles.len() <= 32, "Too many release profiles");
     for profile in &doc.profiles {
-        resolve(json, &profile.id, &[])?;
+        resolve_for(&doc, &profile.id, &[])?;
     }
     let known: BTreeMap<_, _> = doc
         .files
@@ -223,7 +256,7 @@ pub fn options(json: &[u8], profile: &str) -> Result<Vec<String>> {
 
 /// The original client installs a single graphics replacement in place.
 pub fn single_graphics(json: &[u8], profile: &str) -> Result<bool> {
-    Ok(Manifest::parse(json)?.profile(profile)?.executable == "original")
+    Parsed::parse(json)?.single_graphics(profile)
 }
 
 pub(crate) fn graphics_profile(json: &[u8], server: Option<&str>) -> Result<String> {
@@ -362,7 +395,10 @@ pub fn texture_changes(
 /// Resolve required dependencies and selected extras, independent of input order.
 /// A deselected path remains listed as excluded. No deletion is implied.
 pub fn resolve(json: &[u8], profile: &str, extras: &[String]) -> Result<Selection> {
-    let manifest = Manifest::parse(json)?;
+    Parsed::parse(json)?.resolve(profile, extras)
+}
+
+fn resolve_for(manifest: &Manifest, profile: &str, extras: &[String]) -> Result<Selection> {
     let preset = manifest.profile(profile)?;
     for extra in extras {
         ensure!(
@@ -517,8 +553,8 @@ pub fn resolve(json: &[u8], profile: &str, extras: &[String]) -> Result<Selectio
     );
     let native = preset.executable == "native";
     let selection = Selection {
-        revision: manifest.revision,
-        generation: manifest.generation,
+        revision: manifest.revision.clone(),
+        generation: manifest.generation.clone(),
         files,
         excluded,
     };
@@ -968,6 +1004,27 @@ mod tests {
     fn check(doc: &Value, extras: &[&str]) -> Result<Selection> {
         let extras = extras.iter().map(|id| id.to_string()).collect::<Vec<_>>();
         resolve(&serde_json::to_vec(doc)?, "classic", &extras)
+    }
+
+    #[test]
+    fn parsed_catalog_preserves_profile_validation_and_release_visibility() -> Result<()> {
+        let mut doc = demo();
+        for enabled in [false, true] {
+            doc["p99"] = json!({
+                "enabled": enabled, "version": 62, "size": 123, "sha256": "a".repeat(64),
+                "url": "https://www.project1999.com/files/P99FilesV62.zip", "disable": []
+            });
+            let bytes = serde_json::to_vec(&doc)?;
+            let parsed = Parsed::parse(&bytes)?;
+            assert_eq!(parsed.profiles(), profiles(&bytes)?);
+            assert_eq!(
+                parsed.resolve("classic", &[])?,
+                resolve(DEMO, "classic", &[])?
+            );
+            assert!(parsed.resolve("classic", &["unknown".into()]).is_err());
+            assert_eq!(parsed.into_p99_release(), p99_release(&bytes)?);
+        }
+        Ok(())
     }
 
     #[test]

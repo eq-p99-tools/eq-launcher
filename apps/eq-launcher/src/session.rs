@@ -69,6 +69,7 @@ enum ClientSelection {
 pub struct Session {
     pub visible: bool,
     pub(super) downloads: Downloads,
+    pub(super) checking_ma: bool,
     root: PathBuf,
     updates: crate::server_files::Updates,
     updating: bool,
@@ -104,6 +105,9 @@ impl Session {
     // Never silently switch a saved client.
     fn unavailable_selection(&self) -> Option<&'static str> {
         if self.native.is_some() && !self.downloads.ma {
+            if self.checking_ma {
+                return Some("Checking MA Client availability…");
+            }
             Some(
                 "MA Client is unavailable. Choose Titanium Client or try again after restarting the launcher.",
             )
@@ -190,6 +194,7 @@ impl Session {
             *self = Self {
                 root: root.to_owned(),
                 downloads: self.downloads,
+                checking_ma: self.checking_ma,
                 ..Default::default()
             };
         }
@@ -416,7 +421,11 @@ impl Session {
                         choice(ui, self.is_ma(), MA_CLIENT)
                     })
                     .on_hover_text("Use a third-party client for Project 1999 or explore zones offline. Downloads MA Client if needed.")
-                    .on_disabled_hover_text("No MA Client download is available for this system.")
+                    .on_disabled_hover_text(if self.checking_ma {
+                        "Checking MA Client availability…"
+                    } else {
+                        "No MA Client download is available for this system."
+                    })
                     .clicked()
                 {
                     match eq_install::ma_update::has_installation() {
@@ -454,11 +463,9 @@ impl Session {
         release: Option<&eq_install::manifest::P99Release>,
     ) -> Action {
         self.poll(ui.ctx());
-        if self.loading_choice(ui) {
-            return Action::Stay;
-        }
+        let restoring = self.loading_choice(ui);
         ui.spacing_mut().item_spacing.y = 11.;
-        let idle = !self.active() && self.can_refresh_inventory();
+        let idle = !restoring && !self.active() && self.can_refresh_inventory();
         if idle
             && let Some(task) = &mut self.automatic
             && !task.startup_pending(ui.ctx())
@@ -468,7 +475,8 @@ impl Session {
                 self.ma_dialog = Some(task);
             }
         }
-        let enabled = !self.active()
+        let enabled = !restoring
+            && !self.active()
             && self.ma_dialog.is_none()
             && self.selection.is_none()
             && self.managed.is_none();
@@ -555,7 +563,18 @@ impl Session {
             return action;
         }
         ui.add_enabled_ui(enabled, |ui| {
-            form_card(ui, |ui| self.client_ui(ui));
+            form_card(ui, |ui| {
+                if restoring {
+                    field(ui, "Game client", |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Verifying the saved game client…");
+                        });
+                    });
+                } else {
+                    self.client_ui(ui);
+                }
+            });
         });
         if self.has_utility_rows() {
             ui.add_enabled_ui(self.can_refresh_inventory(), |ui| {

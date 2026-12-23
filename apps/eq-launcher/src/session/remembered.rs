@@ -68,7 +68,6 @@ impl Session {
             return false;
         };
         if !task.is_finished() {
-            ui.label("Verifying the saved game client");
             ui.ctx().request_repaint_after(Duration::from_millis(50));
             return true;
         }

@@ -53,6 +53,31 @@ pub struct Downloads {
     pub archive: bool,
 }
 
+impl Downloads {
+    pub(super) fn from_lists(
+        ma: bool,
+        resources: Option<eq_install::resources::Availability>,
+    ) -> Self {
+        Self {
+            ma,
+            proxy_listed: resources.is_some_and(|r| r.proxy_listed),
+            ninja_listed: resources.is_some_and(|r| r.ninja_listed),
+            proxy: resources.is_some_and(|r| r.proxy),
+            ninjalooter: resources.and_then(|r| r.ninjalooter),
+            archive: resources.is_some_and(|r| r.archive),
+        }
+    }
+}
+
+pub(super) fn refresh_resources(
+    control: &Control<'_>,
+) -> Option<eq_install::resources::Availability> {
+    eq_install::resources::refresh(control)
+        .and_then(|()| eq_install::resources::availability())
+        .ok()
+        .flatten()
+}
+
 #[derive(Debug)]
 pub enum Outcome {
     Detected(Box<eq_install::manifest::detect::Detected>),
@@ -251,10 +276,7 @@ impl Job {
                         cancel,
                         progress: &|_, _| {},
                     };
-                    eq_install::resources::refresh(&control)
-                        .and_then(|()| eq_install::resources::availability())
-                        .ok()
-                        .flatten()
+                    refresh_resources(&control)
                 });
                 let ma = scope.spawn(|| {
                     let control = Control {
@@ -266,14 +288,7 @@ impl Job {
                 let inventory =
                     eq_install::trust::data::refresh(control).map(crate::torrents::Bundle::signed);
                 let resources = resources.join().ok().flatten();
-                let downloads = Downloads {
-                    ma: ma.join().unwrap_or(false),
-                    proxy_listed: resources.is_some_and(|r| r.proxy_listed),
-                    ninja_listed: resources.is_some_and(|r| r.ninja_listed),
-                    proxy: resources.is_some_and(|r| r.proxy),
-                    ninjalooter: resources.and_then(|r| r.ninjalooter),
-                    archive: resources.is_some_and(|r| r.archive),
-                };
+                let downloads = Downloads::from_lists(ma.join().unwrap_or(false), resources);
                 Ok((
                     Outcome::Inventory(Box::new(inventory), Some(downloads)),
                     Vec::new(),

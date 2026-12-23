@@ -40,6 +40,8 @@ impl Launcher {
     }
 
     pub(super) fn refresh_inventory(&mut self, request: Option<Request>) {
+        self.loading = Default::default();
+        self.session.checking_ma = false;
         self.scan_refresh = None;
         self.output = None;
         self.review = None;
@@ -91,6 +93,9 @@ impl Launcher {
         downloads: Option<crate::job::Downloads>,
     ) {
         if let Some(downloads) = downloads {
+            // A full scan refresh supersedes any slower startup responses.
+            self.loading = Default::default();
+            self.session.checking_ma = false;
             if downloads.ma != self.session.downloads.ma
                 && self.versions.is_some()
                 && let Some(root) = self.target.clone()
@@ -109,6 +114,9 @@ impl Launcher {
             self.catalog.name != torrents::NAME || self.catalog.bytes == bundle.manifest()
         });
         if stale {
+            if self.job.is_some() && self.install.is_none() {
+                self.files = true;
+            }
             self.job = None;
             self.scan_open = false;
             self.versions = None;
@@ -183,8 +191,18 @@ impl Launcher {
             self.bundle = Some(bundle);
             return Ok(());
         }
-        let mut next = bundle.inventory()?;
+        let next = bundle.inventory()?;
         let release = bundle.p99_release()?;
+        self.accept_inventory(bundle, next, release, request)
+    }
+
+    pub(super) fn accept_inventory(
+        &mut self,
+        bundle: Bundle,
+        mut next: crate::Catalog,
+        release: Option<eq_install::manifest::P99Release>,
+        request: Option<Request>,
+    ) -> Result<()> {
         let packs = self.catalog.name == torrents::NAME;
         let changed = packs && next.bytes != self.catalog.bytes;
         let first = self.bundle.is_none();
@@ -213,7 +231,7 @@ impl Launcher {
         self.update_p99(release);
         self.bundle = Some(bundle.clone());
         if first {
-            self.bind_sharing(false);
+            self.bind_sharing(self.pending_sharing_setup);
         } else if revised && let Some(sharing) = &mut self.sharing {
             sharing.set_bundle(bundle.clone());
         }
@@ -221,11 +239,13 @@ impl Launcher {
             self.review_return = None;
             self.output = None;
             self.review = None;
-            if self.install.is_none() {
+            // An idle startup refresh must not navigate away from Home or Play.
+            if self.files || request.is_some() {
                 self.files = true;
+                self.error = Some(
+                    "Zones and packs changed. Review the new selection before continuing.".into(),
+                );
             }
-            self.error =
-                Some("Zones and packs changed. Review the new selection before continuing.".into());
         } else if let Some(request) = request {
             self.start_checked(match request {
                 Request::PreviewChanges(_) => Request::PreviewChanges(bundle),
@@ -237,6 +257,7 @@ impl Launcher {
 
     pub(super) fn inventory_status(&self, ui: &mut Ui) {
         if self.inventory_error.is_none()
+            && self.scan_refresh.is_none()
             && let Some(bundle) = &self.bundle
             && let Some(detail) = bundle.warning()
         {
