@@ -1,4 +1,6 @@
 features:
+  - "Opt into early MA Client builds under **More → MA Client options → Include pre-releases**. Turning it off keeps the version you installed."
+  - "The launcher checks for available downloads at startup and looks for new packs whenever you open **Files & packs**."
   - "Use **Launch EQ** from Play, Files & packs or scan results. Choose the other client from the arrow menu for one session without changing your default. MA Client must already be installed and its warning accepted."
   - "Open installed utilities with the teal **Launch** buttons on Play or the arrow beside **Launch EQ**."
   - "Choose content and packs together in **Files & packs**. **Review changes** shows new packs and repairs in one list, with the source beside each download size. Choose **Apply changes** once to install everything you reviewed."

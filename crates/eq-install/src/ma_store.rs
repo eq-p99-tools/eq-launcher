@@ -39,9 +39,10 @@ pub struct Asset {
 }
 
 impl Asset {
-    // Stable channel only. Require canonical decimal components so two
-    // spellings cannot address the same release or alter path resolution.
-    fn version(&self) -> Result<[u64; 3]> {
+    // A rollback pointer can refer to either channel. Channel eligibility
+    // belongs to the signed offer. Store paths require canonical SemVer
+    // without build metadata, with the same length bound as signed assets.
+    fn version(&self) -> Result<semver::Version> {
         ensure!(self.target == host_target()?, "Wrong MA Client platform");
         ensure!(
             (1..=512 * 1024 * 1024).contains(&self.size)
@@ -52,18 +53,8 @@ impl Asset {
                     .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
             "Invalid MA Client asset"
         );
-        let mut parts = self.release.split('.');
-        let mut version = [0; 3];
-        for number in &mut version {
-            let text = parts.next().context("Missing release component")?;
-            *number = text.parse::<u64>().context("Invalid stable release")?;
-            ensure!(text == number.to_string(), "Noncanonical stable release");
-        }
-        ensure!(
-            parts.next().is_none(),
-            "Expected a stable MA Client release"
-        );
-        Ok(version)
+        crate::trust::validate_release(&self.release, "preview")?;
+        Ok(semver::Version::parse(&self.release)?)
     }
 
     fn path(&self, root: &Path) -> PathBuf {
@@ -204,6 +195,16 @@ fn budget(root: &Path, bytes: Option<u64>) -> Result<()> {
         ..Default::default()
     })?;
     Ok(())
+}
+
+/// Suppress downgrade offers even after a rollback. An equal version still
+/// needs preflight's exact asset comparison before any download.
+pub(super) fn below_version_floor(root: &Path, asset: &Asset) -> Result<bool> {
+    let incoming = asset.version()?;
+    let Some(existing) = state(root)? else {
+        return Ok(false);
+    };
+    Ok(incoming < existing.highest.version()?)
 }
 
 /// Check the release, platform, version floor and available space before a
@@ -467,6 +468,41 @@ mod tests {
     }
 
     #[test]
+    fn prereleases_use_semver_order_and_keep_the_highest_floor_after_rollback() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let c = &control();
+        let early = asset("1.1.0-rc.2", b"early");
+        let later = asset("1.1.0-rc.10", b"later");
+        let stable = asset("1.1.0", b"final");
+        assert!(!below_version_floor(root, &early)?);
+        let first = install(root, &early, &b"early"[..], c)?;
+        assert!(!below_version_floor(root, &later)?);
+        let second = install(root, &later, &b"later"[..], c)?;
+        assert_ne!(first, second);
+        assert!(below_version_floor(root, &early)?);
+        assert!(below_version_floor(root, &asset("1.0.9", b"old"))?);
+        assert!(!below_version_floor(root, &later)?);
+        assert!(preflight(root, &asset("1.1.0-rc.10", b"other")).is_err());
+
+        assert_eq!(rollback(root, c)?, first);
+        let between = asset("1.1.0-rc.9", b"mid");
+        assert!(below_version_floor(root, &between)?);
+        assert!(preflight(root, &between).is_err());
+        assert_eq!(install(root, &later, std::io::empty(), c)?, second);
+        assert!(!below_version_floor(root, &stable)?);
+        {
+            let _lock = lock(root)?;
+            record_start(root)?;
+        }
+        install(root, &stable, &b"final"[..], c)?;
+        assert_eq!(rollback(root, c)?, second);
+        assert!(below_version_floor(root, &asset("1.1.0-rc.11", b"rc"))?);
+        assert!(!below_version_floor(root, &asset("1.2.0-beta.1", b"next"))?);
+        Ok(())
+    }
+
+    #[test]
     fn untried_updates_preserve_the_fallback_until_process_creation() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let root = tmp.path();
@@ -551,7 +587,12 @@ mod tests {
         let root = &tmp.path().join("store");
         for release in [
             "../1.0.0",
-            "0.1.0-beta.1",
+            "0.1.0-beta.01",
+            "0.1.0-rc..1",
+            "0.1.0-rc/1",
+            "0.1.0-rc.1+build",
+            "0.1.0+build",
+            "1.0.0-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "00.0.1",
             "1.2",
             "1.2.3.4",

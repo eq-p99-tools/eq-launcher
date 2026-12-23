@@ -125,9 +125,9 @@ class CheckRelease(unittest.TestCase):
         self.meta.write_bytes((raw + "\n").encode())
         self.checksums(*self.ordered)
 
-    def universal_release(self):
-        self.ma_release("0.1.2")
-        self.dmg = self.assets / f"eq-client-v0.1.2-{MAC}.dmg"
+    def universal_release(self, version="0.1.2"):
+        self.ma_release(version)
+        self.dmg = self.assets / f"eq-client-v{version}-{MAC}.dmg"
         self.dmg.write_bytes(b"sample" + b"koly".ljust(512, b"\0"))
         self.ordered.insert(2, self.dmg)
         self.args += ["--target", MAC]
@@ -256,6 +256,46 @@ class CheckRelease(unittest.TestCase):
     def test_ma_stable_only(self):
         self.ma_release("0.1.1-rc.1")
         self.call("--record")
+
+    def test_ma_preview_requires_opt_in_on_both_passes_and_external_provenance(self):
+        self.ma_release("0.1.2-rc.10")
+        self.call("--record", reason=b"stable version")
+        self.args.append("--ma-preview")
+        flags = self.pinned()
+        self.call("--record", "--ma-index-assets", reason=b"provenance")
+        self.call(*flags[:-1], "0" * 64, "--ma-index-assets", reason=b"pin")
+        fields = json.loads(self.call(*flags, "--ma-index-assets", valid=True))
+        self.assertEqual(fields, {"channel": "preview", "release": "0.1.2-rc.10",
+                                  "assets": json.loads(self.record.read_bytes())["assets"]})
+        self.args.pop()
+        self.call(*flags, "--ma-index-assets", reason=b"stable version")
+        self.win.write_bytes(self.win.read_bytes() + b"changed")
+        self.write_metadata()
+        self.call(*flags, "--ma-preview", "--ma-index-assets", reason=b"trusted build")
+
+    def test_ma_preview_still_requires_mac_receipt_for_a_dmg(self):
+        self.universal_release("0.1.2-beta.001a")
+        self.args.append("--ma-preview")
+        self.call("--record", reason=b"receipt")
+        self.args.extend(self.pin)
+        fields = json.loads(self.call(*self.pinned(), "--ma-index-assets", valid=True))
+        self.assertEqual(fields["release"], "0.1.2-beta.001a")
+        self.assertEqual([a["target"] for a in fields["assets"]], [WINDOWS, LINUX])
+
+    def test_ma_preview_only_accepts_bare_semver_prereleases_for_ma(self):
+        self.call("--record", "--ma-preview", reason=b"--product eq-client")
+        self.ma_release("0.1.2-rc.1")
+        self.args.append("--ma-preview")
+        self.args[1] = "v0.1.2-rc.2"
+        self.call("--record", reason=b"mismatched tag")
+        for version in ("0.1.2", "0.1.2-", "0.1.2-rc.01", "00.1.2-rc.1", "0.1.2-a..b",
+                        "0.1.2-a_b", "0.1.2-rc.1+build", "0.1.2-" + "a" * 59):
+            with self.subTest(version=version):
+                self.args[1], self.args[3] = "v" + version, version
+                self.call("--record", reason=b"prerelease version")
+        for version in ("0.1.0-beta.1", f"{2**64}.1.2-rc.1"):
+            self.args[1], self.args[3] = "v" + version, version
+            self.call("--record", reason=b"unsupported MA Client version")
 
     def test_coordinated_replacement(self):
         flags = self.pinned()

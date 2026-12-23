@@ -6,6 +6,9 @@ use eframe::egui::{self, Ui};
 use eq_install::transfers::{self, Settings};
 use std::path::PathBuf;
 
+#[cfg(test)]
+mod pointer_tests;
+
 pub(crate) struct Editor {
     path: Result<PathBuf>,
     pub values: Settings,

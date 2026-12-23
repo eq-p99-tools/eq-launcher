@@ -58,7 +58,7 @@ impl Activation {
         control: &Control<'_>,
     ) -> Result<Box<Plan>> {
         let Some(Bundle::Signed(data)) = bundle else {
-            anyhow::bail!("Refresh the file list before switching Titanium packs.");
+            anyhow::bail!("Reopen Files & packs before switching Titanium packs.");
         };
         ensure!(self.pending(), "Choose a Titanium pack first.");
         let graphics = self

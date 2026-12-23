@@ -202,14 +202,15 @@ Opening the launcher does not start a game scan, the proxy or the game.
 
 ### When an option is greyed out
 
-The launcher checks signed download lists at startup. Choose **More →
-Refresh download list** on Play to check again. Downloads of MA Client,
+The launcher checks signed download lists at startup. Opening **Files & packs**
+automatically checks for new zones and packs. If the list cannot be verified,
+choose **Retry file list** after your connection is restored. Downloads of MA Client,
 P99 Login Proxy, NinjaLooter, Internet Archive media and Project 1999 files
 need an enabled entry for your system. Local ISOs, physical CDs and Titanium
 Client remain available independently.
 
 If MA Client becomes unavailable, your files are kept. Choose Titanium
-Client or refresh when the download returns. Utilities already verified
+Client or restart the launcher when the download returns. Utilities already verified
 in this game folder remain available even if their downloads disappear.
 
 ## Play and optional SSO
@@ -223,7 +224,11 @@ switches to an existing copy. **Cancel** keeps your current selection.
 The launcher verifies a managed download's size and SHA-256 and keeps it in the
 per-user launcher directory when you switch back to Titanium. On Windows
 the client requires the x64 Visual C++ runtime. **More → MA Client options**
-provides local executable selection and recovery.
+lets you opt into pre-releases, choose a local executable or restore a
+previous version. **Include pre-releases** is off by default. When enabled,
+the launcher offers a newer signed preview if one is available for your
+system. Turning it off keeps your installed version until a newer stable
+release is available. Local executables stay outside managed updates.
 
 The launcher checks the [signed release channel](tools/MA_CLIENT_RELEASES.md)
 when you select MA Client and at startup for an installed managed client.

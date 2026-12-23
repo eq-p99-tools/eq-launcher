@@ -326,11 +326,51 @@ fn more_link_and_chevron_open_the_same_play_menu() -> Result<()> {
         };
         frame(Some(pos));
         let menu = frame(None);
+        assert!(!menu.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == "Refresh download list")
+        }));
         let files = label(&menu, "Files & packs");
         assert!(files.top() > more.bottom());
         frame(Some(files.center()));
         assert!(app.files);
     }
+    Ok(())
+}
+
+#[test]
+fn automatic_pack_check_preserves_a_valid_scan_and_other_downloads() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = Launcher::new()?;
+    app.enable_torrents(Some(torrents::Bundle::test_only()))?;
+    app.target = Some(root.path().to_owned());
+    app.catalog.set_extra(0, true);
+    app.include_damaged = true;
+    app.session.downloads.ma = true;
+    app.session.downloads.proxy = true;
+    let downloads = app.session.downloads;
+    let choices = app.catalog.extras.clone();
+    app.start(Request::Scan);
+    finish(&mut app);
+    assert_eq!(app.screen(), Screen::Results);
+    app.open_files();
+    assert_eq!(app.screen(), Screen::Files);
+    app.finish_inventory(
+        signed_inventory::Pending::Files,
+        Ok(torrents::Bundle::test_only()),
+        None,
+    );
+    assert!(app.review.is_some() && app.output.is_some());
+    assert!(app.include_damaged);
+    assert_eq!(app.catalog.extras, choices);
+    assert_eq!(app.session.downloads, downloads);
+    app.finish_inventory(
+        signed_inventory::Pending::Files,
+        Err(anyhow::anyhow!("No verified copy")),
+        None,
+    );
+    assert!(app.review.is_none() && app.output.is_none());
+    assert!(app.inventory_error.is_some() && app.bundle.is_none());
+    assert_eq!(app.session.downloads, downloads);
     Ok(())
 }
 
@@ -345,6 +385,14 @@ fn back_link_above_title_returns_to_the_calling_page() -> Result<()> {
             }
             app.files = !install;
             app.install = install.then(install::Wizard::default);
+            let _hold_check = if !install && play {
+                let (job, hold) = Job::pending_pack_check();
+                app.refresh = Some(signed_inventory::Pending::Files);
+                app.job = Some(job);
+                Some(hold)
+            } else {
+                None
+            };
             let ctx = egui::Context::default();
             theme(&ctx);
             let mut frame = |events| {
@@ -399,6 +447,7 @@ fn back_link_above_title_returns_to_the_calling_page() -> Result<()> {
             }));
             frame(events);
             assert!(!app.files && app.install.is_none());
+            assert!(app.refresh.is_none() && app.job.is_none() && app.inventory_error.is_none());
             assert_eq!(app.session.visible, play);
         }
     }

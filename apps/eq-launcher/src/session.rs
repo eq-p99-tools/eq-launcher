@@ -57,7 +57,6 @@ pub enum Action {
     Files,
     Verify,
     Change,
-    Refresh,
     Install,
 }
 
@@ -107,7 +106,7 @@ impl Session {
     fn unavailable_selection(&self) -> Option<&'static str> {
         if self.native.is_some() && !self.downloads.ma {
             Some(
-                "MA Client is unavailable. Select Titanium Client or open More and choose Refresh download list.",
+                "MA Client is unavailable. Choose Titanium Client or try again after restarting the launcher.",
             )
         } else {
             None
@@ -360,11 +359,11 @@ impl Session {
         self.ma_dialog = None;
         match action {
             Action::Stay | Action::Close => (),
+            Action::Recheck => self.start_auto_update(),
             Action::Unavailable => {
                 self.downloads.ma = false;
-                self.message = Some(
-                    "MA Client is unavailable. Open More and choose Refresh download list.".into(),
-                );
+                self.message =
+                    Some("MA Client is unavailable. The launcher checks again at startup.".into());
             }
             Action::Error(message) => self.message = Some(message),
             Action::Select(path, managed) => self.select_ma(ClientSelection::Local(path, managed)),
@@ -497,10 +496,6 @@ impl Session {
                         return;
                     }
                     self.transfer_editor = crate::transfer_limits::play_menu(ui, previous);
-                    if ui.button("Refresh download list").on_hover_text("Check which downloads are available. This leaves installed files unchanged.").clicked() {
-                        action = Action::Refresh;
-                        ui.close();
-                    }
                     if ui
                         .add_enabled(self.downloads.ma, egui::Button::new("MA Client options"))
                         .clicked()
@@ -516,11 +511,19 @@ impl Session {
                             self.message = Some(format!("Could not save licenses. {error}"));
                         }
                     }
-                    if ui.button("Switch game folder").on_hover_text("Choose another existing EverQuest installation.").clicked() {
+                    if ui
+                        .button("Switch game folder")
+                        .on_hover_text("Choose another existing EverQuest installation.")
+                        .clicked()
+                    {
                         action = Action::Change;
                         ui.close();
                     }
-                    if ui.button("Install another copy").on_hover_text("Set up a new Titanium installation in a different folder.").clicked() {
+                    if ui
+                        .button("Install another copy")
+                        .on_hover_text("Set up a new Titanium installation in a different folder.")
+                        .clicked()
+                    {
                         action = Action::Install;
                         ui.close();
                     }

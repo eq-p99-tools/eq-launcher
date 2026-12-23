@@ -3,12 +3,32 @@
 use super::{DEMO_NAME, GOLD, Job, Launcher, Outcome, Request, Result, TryRecvError, Ui, torrents};
 use torrents::Bundle;
 
-pub struct Pending {
-    request: Option<Request>,
-    retry: bool,
+pub enum Pending {
+    Files,
+    Full {
+        request: Option<Box<Request>>,
+        retry: bool,
+    },
 }
 
 impl Launcher {
+    pub(super) fn open_files(&mut self) {
+        self.files = true;
+        self.scan_open = false;
+        // Navigation checks only the signed pack index. Leave the current
+        // selections and last scan in place unless the list actually changes.
+        if self.inventory_error.is_some() {
+            self.refresh_inventory(None);
+        } else if matches!(self.bundle, Some(Bundle::Signed(_))) {
+            self.refresh = Some(Pending::Files);
+            self.job = Some(Job::pack_list());
+        }
+    }
+
+    pub(super) fn checking_packs(&self) -> bool {
+        matches!(self.refresh, Some(Pending::Files))
+    }
+
     pub(super) fn needs_refresh(&self, request: &Request) -> bool {
         matches!(self.bundle, Some(Bundle::Signed(_)))
             && (matches!(request, Request::PreviewChanges(_))
@@ -21,7 +41,10 @@ impl Launcher {
         self.review = None;
         self.confirming = false;
         let retry = self.inventory_error.take().is_some();
-        self.refresh = Some(Pending { request, retry });
+        self.refresh = Some(Pending::Full {
+            request: request.map(Box::new),
+            retry,
+        });
         self.job = Some(Job::inventory());
     }
 
@@ -36,18 +59,35 @@ impl Launcher {
             ),
         };
         self.job = None;
-        let Pending { request, retry } = self.refresh.take().unwrap();
+        let pending = self.refresh.take().unwrap();
         if self.closing {
             return;
         }
-        self.session.set_downloads(downloads);
-        if request.is_none() {
-            self.session.start_auto_update();
-        }
-        if retry && let Some(sharing) = &mut self.sharing {
-            sharing.refresh();
-        }
+        self.finish_inventory(pending, result, downloads);
+    }
+
+    pub(super) fn finish_inventory(
+        &mut self,
+        pending: Pending,
+        result: Result<Bundle>,
+        downloads: Option<crate::job::Downloads>,
+    ) {
+        let request = match pending {
+            Pending::Files => None,
+            Pending::Full { request, retry } => {
+                self.session.set_downloads(downloads.unwrap_or_default());
+                if request.is_none() {
+                    self.session.start_auto_update();
+                }
+                if retry && let Some(sharing) = &mut self.sharing {
+                    sharing.refresh();
+                }
+                request.map(|request| *request)
+            }
+        };
         if let Err(e) = result.and_then(|bundle| self.use_inventory(bundle, request)) {
+            self.output = None;
+            self.review = None;
             if let Some(sharing) = &mut self.sharing {
                 sharing.stop();
             }
@@ -70,6 +110,16 @@ impl Launcher {
     }
 
     fn use_inventory(&mut self, bundle: Bundle, request: Option<Request>) -> Result<()> {
+        // The worker has already authenticated the release and reverified
+        // the cached files. Keep the latest offline/online status either way.
+        if request.is_none()
+            && let (Some(Bundle::Signed(old)), Bundle::Signed(new)) = (&self.bundle, &bundle)
+            && old.version() == new.version()
+            && old.manifest() == new.manifest()
+        {
+            self.bundle = Some(bundle);
+            return Ok(());
+        }
         let mut next = bundle.inventory()?;
         let release = bundle.p99_release()?;
         let packs = self.catalog.name == torrents::NAME;
@@ -105,6 +155,8 @@ impl Launcher {
             sharing.set_bundle(bundle.clone());
         }
         if changed {
+            self.output = None;
+            self.review = None;
             if self.install.is_none() {
                 self.files = true;
             }

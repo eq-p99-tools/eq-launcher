@@ -7,12 +7,16 @@ A data release cannot authorize MA Client updates.
 
 ## Pause and restore download options
 
-The launcher checks three independent signed lists at startup and when
-the player chooses **More → Refresh download list** on Play.
+The launcher checks three independent signed lists at startup. Opening
+**Files & packs** also checks the signed stable index. An unchanged index
+allows reuse of the verified manifest and catalog. This check leaves the
+MA Client and utility lists alone. Scan and change previews still perform
+their own checks before planning.
 
 | Control | File in eq-launcher-data | Field to set to false |
 | --- | --- | --- |
 | MA Client and MA Client options | `ma-client/ma-client-index.json` | `enabled` |
+| Optional MA Client pre-releases | `ma-client/ma-client-preview-index.json` | `enabled` |
 | P99 Login Proxy | `resources/index.json` | `proxy.enabled` |
 | Proxy for one system | `resources/index.json` | `proxy.windows.enabled`, `proxy.linux.enabled` or `proxy.macos.enabled` |
 | NinjaLooter | `resources/index.json` | `ninjalooter.enabled` |

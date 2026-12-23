@@ -25,6 +25,10 @@ COMPANIONS = ("LICENSE", "SHA256SUMS", "SOURCE_COMMIT", "THIRD-PARTY-NOTICES.md"
 NUMBER = r"(?:0|[1-9][0-9]*)"
 STABLE = rf"{NUMBER}\.{NUMBER}\.{NUMBER}"
 VERSION = rf"{STABLE}(?:-rc\.{NUMBER})?"
+# SemVer permits leading zeroes in a prerelease identifier only when it
+# contains a non-digit. The signed MA index forbids build metadata.
+PRE_ID = rf"(?:{NUMBER}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+MA_PREVIEW = rf"{STABLE}-{PRE_ID}(?:\.{PRE_ID})*"
 MA_METADATA = "eq-client-release.json"
 # Canonical --record from eq-client run 50594106727. Pins the complete five-file
 # Windows release including its original commit, workflow, size and checksums.
@@ -109,17 +113,23 @@ def check_sums(raw, assets, files):
 
 
 def ma_layout(args):
-    require(len(args.version) <= 64 and re.fullmatch(STABLE, args.version),
+    pattern = MA_PREVIEW if args.ma_preview else STABLE
+    require(len(args.version) <= 64 and re.fullmatch(pattern, args.version),
+            "MA preview requires a prerelease version" if args.ma_preview else
             "MA Client requires a stable version")
-    version = tuple(map(int, args.version.split(".")))
-    require(version >= (0, 1, 0) and max(version) < 2**64, "unsupported MA Client version")
+    version = tuple(map(int, args.version.partition("-")[0].split(".")))
+    require((version > (0, 1, 0) or args.version == "0.1.0") and max(version) < 2**64,
+            "unsupported MA Client version")
     prefix = f"eq-client-{args.tag}-"
     binaries = {prefix + WINDOWS + ".exe": WINDOWS}
     companions = ("LICENSE", "THIRD-PARTY-NOTICES.md", "SOURCE_COMMIT")
     if args.version != "0.1.0":
         binaries[prefix + LINUX + ".AppImage"] = LINUX
         companions += (MA_METADATA,)
-    if version > (0, 1, 1):
+    # Preview builds may run with macOS disabled. If enabled, the same native
+    # receipt and exact file inventory are mandatory.
+    include_mac = MAC in args.target if args.ma_preview else version > (0, 1, 1)
+    if include_mac:
         binaries[prefix + MAC + ".dmg"] = MAC
     require(set(args.target) == set(binaries.values()), "wrong MA Client target set")
     return binaries, companions + ("SHA256SUMS",)
@@ -171,14 +181,15 @@ def check_ma_metadata(args, raw, assets):
 
 
 def snapshot(args):
-    require(re.fullmatch(VERSION, args.version) and args.tag == "v" + args.version,
-            "invalid version or mismatched tag")
+    require(args.tag == "v" + args.version, "mismatched tag")
     require(re.fullmatch("[0-9a-f]{40}", args.commit), "expected full lowercase commit")
     require(re.fullmatch("[1-9][0-9]*", args.run_id), "invalid run ID")
     require(len(set(args.target)) == len(args.target), "duplicate target")
     if args.product == "eq-client":
         binaries, companions = ma_layout(args)
     else:
+        require(not args.ma_preview, "--ma-preview requires --product eq-client")
+        require(re.fullmatch(VERSION, args.version), "invalid version")
         require(MAC not in args.target, "unexpected MA disk image target")
         binaries = {f"{args.product}-{args.tag}-{target}" + (".exe" if target == WINDOWS else ""):
                     target for target in sorted(args.target)}
@@ -239,6 +250,8 @@ def main():
     parser.add_argument("--provenance-sha256")
     parser.add_argument("--ma-index-assets", action="store_true",
                         help="emit unsigned release and assets fields after MA provenance verification")
+    parser.add_argument("--ma-preview", action="store_true",
+                        help="verify MA prereleases only, for the separate preview index")
     args = parser.parse_args()
     try:
         if args.ma_index_assets:
@@ -258,7 +271,10 @@ def main():
         if args.ma_index_assets:
             # The current update index installs direct executables only.
             assets = [row for row in json.loads(trusted)["assets"] if row["target"] != MAC]
-            print(json.dumps({"release": args.version, "assets": assets}, indent=2))
+            fields = {"release": args.version, "assets": assets}
+            if args.ma_preview:
+                fields["channel"] = "preview"
+            print(json.dumps(fields, indent=2))
             return
         print("Draft matches the pinned build record.")
     except (ValueError, OSError) as exc:

@@ -877,7 +877,7 @@ impl Launcher {
             let mut changed = false;
             // Play can scan the entire local installation receipt. Files &
             // packs always offers the signed choices when they are available.
-            if self.job.is_none()
+            if (self.job.is_none() || self.checking_packs())
                 && self.catalog.name == titanium::INVENTORY
                 && let Some(bundle) = &self.bundle
             {
@@ -1290,7 +1290,7 @@ impl Launcher {
             "Manage files",
             false,
         ) {
-            self.files = true;
+            self.open_files();
         }
     }
 
@@ -1357,8 +1357,8 @@ impl Launcher {
         if back_to(ui, "Back to Files & packs", !updating)
             || (!updating && ui.input(|i| i.key_pressed(egui::Key::Escape)))
         {
-            self.scan_open = false;
             self.versions = None;
+            self.open_files();
             return;
         }
         let (report, notice) = match self.output.as_ref() {
@@ -1502,7 +1502,7 @@ impl Launcher {
     }
 
     fn page(&mut self, ui: &mut Ui) {
-        if self.refresh.is_some() {
+        if self.refresh.is_some() && !self.checking_packs() {
             self.results(ui);
             return;
         }
@@ -1562,7 +1562,7 @@ impl Launcher {
                         sharing.edit();
                     }
                 }
-                session::Action::Files => self.files = true,
+                session::Action::Files => self.open_files(),
                 session::Action::Verify => {
                     // The updater can replace the inventory in this same frame.
                     let root = self.session.root().to_owned();
@@ -1574,11 +1574,10 @@ impl Launcher {
                     if self.can_verify_game() {
                         self.start(Request::Scan);
                     } else {
-                        self.files = true;
+                        self.open_files();
                     }
                 }
                 session::Action::Change => self.choose_game(),
-                session::Action::Refresh => self.refresh_inventory(None),
                 session::Action::Install => {
                     self.install = Some(install::Wizard::for_availability(
                         self.session.downloads.archive,
@@ -1589,14 +1588,25 @@ impl Launcher {
             return;
         }
         let idle = self.job.is_none() && !self.confirming;
-        let (back, saved) =
-            transfer_limits::files_header(ui, self.session.visible, idle, &mut self.file_limits);
+        let checking = self.checking_packs();
+        let (back, saved) = transfer_limits::files_header(
+            ui,
+            self.session.visible,
+            idle || checking,
+            &mut self.file_limits,
+        );
         if saved && matches!(self.output, Some(Outcome::Changes(_))) {
             self.output = None;
             self.review = None;
             self.unfinished.clear();
         }
         if back {
+            // A navigation check never holds the player on this screen.
+            // Dropping its job cancels it and discards any late result.
+            if checking {
+                self.job = None;
+                self.refresh = None;
+            }
             self.file_limits = None;
             self.files = false;
             // Never carry a pending repair plan across a game session.
@@ -1614,8 +1624,13 @@ impl Launcher {
             }
             return;
         }
-        ui.heading("Files & packs");
-        if self.job.is_some() {
+        ui.horizontal(|ui| {
+            ui.heading("Files & packs");
+            if checking {
+                ui.spinner().on_hover_text("Checking for new packs");
+            }
+        });
+        if self.job.is_some() && !checking {
             // Keep progress and Cancel above the options even on small windows.
             if std::mem::take(&mut self.reveal_results) {
                 ui.scroll_to_cursor(Some(egui::Align::Min));
@@ -1623,10 +1638,11 @@ impl Launcher {
             card(ui, |ui| self.results(ui));
         }
         ui.add_enabled_ui(idle, |ui| self.settings(ui));
-        if matches!(
-            self.output,
-            Some(Outcome::Changes(_) | Outcome::Graphics(_))
-        ) || self.error.is_some()
+        if !checking
+            && (matches!(
+                self.output,
+                Some(Outcome::Changes(_) | Outcome::Graphics(_))
+            ) || self.error.is_some())
         {
             if std::mem::take(&mut self.reveal_results) {
                 ui.scroll_to_cursor(Some(egui::Align::Min));

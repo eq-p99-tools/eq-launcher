@@ -56,7 +56,7 @@ pub struct Downloads {
 #[derive(Debug)]
 pub enum Outcome {
     Detected(Box<eq_install::manifest::detect::Detected>),
-    Inventory(Box<Result<crate::torrents::Bundle>>, Downloads),
+    Inventory(Box<Result<crate::torrents::Bundle>>, Option<Downloads>),
     Scanned(Report, usize),
     ChangesApplied(Report, usize),
     Installed(Report),
@@ -104,7 +104,7 @@ impl Request {
                 let plan = match choice {
                     GraphicsChoice::Signed { profile, extras } => {
                         let Some(crate::torrents::Bundle::Signed(data)) = approved else {
-                            anyhow::bail!("Refresh the download list before changing graphics.");
+                            anyhow::bail!("Reopen Files & packs before changing graphics.");
                         };
                         anyhow::ensure!(
                             eq_install::manifest::resolve(data.manifest(), &profile, &extras)?
@@ -199,6 +199,28 @@ impl Job {
         job
     }
 
+    pub fn pack_list() -> Self {
+        Self::spawn("Checking for new packs", None, |control, _| {
+            let inventory =
+                eq_install::trust::data::refresh(control).map(crate::torrents::Bundle::signed);
+            Ok((
+                Outcome::Inventory(Box::new(inventory), None),
+                Vec::new(),
+                None,
+            ))
+        })
+    }
+
+    #[cfg(test)]
+    pub fn pending_pack_check() -> (Self, mpsc::Sender<()>) {
+        let (tx, rx) = mpsc::channel();
+        let job = Self::spawn("Checking for new packs", None, move |_, _| {
+            let _ = rx.recv();
+            anyhow::bail!("Cancelled")
+        });
+        (job, tx)
+    }
+
     pub fn inventory() -> Self {
         Self::spawn("Checking signed file lists", None, |control, _| {
             // A failed list cannot enable its downloads or disable unrelated
@@ -234,7 +256,7 @@ impl Job {
                     archive: resources.is_some_and(|r| r.archive),
                 };
                 Ok((
-                    Outcome::Inventory(Box::new(inventory), downloads),
+                    Outcome::Inventory(Box::new(inventory), Some(downloads)),
                     Vec::new(),
                     None,
                 ))

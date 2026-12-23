@@ -50,6 +50,7 @@ pub(super) enum Action {
     Stay,
     Unavailable,
     Close,
+    Recheck,
     Select(PathBuf, bool),
     Managed(PathBuf, Trigger, Option<String>),
     Error(String),
@@ -258,6 +259,9 @@ pub(super) struct Dialog {
     rollback: bool,
     job: Option<Job>,
     error: Option<String>,
+    include_prereleases: Option<bool>,
+    preference_error: Option<String>,
+    recheck: bool,
 }
 
 impl Dialog {
@@ -265,6 +269,13 @@ impl Dialog {
         let mut dialog = Self::default();
         if !ma_update::configured() {
             return dialog;
+        }
+        match ma_update::include_prereleases() {
+            Ok(value) => dialog.include_prereleases = Some(value),
+            Err(error) => {
+                dialog.preference_error =
+                    Some(format!("Could not read update settings. {error:#}"));
+            }
         }
         dialog.begin(Job::start("Verifying installed MA Client…", |control| {
             Local::read(control).map(Outcome::Local)
@@ -288,11 +299,7 @@ impl Dialog {
                 if !ma_update::begin_check(trigger == Trigger::Launch)? {
                     return Ok(None);
                 }
-                if trigger == Trigger::Startup {
-                    ma_update::check_cached(control).map(Some)
-                } else {
-                    ma_update::check(control).map(Some)
-                }
+                ma_update::check_for_update(control, trigger == Trigger::Startup)
             });
             // A newer signed withdrawal can arrive during Switch or Launch.
             // Never turn it into the offline fallback for an installed client.
@@ -392,9 +399,27 @@ impl Dialog {
         }
     }
 
-    fn choices(&mut self, ui: &mut Ui, manual: Option<&Path>) -> Action {
+    fn close_choices(&self) -> Action {
+        if self.recheck
+            && self
+                .local
+                .as_ref()
+                .is_some_and(|l| matches!(l.current, Ok(Some(_))))
+        {
+            Action::Recheck
+        } else {
+            Action::Close
+        }
+    }
+
+    fn choices(
+        &mut self,
+        ui: &mut Ui,
+        manual: Option<&Path>,
+        save: impl FnOnce(bool) -> Result<()>,
+    ) -> Action {
         if back_link(ui, true, true) {
-            return Action::Close;
+            return self.close_choices();
         }
         ui.heading("MA Client");
         if !ma_update::configured() {
@@ -433,6 +458,26 @@ impl Dialog {
             }
         }
         if let Some(error) = &self.error {
+            ui.colored_label(GOLD, error);
+        }
+        if let Some(mut enabled) = self.include_prereleases {
+            ui.separator();
+            if ui.checkbox(&mut enabled, "Include pre-releases").changed() {
+                match save(enabled) {
+                    Ok(()) => {
+                        self.include_prereleases = Some(enabled);
+                        self.preference_error = None;
+                        self.recheck = true;
+                    }
+                    Err(error) => {
+                        self.preference_error =
+                            Some(format!("Could not save update settings. {error:#}"));
+                    }
+                }
+            }
+            ui.colored_label(MUTED, "Turning this off won’t downgrade MA Client.");
+        }
+        if let Some(error) = &self.preference_error {
             ui.colored_label(GOLD, error);
         }
         ui.separator();
@@ -511,19 +556,22 @@ impl Dialog {
             }
             return self.finish(result);
         }
-        let dismiss =
-            ctx.input(|i| i.key_pressed(egui::Key::Escape) || i.viewport().close_requested());
         let modal = egui::Modal::new(egui::Id::new("ma-client")).show(ctx, |ui| {
             ui.set_width(440.);
             let available = (ctx.content_rect().height() - 80.).max(120.);
             egui::ScrollArea::vertical()
                 .min_scrolled_height(available)
                 .max_height(available)
-                .show(ui, |ui| self.choices(ui, manual))
+                .show(ui, |ui| {
+                    self.choices(ui, manual, ma_update::set_include_prereleases)
+                })
                 .inner
         });
-        if modal.should_close() || dismiss {
+        if ctx.input(|i| i.viewport().close_requested()) {
             return Action::Close;
+        }
+        if modal.should_close() || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            return self.close_choices();
         }
         modal.inner
     }
@@ -632,6 +680,70 @@ mod tests {
     }
 
     #[test]
+    fn prereleases_save_on_click_and_only_recheck_on_return() {
+        let ctx = egui::Context::default();
+        crate::view::theme(&ctx);
+        let mut dialog = local_dialog();
+        let mut saved = Vec::new();
+        let mut render = |dialog: &mut Dialog, events, fail: bool| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        crate::DEFAULT_SIZE,
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let action = dialog.choices(ui, None, |value| {
+                        ensure!(!fail, "read only");
+                        saved.push(value);
+                        Ok(())
+                    });
+                    assert!(matches!(action, Action::Stay));
+                },
+            );
+            out.textures_delta.clear();
+            out
+        };
+        dialog.include_prereleases = Some(false);
+        let label = "Include pre-releases";
+        let out = render(&mut dialog, vec![], false);
+        render(&mut dialog, click(&out, label), true);
+        assert_eq!(dialog.include_prereleases, Some(false));
+        assert!(dialog.preference_error.is_some());
+        assert!(matches!(dialog.close_choices(), Action::Close));
+        for enabled in [true, false] {
+            dialog.recheck = false;
+            let out = render(&mut dialog, vec![], false);
+            render(&mut dialog, click(&out, label), false);
+            assert_eq!(dialog.include_prereleases, Some(enabled));
+            assert!(dialog.preference_error.is_none());
+            assert!(dialog.job.is_none() && !dialog.rollback);
+            assert!(matches!(dialog.close_choices(), Action::Recheck));
+        }
+        assert_eq!(saved, [true, false]);
+        dialog.local.as_mut().unwrap().current = Ok(None);
+        assert!(matches!(dialog.close_choices(), Action::Close));
+    }
+
+    #[test]
+    fn prerelease_change_leaves_manual_executable_alone() {
+        let manual = PathBuf::from("custom-client.exe");
+        let mut s = Session {
+            visible: true,
+            native: Some(manual.clone()),
+            ma_dialog: Some(local_dialog()),
+            ..Default::default()
+        };
+        s.downloads.ma = true;
+        s.client_action(Action::Recheck);
+        assert_eq!(s.native.as_ref(), Some(&manual));
+        assert!(s.automatic.is_none() && s.ma_dialog.is_none() && !s.active());
+    }
+
+    #[test]
     fn short_progress_view_does_not_clip_the_client_actions() {
         let mut s = Session {
             ma_dialog: Some(local_dialog()),
@@ -641,6 +753,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::view::theme(&ctx);
         let (_tx, result) = mpsc::channel();
+        s.ma_dialog.as_mut().unwrap().include_prereleases = Some(false);
         s.ma_dialog.as_mut().unwrap().job = Some(Job {
             title: "Checking",
             cancel: Arc::new(AtomicBool::new(false)),
@@ -657,6 +770,7 @@ mod tests {
         let output = frame(&mut s, &ctx, vec![]);
         for label in [
             "Use installed version",
+            "Include pre-releases",
             "Current local executable",
             "custom-client.exe",
             "Choose a local executable",

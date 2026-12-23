@@ -15,6 +15,104 @@ fn explicit(
 }
 
 #[test]
+fn preview_requires_opt_in_and_two_current_signed_offers() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let control = Control {
+        cancel: &AtomicBool::new(false),
+        progress: &|_, _| {},
+    };
+    let pair = Ed25519KeyPair::from_seed_unchecked(&[67; 32]).unwrap();
+    let keys = [TrustedKey {
+        id: "test",
+        public_key: pair.public_key().as_ref().try_into()?,
+    }];
+    let target = ma_store::host_target()?;
+    let publish = |channel: &str, release: &str, version: u64, enabled: bool| {
+        let doc = serde_json::to_vec(&json!({
+            "schema":1, "key_id":"test", "channel":channel, "version":version,
+            "issued_at":100, "expires_at":if channel == STABLE {200} else {300},
+            "release":release, "notes":"Test", "enabled":enabled,
+            "assets":[{"target":target, "name":filename(release, target), "size":3,
+                       "sha256":digest(b"new")}]
+        }))?;
+        remember(
+            root,
+            &control,
+            &keys,
+            110,
+            channel,
+            (&doc, pair.sign(&doc).as_ref()),
+            None,
+        )
+    };
+    let stable = || cached_at(root, &keys, 110, None)?.context("No stable release");
+    let preview = || cached_channel(root, &keys, 110, None, PREVIEW);
+    let select = || select_offer(stable()?, previews_enabled(root)?, preview);
+    let set = |enabled| {
+        preferences::save(
+            &root.join("include-prereleases.json"),
+            &PreviewPreference { enabled },
+        )
+    };
+    publish(STABLE, "0.2.0", 9, true)?;
+    assert!(publish(STABLE, "0.3.0-rc.1", 10, true).is_err());
+    assert!(publish(PREVIEW, "0.3.0", 1, true).is_err());
+    publish(PREVIEW, "0.3.0-rc.1", 1, true)?;
+    assert!(!previews_enabled(root)?);
+    assert_eq!(
+        select_offer(stable()?, false, || panic!("preview read while disabled"))?
+            .index
+            .release(),
+        "0.2.0"
+    );
+    set(true)?;
+    assert_eq!(
+        select_offer(stable()?, true, || anyhow::bail!("no preview"))?
+            .index
+            .release(),
+        "0.2.0"
+    );
+    let plan = plan_for(root, &control, select()?)?;
+    assert_eq!(plan.release(), "0.3.0-rc.1");
+    assert_eq!(plan.expires, 200);
+    let install = |plan| explicit(root, plan, &control, &b"new"[..], || Ok(120));
+    set(false)?;
+    assert!(install(&plan).is_err());
+    set(true)?;
+    publish(PREVIEW, "0.3.0-rc.2", 2, false)?;
+    assert!(install(&plan).is_err());
+    assert_eq!(select()?.index.release(), "0.2.0");
+    assert!(publish(PREVIEW, "0.3.0-rc.1", 1, true).is_err());
+    publish(PREVIEW, "0.3.0-rc.2", 3, true)?;
+    let plan = plan_for(root, &control, select()?)?;
+    publish(STABLE, "0.2.0", 10, false)?;
+    assert!(select()?.asset.is_none());
+    assert!(install(&plan).is_err());
+    publish(STABLE, "0.2.0", 11, true)?;
+    install(&plan_for(root, &control, select()?)?)?;
+    set(false)?;
+    assert!(ma_store::below_version_floor(
+        root,
+        &select()?.asset.unwrap()
+    )?);
+    assert_eq!(
+        managed_version(root, &control, || select()?
+            .asset
+            .context("No stable offer"))?,
+        Some(("0.3.0-rc.2".into(), Some("0.3.0-rc.2".into())))
+    );
+    assert_eq!(
+        ma_store::current(root, &control)?.unwrap().0.release,
+        "0.3.0-rc.2"
+    );
+    set(true)?;
+    publish(STABLE, "0.3.0", 12, true)?;
+    assert_eq!(select()?.index.release(), "0.3.0");
+    Ok(())
+}
+
+#[test]
 #[ignore = "Contacts GitHub for signed MA Client metadata only, never downloads or runs a client"]
 fn live_ma_client_index() -> Result<()> {
     // Isolate the production check's persisted checkpoint from the user profile.

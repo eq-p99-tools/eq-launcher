@@ -4,7 +4,13 @@ The [signed MA Client index](https://github.com/eq-p99-tools/eq-launcher-data/tr
 and [game data](DATA_RELEASES.md) use separate signing keys, version
 counters and expiry times. Only the MA Client key can authorize a signed
 client update. The [updater](../crates/eq-install/src/ma_update.rs) derives
-the executable URL from the signed stable release and host target.
+the executable URL from the signed release and host target.
+
+Stable is the default. With prereleases enabled, the launcher compares
+the stable and preview releases by SemVer for the current target and
+offers the newer one. The stable index must still enable MA Client and
+offer that target. A preview cannot re-enable a disabled client or target.
+Both channels use the MA Client key, with independent index counters.
 
 ## Desktop behavior
 
@@ -58,17 +64,19 @@ is pinned to [run 50594106727](https://github.com/eq-p99-tools/eq-client/actions
 For historical audits, use only the Windows target for that release.
 The checker refuses to export its assets for the signed index.
 
-For each newer stable release, verify the tag, source commit, inherited
+For each newer stable release or prerelease, verify the tag, source commit, inherited
 Cargo version, successful Windows signing and Linux smoke jobs, and the
-GitHub attestations independently. After 0.1.1, also verify Developer ID
-signing, notarization and both native installation jobs. Take the matching
-Mac receipt SHA-256 from their trusted summaries. Keep all eight assets
-in their own directory. `SHA256SUMS` covers seven files in order, with lowercase
+GitHub attestations independently. Stable releases after 0.1.1 require a
+DMG. For previews, check the trusted build's target list. Whenever it includes
+macOS, verify Developer ID signing, notarization and both native installation
+jobs. Take the matching Mac receipt SHA-256 from their trusted summaries.
+Keep the complete asset set in its own directory. `SHA256SUMS` covers the
+following files in order, with lowercase
 hex, two spaces, the basename and an LF on each line.
 
 1. `eq-client-vX.Y.Z-x86_64-pc-windows-msvc.exe`
 2. `eq-client-vX.Y.Z-x86_64-unknown-linux-gnu.AppImage`
-3. `eq-client-vX.Y.Z-universal-apple-darwin.dmg` (omit for 0.1.1)
+3. `eq-client-vX.Y.Z-universal-apple-darwin.dmg` (omit for 0.1.1 or a preview built without macOS)
 4. `LICENSE`
 5. `THIRD-PARTY-NOTICES.md`
 6. `SOURCE_COMMIT`
@@ -83,12 +91,20 @@ Use the reviewed build's version, commit and run ID in these shell commands.
 Run the first command only on the trusted build output. Preserve the exact
 record outside the release and protect its SHA-256 independently. Supply
 that digest as `RECORD_SHA256` for the downloaded draft or public release.
+For prereleases, use the complete version throughout, such as `0.1.2-rc.1`,
+set `CHANNEL=preview` and set `INCLUDE_MACOS=true` if the trusted workflow
+included a DMG. The checker requires `--ma-preview` on both passes and
+rejects a stable version with that flag.
 
 ```sh
 set -- --product eq-client --tag "v$VERSION" --version "$VERSION" \
   --commit "$COMMIT" --run-id "$RUN_ID" \
   --target x86_64-pc-windows-msvc --target x86_64-unknown-linux-gnu
-if [ "$VERSION" != 0.1.1 ]; then
+if [ "${CHANNEL:-stable}" = preview ]; then
+  set -- "$@" --ma-preview
+fi
+if { [ "${CHANNEL:-stable}" = stable ] && [ "$VERSION" != 0.1.1 ]; } ||
+   [ "${INCLUDE_MACOS:-false}" = true ]; then
   set -- "$@" --target universal-apple-darwin --mac-record-sha256 "$MAC_RECORD_SHA256"
 fi
 python3 tools/check_release.py "$BUILD" "$@" --record > "$RECORD"
@@ -97,12 +113,13 @@ python3 tools/check_release.py "$DOWNLOAD" "$@" \
 ```
 
 The second command prints the unsigned `release` and `assets` fields for
-review. Only the Windows and Linux executables are exported. The verified
+review. For prereleases it also emits `"channel": "preview"`. Only the
+Windows and Linux executables are exported. The verified
 disk image stays in the complete build record and out of the update index.
 
 ## Publishing an update
 
-1. Review the client source commit, Cargo version, tag `vX.Y.Z`, build
+1. Review the client source commit, Cargo version, full tag `v$VERSION`, build
    provenance and exact executable bytes. Confirm compatibility with the
    interactive `--eq-dir` and P99 launch contract. Check both builds with
    no packs and with two installed packs in a known order. After approval, publish
@@ -116,7 +133,9 @@ disk image stays in the complete build record and out of the update index.
    records. A universal executable has one digest for the entire file.
    Never put a DMG hash in an executable field.
 
-2. Prepare `ma-client/ma-client-index.json` in the data repository. Use the
+2. Prepare `ma-client/ma-client-index.json` for stable releases or
+   `ma-client/ma-client-preview-index.json` for prereleases in the data repository.
+   Leave the other channel unchanged. Use the
    [current JSON](https://github.com/eq-p99-tools/eq-launcher-data/blob/main/ma-client/ma-client-index.json)
    as a format example. The maximum size is 4,096 bytes.
 
@@ -124,22 +143,25 @@ disk image stays in the complete build record and out of the update index.
 | --- | --- |
 | `schema` | Integer 1 |
 | `key_id` | Provisioned MA Client key, initially `ma-2026-12` |
-| `channel` | `stable` |
-| `version` | Increasing positive integer for each index change |
+| `channel` | `stable` or `preview`, matching the index path |
+| `version` | Increasing positive integer for each change within this channel |
 | `issued_at`, `expires_at` | UTC Unix seconds, lifetime at most 31 days |
-| `release` | Stable X.Y.Z without leading v or build metadata |
+| `release` | Stable X.Y.Z for stable, SemVer prerelease such as X.Y.Z-rc.1 for preview. Omit the leading v and build metadata. |
 | `enabled` | Optional boolean, defaults to true. Set false to pause all MA targets while retaining the package records. |
 | `notes` | Plain text, up to 2,048 bytes |
 | `assets` | Use the verified targets above with unique `target` and `name`, integer byte `size` up to 512 MiB and lowercase `sha256`. Omit a target to disable it. An empty or omitted list disables all targets. |
 
 3. Sign the exact JSON bytes offline with the dedicated MA Client key.
    Preserve any final newline. Place the 64 raw Ed25519 signature bytes
-   in `ma-client/ma-client-index.sig`. Keep the private key outside Git.
+   in `ma-client/ma-client-index.sig` for stable or
+   `ma-client/ma-client-preview-index.sig` for preview. Keep the private key outside Git.
    Verify the signature and executable hashes before committing both
    metadata files together on `main`.
-4. On a supported platform with a published asset, run the live metadata
+4. On a supported platform with a published asset, run the stable metadata
    check from the launcher checkout. It contacts GitHub in an isolated
    profile and requires a valid signed result. It downloads no executable.
+   For a preview, also confirm that a fresh profile shows only stable by
+   default and offers the newer prerelease after opting in.
 
 ```sh
 cargo test --locked -p eq-install --lib live_ma_client_index -- --ignored --nocapture
@@ -157,8 +179,7 @@ cargo test --locked -p eq-launcher live_ma_client_switch_and_startup -- --ignore
 
 ## Renewal and rotation
 
-Index version 2 offers MA Client 0.1.1 for Windows and Linux.
-Renew the active index one week before each expiry. Increment
+Renew each active index one week before its expiry. Increment
 `version` for a renewal even when `release` stays the same. Keep the same
 executable hash and length for an existing release. Publish changed bytes
 under a newer release number. For key rotation, ship the new public key

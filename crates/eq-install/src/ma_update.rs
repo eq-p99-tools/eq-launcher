@@ -20,6 +20,9 @@ mod tests;
 
 const REPO: &str = "https://github.com/eq-p99-tools/eq-client/releases";
 const INDEX: &str = "https://raw.githubusercontent.com/eq-p99-tools/eq-launcher-data/main/ma-client/ma-client-index";
+const PREVIEW_INDEX: &str = "https://raw.githubusercontent.com/eq-p99-tools/eq-launcher-data/main/ma-client/ma-client-preview-index";
+const STABLE: &str = "stable";
+const PREVIEW: &str = "preview";
 // Executables have their own trust root, independent of game data signing.
 const KEYS: &[TrustedKey<'static>] = &[TrustedKey {
     id: "ma-2026-12",
@@ -170,6 +173,39 @@ fn begin_check_at(root: &Path, launch: bool, time: u64) -> Result<bool> {
     Ok(true)
 }
 
+#[derive(serde::Serialize, serde::Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct PreviewPreference {
+    enabled: bool,
+}
+
+impl Preference for PreviewPreference {
+    const MAX_BYTES: u64 = 64;
+    fn validate(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
+fn previews_enabled(root: &Path) -> Result<bool> {
+    Ok(
+        preferences::load::<PreviewPreference>(&root.join("include-prereleases.json"))?
+            .is_some_and(|pref| pref.enabled),
+    )
+}
+
+pub fn include_prereleases() -> Result<bool> {
+    previews_enabled(&root()?)
+}
+
+pub fn set_include_prereleases(enabled: bool) -> Result<()> {
+    let root = root()?;
+    let _lock = ma_store::lock(&root)?;
+    preferences::save(
+        &root.join("include-prereleases.json"),
+        &PreviewPreference { enabled },
+    )
+}
+
 pub fn update_mode() -> Result<UpdateMode> {
     read_mode(&root()?)
 }
@@ -223,6 +259,8 @@ pub struct Plan {
     prior: Option<Asset>,
     checkpoint: Checkpoint,
     expires: u64,
+    // A preview may never override a disabled or withdrawn stable listing.
+    stable_gate: Option<Checkpoint>,
 }
 
 impl Plan {
@@ -258,6 +296,7 @@ fn filename(release: &str, target: &str) -> String {
     format!("eq-client-v{release}-{target}{suffix}")
 }
 
+#[cfg(all(test, target_arch = "x86_64", any(windows, target_os = "linux")))]
 fn authenticate(
     root: &Path,
     control: &Control<'_>,
@@ -267,18 +306,20 @@ fn authenticate(
     sig: &[u8],
     pin: Option<&Pin>,
 ) -> Result<Plan> {
-    let offer = remember(root, control, keys, time, doc, sig, pin)?;
+    let offer = remember(root, control, keys, time, STABLE, (doc, sig), pin)?;
     plan_for(root, control, offer)
 }
 
+#[derive(Debug)]
 struct Offer {
     asset: Option<Asset>,
     index: trust::VerifiedClient,
+    gate: Option<(Checkpoint, u64)>,
 }
 
 fn plan_for(root: &Path, control: &Control<'_>, offer: Offer) -> Result<Plan> {
     active(control)?;
-    let Offer { asset, index } = offer;
+    let Offer { asset, index, gate } = offer;
     let asset = asset.context("MA Client downloads are unavailable for this platform")?;
     ma_store::preflight(root, &asset)?;
     Ok(Plan {
@@ -291,25 +332,29 @@ fn plan_for(root: &Path, control: &Control<'_>, offer: Offer) -> Result<Plan> {
         prior: ma_store::current(root, control)?.map(|c| c.0),
         notes: index.notes().into(),
         checkpoint: index.checkpoint().clone(),
-        expires: index.expires_at(),
+        expires: gate.as_ref().map_or(index.expires_at(), |(_, expiry)| {
+            index.expires_at().min(*expiry)
+        }),
+        stable_gate: gate.map(|(checkpoint, _)| checkpoint),
     })
 }
 
-// All online observations, including a signed withdrawal, advance the same
-// checkpoint. A withdrawal invalidates previously reviewed plans immediately.
+// All online observations, including a signed withdrawal, advance their channel’s
+// own checkpoint. A withdrawal invalidates previously reviewed plans immediately.
 fn remember(
     root: &Path,
     control: &Control<'_>,
     keys: &[TrustedKey<'_>],
     time: u64,
-    doc: &[u8],
-    sig: &[u8],
+    channel: &str,
+    (doc, sig): (&[u8], &[u8]),
     pin: Option<&Pin>,
 ) -> Result<Offer> {
     active(control)?;
-    let path = root.join("stable.json");
+    let path = root.join(format!("{channel}.json"));
     let previous = preferences::load::<SavedIndex>(&path)?;
     let verified = verified_asset(
+        channel,
         previous.as_ref().map(SavedIndex::checkpoint),
         keys,
         time,
@@ -333,6 +378,7 @@ fn remember(
 }
 
 fn verified_asset(
+    channel: &str,
     previous: Option<&Checkpoint>,
     keys: &[TrustedKey<'_>],
     time: u64,
@@ -342,15 +388,25 @@ fn verified_asset(
 ) -> Result<Offer> {
     let policy = trust::Policy {
         keys,
-        channel: "stable",
+        channel,
         now: time,
         max_lifetime: 31 * 86400,
         previous,
     };
     let index = trust::verify_client(&policy, doc, sig)?;
+    if channel == PREVIEW {
+        ensure!(
+            !semver::Version::parse(index.release())?.pre.is_empty(),
+            "Expected an MA Client prerelease"
+        );
+    }
     let target = ma_store::host_target()?;
     let Some(file) = index.asset(target) else {
-        return Ok(Offer { asset: None, index });
+        return Ok(Offer {
+            asset: None,
+            index,
+            gate: None,
+        });
     };
     ensure!(
         file.name() == filename(index.release(), target),
@@ -374,6 +430,7 @@ fn verified_asset(
     Ok(Offer {
         asset: Some(asset),
         index,
+        gate: None,
     })
 }
 
@@ -385,17 +442,79 @@ fn fetch_index(control: &Control<'_>) -> Result<Option<SignedIndex>> {
     github::fetch_index(INDEX, control)
 }
 
-pub fn check(control: &Control<'_>) -> Result<Plan> {
-    check_with(&root()?, control, || fetch_index(control))
+/// Only consult the optional preview channel when a signed stable offer
+/// enables this platform. Preview transport/validation failures grant no
+/// authority and must not interrupt normal stable upgrades.
+fn select_offer(
+    stable: Offer,
+    enabled: bool,
+    preview: impl FnOnce() -> Result<Option<Offer>>,
+) -> Result<Offer> {
+    if enabled
+        && stable.asset.is_some()
+        && let Ok(Some(mut candidate)) = preview()
+        && candidate.asset.is_some()
+        && semver::Version::parse(candidate.index.release())?
+            > semver::Version::parse(stable.index.release())?
+    {
+        candidate.gate = Some((stable.index.checkpoint().clone(), stable.index.expires_at()));
+        return Ok(candidate);
+    }
+    Ok(stable)
 }
 
-/// Build a normal review plan using the signed bytes already fetched by
-/// refresh_availability. Never request a second copy of the index.
+fn selected_offer(root: &Path, control: &Control<'_>, cached_stable: bool) -> Result<Offer> {
+    active(control)?;
+    let pin = host_pin()?;
+    let stable = if cached_stable {
+        cached_at(root, KEYS, now()?, pin)?.context("No signed MA Client index cached")?
+    } else {
+        check_with(root, control, || fetch_index(control))?
+    };
+    let selected = select_offer(stable, previews_enabled(root)?, || {
+        let Some(SignedIndex { doc, sig }) = github::fetch_index(PREVIEW_INDEX, control)? else {
+            return Ok(None);
+        };
+        remember(root, control, KEYS, now()?, PREVIEW, (&doc, &sig), pin).map(Some)
+    })?;
+    active(control)?;
+    Ok(selected)
+}
+
+pub fn check_for_update(control: &Control<'_>, cached_stable: bool) -> Result<Option<Plan>> {
+    let root = root()?;
+    let offer = selected_offer(&root, control, cached_stable)?;
+    // Opting out while running an RC must neither downgrade it nor
+    // report a failed update on every launch.
+    if let Some(asset) = &offer.asset
+        && ma_store::below_version_floor(&root, asset)?
+    {
+        return Ok(None);
+    }
+    plan_for(&root, control, offer).map(Some)
+}
+
+pub fn check(control: &Control<'_>) -> Result<Plan> {
+    check_for_update(control, false)?.context("A newer MA Client was already installed")
+}
+
+fn cached_selection(root: &Path) -> Result<Option<Offer>> {
+    let time = now()?;
+    let pin = host_pin()?;
+    let Some(stable) = cached_at(root, KEYS, time, pin)? else {
+        return Ok(None);
+    };
+    select_offer(stable, previews_enabled(root)?, || {
+        cached_channel(root, KEYS, time, pin, PREVIEW)
+    })
+    .map(Some)
+}
+
+/// Review only already verified, unexpired cached releases. No network access.
 pub fn check_cached(control: &Control<'_>) -> Result<Plan> {
     active(control)?;
     let root = root()?;
-    let offer =
-        cached_at(&root, KEYS, now()?, host_pin()?)?.context("No signed MA Client index cached")?;
+    let offer = cached_selection(&root)?.context("No signed MA Client index cached")?;
     plan_for(&root, control, offer)
 }
 
@@ -408,13 +527,13 @@ fn check_with(
     root: &Path,
     control: &Control<'_>,
     read: impl FnOnce() -> Result<Option<SignedIndex>>,
-) -> Result<Plan> {
+) -> Result<Offer> {
     active(control)?;
     let pin = host_pin()?;
     let SignedIndex { doc, sig } = read()?.context(
         "No signed MA Client index available. Check your connection or choose a local executable.",
     )?;
-    authenticate(root, control, KEYS, now()?, &doc, &sig, pin)
+    remember(root, control, KEYS, now()?, STABLE, (&doc, &sig), pin)
 }
 
 /// Refresh the signed offer without requesting an executable or consuming a
@@ -437,7 +556,9 @@ fn availability_with(
 ) -> Result<bool> {
     active(control)?;
     let offer = match response {
-        Some(SignedIndex { doc, sig }) => remember(root, control, keys, time, &doc, &sig, pin)?,
+        Some(SignedIndex { doc, sig }) => {
+            remember(root, control, keys, time, STABLE, (&doc, &sig), pin)?
+        }
         None => cached_at(root, keys, time, pin)?.context("Signed MA Client index unavailable")?,
     };
     Ok(offer.asset.is_some())
@@ -458,15 +579,33 @@ fn cached_at(
     time: u64,
     pin: Option<&Pin>,
 ) -> Result<Option<Offer>> {
+    cached_channel(root, keys, time, pin, STABLE)
+}
+
+fn cached_channel(
+    root: &Path,
+    keys: &[TrustedKey<'_>],
+    time: u64,
+    pin: Option<&Pin>,
+    channel: &str,
+) -> Result<Option<Offer>> {
     let Some(SavedIndex::Signed {
         checkpoint,
         doc,
         sig,
-    }) = preferences::load(&root.join("stable.json"))?
+    }) = preferences::load(&root.join(format!("{channel}.json")))?
     else {
         return Ok(None);
     };
-    let offer = verified_asset(Some(&checkpoint), keys, time, doc.as_bytes(), &sig, pin)?;
+    let offer = verified_asset(
+        channel,
+        Some(&checkpoint),
+        keys,
+        time,
+        doc.as_bytes(),
+        &sig,
+        pin,
+    )?;
     ensure!(
         offer.index.checkpoint() == &checkpoint,
         "Invalid MA Client cache checkpoint"
@@ -475,10 +614,7 @@ fn cached_at(
 }
 
 fn latest(control: &Control<'_>) -> Result<Asset> {
-    active(control)?;
-    let pin = host_pin()?;
-    let index = fetch_index(control)?.context("Signed MA Client index unavailable")?;
-    remember(&root()?, control, KEYS, now()?, &index.doc, &index.sig, pin)?
+    selected_offer(&root()?, control, false)?
         .asset
         .context("MA Client downloads are unavailable for this platform")
 }
@@ -503,7 +639,7 @@ fn snapshot(path: &Path) -> Result<(same_file::Handle, u64, SystemTime)> {
     ))
 }
 
-/// Verified managed version and, when available, the signed stable version.
+/// Verified managed version and, when available, the signed version offered by the selected channel.
 /// No managed installation means no network request.
 pub fn check_version(control: &Control<'_>) -> Result<Option<(String, Option<String>)>> {
     managed_version(&root()?, control, || latest(control))
@@ -513,7 +649,7 @@ pub fn check_version(control: &Control<'_>) -> Result<Option<(String, Option<Str
 /// the scanned asset before the online check replaces the cached index.
 pub fn update(installed: &str, offered: &str, control: &Control<'_>) -> Result<PathBuf> {
     active(control)?;
-    let cached = cached_at(&root()?, KEYS, now()?, host_pin()?)?;
+    let cached = cached_selection(&root()?)?;
     let plan = reviewed_upgrade(installed, offered, cached, || check(control))?;
     install(&plan, control)
 }
@@ -582,8 +718,10 @@ fn managed_version(
             asset.release != installed.release || asset == &installed,
             "Installed MA Client differs from the signed release"
         );
-        if semver::Version::parse(&asset.release)? < semver::Version::parse(&installed.release)? {
-            return Ok(Some((installed.release, None)));
+        if ma_store::below_version_floor(root, asset)? {
+            // An installed preview can be ahead of stable after opting out.
+            // The check succeeded, but there's no eligible upgrade.
+            return Ok(Some((installed.release.clone(), Some(installed.release))));
         }
     }
     Ok(Some((installed.release, remote.map(|asset| asset.release))))
@@ -715,11 +853,25 @@ fn apply(
             clock()? < plan.expires,
             "MA Client release expired. Check again."
         );
+        let current_checkpoint = |channel: &str, checkpoint: &Checkpoint| -> Result<bool> {
+            Ok(
+                preferences::load::<SavedIndex>(&root.join(format!("{channel}.json")))?
+                    .as_ref()
+                    .map(SavedIndex::checkpoint)
+                    == Some(checkpoint),
+            )
+        };
+        let channel = if let Some(stable) = &plan.stable_gate {
+            ensure!(
+                previews_enabled(root)? && current_checkpoint(STABLE, stable)?,
+                "MA Client preview availability changed. Check again."
+            );
+            PREVIEW
+        } else {
+            STABLE
+        };
         ensure!(
-            preferences::load::<SavedIndex>(&root.join("stable.json"))?
-                .as_ref()
-                .map(SavedIndex::checkpoint)
-                == Some(&plan.checkpoint),
+            current_checkpoint(channel, &plan.checkpoint)?,
             "MA Client release changed. Check again."
         );
         ensure!(

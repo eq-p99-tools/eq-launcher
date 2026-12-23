@@ -31,7 +31,7 @@ pub(crate) fn recheck(version: u32, digest: &str, control: &Control<'_>) -> Resu
     let release = eq_install::manifest::p99_release(cached.manifest())?;
     anyhow::ensure!(
         matches_release(release.as_ref(), version, digest),
-        "The P99 release changed. Refresh the file list and review it again."
+        "The P99 release changed. Reopen Files & packs and review the changes again."
     );
     Ok(())
 }
