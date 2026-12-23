@@ -2,7 +2,7 @@
 //! same P99 file set may be upgraded. Each rename is atomic, the whole batch
 //! isn't. A process crash can require recovery from the retained backup.
 use super::super::{INVENTORY, active, inventory};
-use super::{EXCLUDE, Package, archive};
+use super::{Package, archive};
 use crate::{
     Control, Entry, Kind, fingerprint, manifest,
     repair::{Root, check_mounts},
@@ -188,7 +188,7 @@ pub fn preview(root: &Path, package: Package, control: &Control<'_>) -> Result<P
         active(control)?;
         let key = file.path.to_ascii_lowercase();
         ensure!(
-            key != INVENTORY.to_ascii_lowercase() && !EXCLUDE.contains(&key.as_str()),
+            key != INVENTORY.to_ascii_lowercase() && !package.disable.contains(&key),
             MANAGED
         );
         if file.component == "titanium" {
@@ -221,14 +221,11 @@ pub fn preview(root: &Path, package: Package, control: &Control<'_>) -> Result<P
         }
     }
     ensure!(expected.is_empty(), LAYOUT);
-    for excluded in EXCLUDE {
-        let backup = format!("Titanium.stock/{excluded}.original");
-        let marker = files
-            .iter()
-            .find(|f| f.component == "titanium" && f.path.eq_ignore_ascii_case(&backup))
-            .context(MANAGED)?;
-        unchanged.push(marker.clone());
-    }
+    // Upgrades only replace existing package members. Changing which
+    // original assets are disabled requires a fresh installation.
+    let backups = super::disabled_backups(&files);
+    ensure!(backups.keys().eq(package.disable.iter()), LAYOUT);
+    unchanged.extend(backups.into_values().cloned());
     let document = inventory(&files)?;
     ensure!(
         document.len() as u64 <= INVENTORY_LIMIT,
@@ -403,6 +400,8 @@ mod tests {
     use tempfile::TempDir;
     use zip::{ZipWriter, write::SimpleFileOptions};
 
+    const DISABLED: [&str; 2] = ["arena.eqg", "testzone_EnvironmentEmitters.txt"];
+
     const PATCH: [&str; 4] = [
         "dsetup.dll",
         "spells_us.txt",
@@ -424,18 +423,20 @@ mod tests {
             zip.start_file(name, SimpleFileOptions::default())?;
             zip.write_all(if name == PATCH[3] { b"old" } else { b"new" })?;
         }
-        Package::review(
+        let mut package = Package::review(
             version,
             zip.finish()?.into_inner(),
             "synthetic".into(),
             None,
-        )
+        )?;
+        package.disable = DISABLED.iter().map(|s| s.to_ascii_lowercase()).collect();
+        Ok(package)
     }
 
     fn install() -> Result<TempDir> {
         let root = tempfile::tempdir()?;
         let mut files = vec![];
-        for name in EXCLUDE {
+        for name in DISABLED {
             files.push(entry(
                 &format!("Titanium.stock/{}.original", name.to_ascii_uppercase()),
                 b"old",
@@ -468,6 +469,25 @@ mod tests {
             })
             .map(|e| e.path())
             .collect()
+    }
+
+    #[test]
+    fn disabling_or_reenabling_a_stock_asset_requires_new_setup() -> Result<()> {
+        let dir = install()?;
+        let root = dir.path();
+        let original = fs::read(root.join(INVENTORY))?;
+        for add in [true, false] {
+            let mut patch = package(63, &PATCH)?;
+            if add {
+                patch.disable.insert("nextzone.eqg".into());
+            } else {
+                patch.disable.clear();
+            }
+            let err = preview(root, patch, &control()).unwrap_err();
+            assert_eq!(err.to_string(), LAYOUT);
+            assert_eq!(fs::read(root.join(INVENTORY))?, original);
+        }
+        Ok(())
     }
 
     #[test]
@@ -545,7 +565,7 @@ mod tests {
         fs::write(&path, serde_json::to_vec(&doc)?)?;
         assert!(preview(root, package(63, &PATCH)?, &control()).is_err());
         doc["profiles"][0]["server"] = "p99".into();
-        doc["files"][EXCLUDE.len()]["path"] = "credentials.ini".into();
+        doc["files"][DISABLED.len()]["path"] = "credentials.ini".into();
         fs::write(&path, serde_json::to_vec(&doc)?)?;
         let err = preview(root, package(63, &PATCH)?, &control()).unwrap_err();
         assert_eq!(err.to_string(), LAYOUT);

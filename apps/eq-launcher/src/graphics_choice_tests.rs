@@ -265,7 +265,7 @@ fn signed_choices() -> Result<Catalog> {
         doc["components"]
             .as_array_mut()
             .unwrap()
-            .push(json!({"id":id,"label":label}));
+            .push(json!({"id":id,"label":label,"default":kind == "required"}));
         doc["files"].as_array_mut().unwrap().push(json!({
             "component":id,"path":path,"kind":kind,"size":1,"sha256":"a".repeat(64)
         }));

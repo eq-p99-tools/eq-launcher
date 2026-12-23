@@ -1298,11 +1298,11 @@ fn installer_blocks_unaffordable_or_unknown_transfers_before_start() -> Result<(
 #[test]
 fn expansions_start_in_release_order_with_kunark_and_velious_only() -> Result<()> {
     let mut doc: serde_json::Value = serde_json::from_slice(&Catalog::demo()?.bytes)?;
-    for id in ["velious", "kunark"] {
+    for (id, order) in [("velious", 2), ("kunark", 1)] {
         doc["components"]
             .as_array_mut()
             .unwrap()
-            .push(serde_json::json!({"id":id}));
+            .push(serde_json::json!({"id":id, "order":order, "default":true}));
         doc["profiles"][0]["optional"]
             .as_array_mut()
             .unwrap()
@@ -1344,6 +1344,43 @@ fn expansions_start_in_release_order_with_kunark_and_velious_only() -> Result<()
     Ok(())
 }
 
+#[test]
+fn expansion_preferences_follow_manifest_metadata_even_for_new_ids() -> Result<()> {
+    use serde_json::json;
+    let mut doc: serde_json::Value = serde_json::from_slice(&Catalog::demo()?.bytes)?;
+    doc["profiles"][0]["optional"] = json!(["velious", "planes", "kunark", "luclin", "future"]);
+    for item in [
+        json!({"id":"velious"}),
+        json!({"id":"planes","order":3,"default":true}),
+        json!({"id":"kunark","default":false}),
+        json!({"id":"future","order":u32::MAX}),
+    ] {
+        let id = item["id"].as_str().unwrap();
+        doc["files"].as_array_mut().unwrap().push(json!({
+            "component":id,"kind":"required","size":1,"sha256":"0".repeat(64),"path":format!("{id}.s3d")
+        }));
+        doc["components"].as_array_mut().unwrap().push(item);
+    }
+    let catalog = Catalog::load(serde_json::to_vec(&doc)?, "Updated content".into())?;
+    assert_eq!(
+        catalog
+            .options
+            .iter()
+            .map(|o| o.id.as_str())
+            .collect::<Vec<_>>(),
+        ["planes", "luclin", "future", "velious", "kunark"]
+    );
+    assert_eq!(catalog.extras, BTreeSet::from(["planes".into()]));
+    assert!(
+        catalog
+            .selection()?
+            .files
+            .iter()
+            .any(|f| f.path == "planes.s3d")
+    );
+    Ok(())
+}
+
 fn render_catalog_choices(catalog: &mut Catalog) {
     let ctx = egui::Context::default();
     theme(&ctx);
@@ -1371,6 +1408,8 @@ fn a_full_map_row_wraps_options_as_complete_checkboxes() -> Result<()> {
     .map(|(n, label)| manifest::Choice {
         id: format!("map-{n}"),
         label: label.into(),
+        order: None,
+        default: false,
         kind: Kind::Map,
         graphics: false,
         requires: vec![],

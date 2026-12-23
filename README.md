@@ -176,15 +176,17 @@ download size includes the patch unless a matching local ZIP is present.
 An invalid local copy stops setup. A changed release requires a new review.
 
 The package includes a DLL that the game can load. The launcher never runs
-the supplied batch file. Setup keeps the displaced stock files and five
-conflicting files from the [P99 setup guide](https://www.project1999.com/forums/showthread.php?nojs=1&p=2905654)
-in `Titanium.stock` inside the new installation.
+the supplied batch file. Setup backs up replaced files and the stock
+zone files listed in the manifest under `p99.disable`. For v62 this includes
+the five conflicts in the [P99 setup guide](https://www.project1999.com/forums/showthread.php?nojs=1&p=2905654).
+You can find the originals in `Titanium.stock` inside the new installation.
 
 For managed P99 installations, Play offers an update only when the manifest
 lists a newer version. Fetch it for review and approve it to let the launcher
 back up and replace changed files. Close the game and proxy first. Updates
 preserve `eqhost.txt` and stop if other managed files have been edited or
-the package layout has changed. An interrupted update may require manual
+the package layout has changed. A different set of disabled zones requires
+fresh setup. An interrupted update may require manual
 recovery from `.eq-launcher-p99-v*-backup-*`. Do not delete backups.
 
 ## Returning to an installation

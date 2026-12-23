@@ -261,7 +261,7 @@ impl Plan {
     }
 }
 
-fn protected(path: &str) -> bool {
+pub(crate) fn protected(path: &str) -> bool {
     let path = path.to_ascii_lowercase();
     // A donor can have valid game assets and still be configured for a
     // different login service or player. These are not portable assets,

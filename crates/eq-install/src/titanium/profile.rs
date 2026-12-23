@@ -8,7 +8,10 @@ use std::path::Path;
 /// Local receipts can identify the installed server overlay or veto a
 /// conflicting write. They never add a path to a download selection.
 #[derive(Default)]
-pub(crate) struct ServerFiles(std::collections::HashMap<String, Entry>);
+pub(crate) struct ServerFiles {
+    replacements: std::collections::HashMap<String, Entry>,
+    disabled: std::collections::HashSet<String>,
+}
 
 impl ServerFiles {
     pub(crate) fn load(root: &Path) -> Result<Self> {
@@ -23,30 +26,30 @@ impl ServerFiles {
             anyhow::bail!("Cannot verify P99 file ownership");
         };
         let component = format!("p99-v{version}");
-        Ok(Self(
-            selected
+        Ok(Self {
+            disabled: super::p99::disabled_backups(&selected.files)
+                .into_keys()
+                .collect(),
+            replacements: selected
                 .files
                 .into_iter()
                 .filter(|f| f.component == component)
                 .map(|entry| (entry.path.to_ascii_lowercase(), entry))
                 .collect(),
-        ))
+        })
     }
 
     pub(crate) fn get(&self, path: &str) -> Option<&Entry> {
-        if self.0.is_empty() {
+        if self.replacements.is_empty() {
             return None;
         }
-        self.0.get(&path.to_ascii_lowercase())
+        self.replacements.get(&path.to_ascii_lowercase())
     }
 
     // The P99 installer deliberately moves these stock assets out of the
     // active tree. They have no replacement entry in the server package.
     pub(crate) fn disabled(&self, path: &str) -> bool {
-        !self.0.is_empty()
-            && super::p99::EXCLUDE
-                .iter()
-                .any(|name| name.eq_ignore_ascii_case(path))
+        !self.disabled.is_empty() && self.disabled.contains(&path.to_ascii_lowercase())
     }
 
     pub(crate) fn conflicts(&self, entry: &Entry) -> bool {

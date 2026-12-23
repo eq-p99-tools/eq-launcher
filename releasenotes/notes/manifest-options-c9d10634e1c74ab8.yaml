@@ -1,0 +1,10 @@
+---
+features:
+  - |
+    Files & packs now reads expansion order and starting selections from the
+    signed download list. Kunark and Velious still start checked, with Luclin
+    available separately.
+  - |
+    Project 1999 setup uses the signed list of conflicting Titanium files
+    and saves the originals in Titanium.stock. Both clients now use the
+    same graphics pack inventory.

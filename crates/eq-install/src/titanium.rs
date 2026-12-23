@@ -621,7 +621,7 @@ pub fn install_with_discs(
                 .context("No P99 package available")?
         };
         ensure!(
-            package.digest() == release.sha256 && package.version() == release.version,
+            package.matches_release(&release),
             "Project 1999 files changed during setup."
         );
         plan = plan.with_p99(package)?;
@@ -686,7 +686,7 @@ pub fn install_with_discs(
     if let Some(bytes) = plan.p99_package() {
         let release = p99::authorized_release(control)?;
         ensure!(
-            release.version == bytes.version() && release.sha256 == bytes.digest(),
+            bytes.matches_release(&release),
             "P99 files changed. Review the installation again."
         );
         stage("Applying P99 files and preserving original files");

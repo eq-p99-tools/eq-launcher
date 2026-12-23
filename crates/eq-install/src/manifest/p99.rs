@@ -3,6 +3,7 @@
 use super::Manifest;
 use anyhow::{Result, ensure};
 use serde::Deserialize;
+use std::collections::BTreeSet;
 
 const DRIVE: &str = "https://drive.usercontent.google.com/download?id=";
 const QUERY: &str = "&export=download&confirm=t";
@@ -20,11 +21,38 @@ pub struct P99Release {
     pub url: String,
     pub size: u64,
     pub sha256: String,
+    /// Stock zone assets backed up without an active replacement.
+    pub disable: Vec<String>,
 }
 
 impl P99Release {
+    pub(crate) fn disabled_paths(&self) -> BTreeSet<String> {
+        self.disable
+            .iter()
+            .map(|s| s.to_ascii_lowercase())
+            .collect()
+    }
+
+    pub(crate) fn zone_asset(path: &str) -> bool {
+        let lower = path.to_ascii_lowercase();
+        super::validate_path(path).is_ok()
+            && lower
+                .strip_suffix(".eqg")
+                .or_else(|| lower.strip_suffix("_environmentemitters.txt"))
+                .is_some_and(|zone| {
+                    zone.starts_with(|c: char| c.is_ascii_alphanumeric())
+                        && zone.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                })
+    }
+
     pub fn validate(&self) -> Result<()> {
         ensure!(self.version >= 62, "Unsupported P99 ZIP version");
+        ensure!(
+            self.disable.len() <= 1024
+                && self.disable.iter().all(|path| Self::zone_asset(path))
+                && self.disabled_paths().len() == self.disable.len(),
+            "Invalid or duplicate P99 stock zone path"
+        );
         ensure!(
             (1..=64 * 1024 * 1024).contains(&self.size),
             "Invalid P99 ZIP size"
@@ -76,7 +104,7 @@ mod tests {
 
     fn example() -> Value {
         json!({
-            "version":62,"size":123,"sha256":"a".repeat(64),
+            "version":62,"size":123,"sha256":"a".repeat(64), "disable":["Zone1.eqg", "zone1_EnvironmentEmitters.txt"],
             "url":format!("{DRIVE}synthetic{QUERY}")
         })
     }
@@ -140,6 +168,34 @@ mod tests {
             assert!(crate::manifest::profiles(&raw).is_err(), "{field}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn only_explicit_safe_zone_assets_can_be_disabled() -> Result<()> {
+        let mut doc = example();
+        doc.as_object_mut().unwrap().remove("disable");
+        assert!(serde_json::from_value::<P99Release>(doc).is_err());
+        let mut release: P99Release = serde_json::from_value(example())?;
+        release.validate()?;
+        release.disable.push("ZONE1.EQG".into());
+        assert!(release.validate().is_err());
+        for unsafe_name in [
+            "../zone.eqg",
+            "maps/zone.eqg",
+            "C:\\zone.eqg",
+            "eqhost.txt",
+            "eqgame.exe",
+            "login-servers.txt",
+            "zone.eqg.original",
+            "nul.eqg",
+            ".eqg",
+            "_EnvironmentEmitters.txt",
+        ] {
+            release.disable = vec![unsafe_name.into()];
+            assert!(release.validate().is_err(), "{unsafe_name}");
+        }
+        release.disable.clear();
+        release.validate()
     }
 
     #[test]

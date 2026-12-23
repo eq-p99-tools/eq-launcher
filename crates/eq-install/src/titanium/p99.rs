@@ -8,17 +8,36 @@ use super::{
 use crate::{Kind, manifest::P99Release, transfers::Settings};
 use anyhow::Context;
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, fmt::Write, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write,
+    sync::Arc,
+};
 
 const LIMIT: u64 = 64 * 1024 * 1024;
 pub(super) const REQUIRED: [&str; 2] = ["dsetup.dll", "spells_us.txt"];
-pub(super) const EXCLUDE: [&str; 5] = [
-    "arena.eqg",
-    "arena_environmentemitters.txt",
-    "lavastorm.eqg",
-    "nektulos.eqg",
-    "nektulos_environmentemitters.txt",
-];
+
+// The inventory already records every stock backup. A backup with a
+// replacement is an ordinary overlay, not a disabled zone asset.
+pub(super) fn disabled_backups(files: &[Entry]) -> BTreeMap<String, &Entry> {
+    let replacements: BTreeSet<_> = files
+        .iter()
+        .filter(|file| file.component.starts_with("p99-v"))
+        .map(|file| file.path.to_ascii_lowercase())
+        .collect();
+    files
+        .iter()
+        .filter(|file| file.component == "titanium" && file.kind == Kind::Required)
+        .filter_map(|file| {
+            let path = file
+                .path
+                .strip_prefix("Titanium.stock/")?
+                .strip_suffix(".original")?;
+            let key = path.to_ascii_lowercase();
+            (P99Release::zone_asset(path) && !replacements.contains(&key)).then_some((key, file))
+        })
+        .collect()
+}
 
 #[derive(Clone)]
 pub struct Package {
@@ -27,6 +46,7 @@ pub struct Package {
     items: Arc<[archive::Item]>,
     source: String,
     digest: String,
+    disable: BTreeSet<String>,
     warning: Option<String>,
 }
 
@@ -48,6 +68,13 @@ impl Package {
     }
     pub fn digest(&self) -> &str {
         &self.digest
+    }
+    pub fn matches_release(&self, release: &P99Release) -> bool {
+        release.enabled
+            && self.version == release.version
+            && self.digest == release.sha256
+            && self.bytes.len() as u64 == release.size
+            && self.disable == release.disabled_paths()
     }
     pub fn warning(&self) -> Option<&str> {
         self.warning.as_deref()
@@ -82,7 +109,7 @@ impl Package {
             release.version,
             local_bytes(path, release, &control)?,
             path.display().to_string(),
-            Some((release.size, &release.sha256)),
+            Some(release),
         )?;
         Ok(pkg
             .items
@@ -96,7 +123,7 @@ impl Package {
         version: u32,
         bytes: Vec<u8>,
         source: String,
-        pin: Option<(u64, &str)>,
+        pin: Option<&P99Release>,
     ) -> Result<Self> {
         ensure!(
             version >= 62 && bytes.len() <= LIMIT as usize,
@@ -106,13 +133,23 @@ impl Package {
         for byte in Sha256::digest(&bytes) {
             write!(digest, "{byte:02x}")?;
         }
-        if let Some((size, sha256)) = pin {
+        if let Some(release) = pin {
+            release.validate()?;
             ensure!(
-                bytes.len() as u64 == size && digest == sha256,
+                version == release.version
+                    && bytes.len() as u64 == release.size
+                    && digest == release.sha256,
                 "The P99 v{version} ZIP does not match its expected size and SHA-256."
             );
         }
         let items = archive::inspect(&bytes)?;
+        let disable = pin.map(P99Release::disabled_paths).unwrap_or_default();
+        ensure!(
+            items
+                .iter()
+                .all(|item| !disable.contains(&item.path.to_ascii_lowercase())),
+            "A disabled P99 zone asset is also included in the ZIP"
+        );
         ensure!(
             REQUIRED.iter().all(|path| items
                 .iter()
@@ -125,6 +162,7 @@ impl Package {
             items: items.into(),
             source,
             digest,
+            disable,
             warning: pin
                 .is_none()
                 .then(|| "Local package has no built-in checksum.".into()),
@@ -144,12 +182,7 @@ impl Package {
             "P99 version differs from the signed file list"
         );
         let bytes = local_bytes(path, &release, &control)?;
-        Self::review(
-            version,
-            bytes,
-            path.display().to_string(),
-            Some((release.size, &release.sha256)),
-        )
+        Self::review(version, bytes, path.display().to_string(), Some(&release))
     }
 }
 
@@ -267,12 +300,7 @@ fn acquire(
         (download()?, format!("{origin} · P99FilesV{version}.zip"))
     };
     active(control)?;
-    let package = Package::review(
-        version,
-        bytes,
-        source,
-        Some((release.size, &release.sha256)),
-    )?;
+    let package = Package::review(version, bytes, source, Some(release))?;
     active(control)?;
     Ok(package)
 }
@@ -310,20 +338,29 @@ pub(super) fn apply(
         .enumerate()
         .map(|(i, f)| (f.path.to_ascii_lowercase(), i))
         .collect();
-    for key in EXCLUDE {
+    // Resolve the entire set against the freshly extracted media before
+    // moving anything. Never interpret a manifest string as a disk path.
+    ensure!(stock.len() == files.len(), "Duplicate Titanium asset");
+    let mut disable = Vec::new();
+    for key in &pkg.disable {
         active(control)?;
         let index = stock
             .remove(key)
             .context("Missing expected Titanium zone file")?;
+        let file = &files[index];
+        ensure!(
+            file.component == "titanium" && file.kind == Kind::Required,
+            "Expected stock Titanium zone"
+        );
+        disable.push(index);
+    }
+    for index in disable {
+        active(control)?;
         save_stock(root, &mut files[index])?;
     }
     for item in pkg.items.iter() {
         active(control)?;
         let key = item.path.to_ascii_lowercase();
-        ensure!(
-            !EXCLUDE.contains(&key.as_str()),
-            "Conflicting P99 zone asset"
-        );
         if let Some(index) = stock.remove(&key) {
             save_stock(root, &mut files[index])?;
         }
@@ -350,6 +387,7 @@ fn payload_recheck_includes_the_reviewed_server_patch() -> Result<()> {
         }]),
         source: "synthetic".into(),
         digest: String::new(),
+        disable: BTreeSet::new(),
         warning: None,
     };
     let dest = dir.path().join("new");
@@ -388,6 +426,7 @@ fn cwd_packages_are_exact_and_numeric() -> Result<()> {
     assert_eq!(path.file_name().unwrap(), "P99FilesV62.zip");
     assert!(cached(dir.path(), 99, &control)?.is_none());
     let synthetic = P99Release {
+        disable: vec![],
         enabled: true,
         version: 62,
         size: 2,
@@ -404,15 +443,17 @@ fn selected_release_is_pinned_before_inspection_for_both_sources() -> Result<()>
     use zip::{ZipWriter, write::SimpleFileOptions};
     let dir = tempfile::tempdir()?;
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-    for name in REQUIRED
-        .into_iter()
-        .chain(["eqhost.txt", "uifiles/default/EQUI.xml"])
+    for name in
+        REQUIRED
+            .into_iter()
+            .chain(["eqhost.txt", "uifiles/default/EQUI.xml", "overlap.eqg"])
     {
         zip.start_file(name, SimpleFileOptions::default())?;
         zip.write_all(b"sample")?;
     }
     let bytes = zip.finish()?.into_inner();
     let mut release = P99Release {
+        disable: vec!["sample.eqg".into()],
         enabled: true,
         version: 63,
         url: "https://www.project1999.com/files/P99FilesV63.zip".into(),
@@ -431,12 +472,20 @@ fn selected_release_is_pinned_before_inspection_for_both_sources() -> Result<()>
     };
     fs::write(dir.path().join("P99FilesV100.zip"), b"ignored")?;
     let remote = acquire(dir.path(), &release, &control, || Ok(bytes.clone()))?;
+    assert!(remote.matches_release(&release));
+    let mut modified = release.clone();
+    modified.disable = vec!["different.eqg".into()];
+    assert!(!remote.matches_release(&modified));
+    modified.disable = vec!["OVERLAP.EQG".into()];
+    let error = acquire(dir.path(), &modified, &control, || Ok(bytes.clone())).unwrap_err();
+    assert!(error.to_string().contains("also included in the ZIP"));
+    check_disabled_assets(&remote, &control)?;
     assert_eq!(remote.version(), 63);
     assert_eq!(remote.digest(), release.sha256);
     let path = dir.path().join("P99FilesV63.zip");
     fs::write(&path, &bytes)?;
     let entries = Package::scan_entries(&path, &release)?;
-    assert_eq!(entries.len(), REQUIRED.len() + 1);
+    assert_eq!(entries.len(), REQUIRED.len() + 2);
     assert!(
         entries
             .iter()
@@ -484,5 +533,44 @@ fn existing_backup_survives() -> Result<()> {
     assert!(save_stock(dir.path(), &mut second).is_err());
     assert_eq!(fs::read(dir.path().join(file.path))?, b"a");
     assert_eq!(fs::read(orig)?, b"b");
+    Ok(())
+}
+
+#[cfg(test)]
+fn check_disabled_assets(package: &Package, control: &Control<'_>) -> Result<()> {
+    let scratch = tempfile::tempdir()?;
+    let root = scratch.path();
+    let mut files = vec![];
+    for path in ["eqgame.exe", "Sample.EQG", "untouched.eqg", "overlap.eqg"] {
+        fs::write(root.join(path), b"stock")?;
+        files.push(Entry {
+            path: path.into(),
+            component: "titanium".into(),
+            kind: Kind::Required,
+            size: 5,
+            sha256: crate::trust::sha256(b"stock"),
+        });
+    }
+    let mut invalid = package.clone();
+    invalid.disable.insert("unavailable.eqg".into());
+    assert!(apply(&invalid, root, &mut files, control).is_err());
+    assert!(!root.join("Titanium.stock").exists());
+    apply(package, root, &mut files, control)?;
+    assert!(!root.join("Sample.EQG").exists());
+    assert_eq!(
+        fs::read(root.join("Titanium.stock/Sample.EQG.original"))?,
+        b"stock"
+    );
+    assert_eq!(fs::read(root.join("untouched.eqg"))?, b"stock");
+    assert_eq!(fs::read(root.join("overlap.eqg"))?, b"sample");
+    assert_eq!(
+        fs::read(root.join("Titanium.stock/overlap.eqg.original"))?,
+        b"stock"
+    );
+    fs::write(root.join(super::INVENTORY), super::inventory(&files)?)?;
+    let installed = super::profile::ServerFiles::load(root)?;
+    assert!(installed.disabled("sample.eqg"));
+    assert!(!installed.disabled("untouched.eqg"));
+    assert!(!installed.disabled("overlap.eqg"));
     Ok(())
 }

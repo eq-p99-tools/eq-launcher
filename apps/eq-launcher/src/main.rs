@@ -150,17 +150,11 @@ impl Catalog {
         profile: &str,
     ) -> Result<(Vec<manifest::Choice>, BTreeSet<String>)> {
         let mut options = manifest::choices(bytes, profile)?;
-        let order = |item: &manifest::Choice| match (item.graphics, &item.kind, item.id.as_str()) {
-            (false, Kind::Required, "kunark") => 0,
-            (false, Kind::Required, "velious") => 1,
-            (false, Kind::Required, "luclin") => 2,
-            _ => 3,
-        };
-        // Stable sorting preserves the publisher's ordering of independent packs.
-        options.sort_by_key(order);
+        // Ranked choices come first, with profile order breaking ties.
+        options.sort_by_key(|o| (o.order.is_none(), o.order));
         let defaults = options
             .iter()
-            .filter(|o| order(o) < 2)
+            .filter(|o| o.default)
             .map(|o| o.id.clone())
             .collect();
         Ok((options, defaults))

@@ -74,6 +74,9 @@ struct Component {
     id: String,
     label: Option<String>,
     publisher: Option<Publisher>,
+    order: Option<u32>,
+    #[serde(default)]
+    default: bool,
     /// A map-only leaf applies when the zone component was independently selected.
     map_for: Option<String>,
     #[serde(default)]
@@ -105,6 +108,10 @@ pub fn component_labels(json: &[u8]) -> Result<BTreeMap<String, String>> {
 pub struct Choice {
     pub id: String,
     pub label: String,
+    /// Display order only. Ties and unranked options retain profile order.
+    pub order: Option<u32>,
+    /// Initial checkbox state. Never a dependency or an override priority.
+    pub default: bool,
     pub publisher: Option<Publisher>,
     pub kind: Kind,
     pub graphics: bool,
@@ -131,6 +138,8 @@ pub fn choices(json: &[u8], profile: &str) -> Result<Vec<Choice>> {
         .map(|id| Choice {
             id: id.clone(),
             label: index[id].name().to_owned(),
+            order: index[id].order,
+            default: index[id].default,
             publisher: index[id].publisher.clone().or_else(|| {
                 let pack = id.strip_prefix("legacy-")?;
                 let pack = doc.components.iter().find(|c| c.id == pack)?;

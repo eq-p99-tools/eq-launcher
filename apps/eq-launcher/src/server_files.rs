@@ -20,17 +20,17 @@ use std::{
     time::Duration,
 };
 
-fn matches_release(release: Option<&P99Release>, version: u32, digest: &str) -> bool {
-    release.is_some_and(|r| r.enabled && r.version == version && r.sha256 == digest)
+fn matches_release(release: Option<&P99Release>, reviewed: &P99Release) -> bool {
+    reviewed.enabled && release == Some(reviewed)
 }
 
 // A review can outlive its signed authorization. The cache read verifies
 // signatures, expiry and the version floor without opening a connection.
-pub(crate) fn recheck(version: u32, digest: &str, control: &Control<'_>) -> Result<()> {
+fn recheck(reviewed: &P99Release, control: &Control<'_>) -> Result<()> {
     let cached = eq_install::trust::data::cached(control)?;
     let release = eq_install::manifest::p99_release(cached.manifest())?;
     anyhow::ensure!(
-        matches_release(release.as_ref(), version, digest),
+        matches_release(release.as_ref(), reviewed),
         "The P99 release changed. Reopen Files & packs and review the changes again."
     );
     Ok(())
@@ -219,7 +219,7 @@ impl Updates {
             }
             // A refreshed manifest can supersede a pending review.
             if let Some(pkg) = &self.panel.package
-                && !matches_release(newer, pkg.version(), pkg.digest())
+                && !newer.is_some_and(|r| pkg.matches_release(r))
             {
                 self.confirm = false;
                 self.panel = Panel::default();
@@ -252,7 +252,7 @@ impl Updates {
                     let root = root.to_owned();
                     let release = release.clone();
                     self.panel.start(move |control| {
-                        recheck(release.version, &release.sha256, control)?;
+                        recheck(&release, control)?;
                         let settings = eq_install::transfer_settings_path()
                             .and_then(|p| eq_install::transfers::load(&p))?;
                         let Some(pkg) =
@@ -300,7 +300,7 @@ impl Updates {
                     && let Some(plan) = self.panel.reviewed.take()
                 {
                     self.panel.start(move |control| {
-                        recheck(release.version, &release.sha256, control)?;
+                        recheck(&release, control)?;
                         p99::update::apply(&plan, control)?;
                         Ok(ResultPage::Updated)
                     });
@@ -314,6 +314,7 @@ impl Updates {
 #[cfg(test)]
 pub(crate) fn synthetic_release() -> P99Release {
     P99Release {
+        disable: vec![],
         enabled: true,
         version: 62,
         size: 123,
@@ -323,19 +324,30 @@ pub(crate) fn synthetic_release() -> P99Release {
 }
 
 #[test]
-fn only_the_reviewed_p99_version_and_digest_are_authorized() {
+fn only_the_reviewed_p99_package_and_backup_list_are_authorized() {
     let release = synthetic_release();
-    let version = release.version;
-    let digest = &release.sha256;
-    assert!(matches_release(Some(&release), version, digest));
-    assert!(!matches_release(None, version, digest));
-    assert!(!matches_release(Some(&release), version + 1, digest));
-    assert!(!matches_release(Some(&release), version, &"0".repeat(64)));
-    let disabled = P99Release {
-        enabled: false,
-        ..release.clone()
-    };
-    assert!(!matches_release(Some(&disabled), version, digest));
+    assert!(matches_release(Some(&release), &release));
+    assert!(!matches_release(None, &release));
+    for changed in [
+        P99Release {
+            version: 63,
+            ..release.clone()
+        },
+        P99Release {
+            sha256: "0".repeat(64),
+            ..release.clone()
+        },
+        P99Release {
+            disable: vec!["newzone.eqg".into()],
+            ..release.clone()
+        },
+        P99Release {
+            enabled: false,
+            ..release.clone()
+        },
+    ] {
+        assert!(!matches_release(Some(&changed), &release));
+    }
 }
 
 #[test]
@@ -369,6 +381,7 @@ fn play_only_offers_newer_manifest_releases_and_never_fetches_on_open() -> Resul
     let ctx = egui::Context::default();
     for version in [None, Some(61), Some(62), Some(63)] {
         let release = version.map(|version| P99Release {
+            disable: vec![],
             enabled: true,
             version,
             url: format!("https://example.invalid/P99FilesV{version}.zip"),

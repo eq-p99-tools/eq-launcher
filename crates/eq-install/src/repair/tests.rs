@@ -1183,6 +1183,7 @@ fn p99_disabled_stock_is_never_required_or_restored() -> Result<()> {
         "lavastorm.eqg",
         "nektulos.eqg",
         "nektulos_environmentemitters.txt",
+        "dynamic_Zone.eqg",
     ];
     for path in paths {
         fs::write(f.donor.join(path), b"abc")?;
@@ -1194,6 +1195,14 @@ fn p99_disabled_stock_is_never_required_or_restored() -> Result<()> {
     assert_eq!(donor.additions().len(), paths.len());
 
     write_profile(&f, true)?;
+    let receipt = f.target.join(crate::titanium::INVENTORY);
+    let mut doc: serde_json::Value = serde_json::from_slice(&fs::read(&receipt)?)?;
+    for path in paths {
+        let mut backup = doc["files"][0].clone();
+        backup["path"] = format!("Titanium.stock/{}.original", path.to_ascii_lowercase()).into();
+        doc["files"].as_array_mut().unwrap().push(backup);
+    }
+    fs::write(&receipt, serde_json::to_vec(&doc)?)?;
     assert!(before.recheck().is_err());
     assert!(apply(&donor, &control()).is_err());
     assert!(f.plan(&paths).additions().is_empty());

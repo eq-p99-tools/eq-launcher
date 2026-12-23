@@ -25,76 +25,51 @@ pub(super) struct Item {
     pub sha256: String,
 }
 
-// V62 uses these exact directory spellings. A file can never be an allowed
-// directory prefix. Require the spelling even for implicit parent directories.
-const DIRECTORIES: &[&str] = &[
-    "RenderEffects",
-    "RenderEffects/MPL",
-    "RenderEffects/SPL",
-    "Resources",
-    "Resources/Sky",
-    "Resources/WaterSwap",
-    "SpellEffects",
-    "uifiles",
-    "uifiles/default",
-    "uifiles/velious",
-];
+// The install and update space estimates reserve 128 allocations for
+// directories, staging, backups and the lock. Count implicit parents too.
+const MAX_DIRECTORIES: usize = 32;
 
 fn permitted(path: &str) -> bool {
-    // No generic TXT, INI, DOC, scripts, DLLs, or executables. Specific
-    // distribution exceptions must be reviewed when the layout changes.
+    // The signed ZIP digest determines the release contents. Restrict the
+    // few non-asset payloads to their intended destinations.
     if matches!(
         path,
         "dsetup.dll"
             | "Launch Titanium.bat"
             | "eqhost.txt"
-            | "license.txt"
-            | "ActorEmittersNew.edd"
-            | "EnvironmentEmittersNew.edd"
-            | "spellsnew.edd"
-            | "spellsnew.eff"
-            | "dbstr_us.txt"
-            | "eqstr_us.txt"
-            | "spells_us.txt"
-            | "gequip.s3d"
-            | "global4_chr.s3d"
-            | "growthplane_chr.s3d"
-            | "chardok_EnvironmentEmitters.txt"
-            | "sebilis_EnvironmentEmitters.txt"
-            | "templeveeshan_EnvironmentEmitters.txt"
-            | "Resources/GlobalLoad.txt"
-            | "Resources/loadscreen.jpg"
-            | "Resources/Sky/sky.ini"
-            | "Resources/Sky/weather.ini"
-            | "Resources/WaterSwap/WaterSwap.ini"
-            | "uifiles/EQUI_ConfirmationDialog.xml"
             | "uifiles/default/AboutSIDL.doc"
             | "uifiles/velious/desktop.ini"
     ) {
         return true;
     }
-    let Some((dir, file)) = path.rsplit_once('/') else {
-        return false;
-    };
+    let (dir, file) = path.rsplit_once('/').unwrap_or(("", path));
     let Some((stem, ext)) = file.split_once('.') else {
         return false;
     };
     if stem.is_empty()
-        || !stem
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_ -".contains(&b))
+        || ext.contains('.')
+        || crate::scan::local_setting(path)
+        || crate::scan::local_setting(file)
+        || matches!(
+            stem.to_ascii_lowercase().as_str(),
+            "account"
+                | "accounts"
+                | "config"
+                | "credential"
+                | "credentials"
+                | "password"
+                | "passwords"
+                | "setting"
+                | "settings"
+                | "desktop"
+        )
     {
         return false;
     }
-    match dir {
-        "RenderEffects/MPL" | "RenderEffects/SPL" => ext == "fxo",
-        "Resources/Sky" => ext == "dds",
-        "SpellEffects" => matches!(ext, "bmp" | "png" | "tga"),
-        "uifiles/default" | "uifiles/velious" => {
-            matches!(file, "defaults.ini" | "TargetIndicator.ini")
-                || matches!(ext, "xml" | "cur" | "bmp" | "tga" | "png")
-        }
-        _ => false,
+    match ext.to_ascii_lowercase().as_str() {
+        "cur" | "edd" | "fxo" => true,
+        "ini" => dir.starts_with("Resources/") || dir.starts_with("uifiles/"),
+        _ => !crate::repair::protected(path) && !crate::repair::protected(file),
     }
 }
 
@@ -143,7 +118,7 @@ fn layout(bytes: &[u8]) -> Result<Vec<&str>> {
     ensure!(
         end[..8] == *b"PK\x05\x06\0\0\0\0"
             && word(end, 8) == count
-            && count <= MAX_FILES + DIRECTORIES.len()
+            && count <= MAX_FILES + MAX_DIRECTORIES
             && word(end, 20) == 0
             && start.checked_add(dword(end, 12)) == Some(body.len())
             && !body
@@ -154,6 +129,7 @@ fn layout(bytes: &[u8]) -> Result<Vec<&str>> {
     let (mut local, mut central) = body.split_at(start);
     let mut names = Vec::with_capacity(count);
     let mut seen = HashSet::new();
+    let mut directories = HashMap::new();
     let mut files = 0;
     let mut total = 0;
     for _ in 0..count {
@@ -180,22 +156,38 @@ fn layout(bytes: &[u8]) -> Result<Vec<&str>> {
         let path = name.strip_suffix('/').unwrap_or(name);
         validate_path(path)?;
         ensure!(
-            seen.insert(path.to_ascii_lowercase()),
+            seen.insert(name.to_ascii_lowercase()),
             "Duplicate P99 ZIP path"
         );
+        // ZIPs can omit directory entries or declare them after children.
+        // Reserve every prefix with a single spelling and type, regardless
+        // of the host filesystem's case sensitivity.
+        for (end, _) in name.match_indices('/') {
+            let prefix = &name[..end];
+            let key = prefix.to_ascii_lowercase();
+            let part = key.rsplit('/').next().unwrap_or_default();
+            ensure!(
+                !seen.contains(&key)
+                    && !part.starts_with('.')
+                    && !matches!(part, "logs" | "screenshots" | "userdata" | "titanium.stock")
+                    && key != "maps/player"
+                    && *directories.entry(key).or_insert(prefix) == prefix
+                    && directories.len() <= MAX_DIRECTORIES,
+                "Unsafe or conflicting P99 ZIP directory"
+            );
+        }
         let kind = word(c, 40) & 0o170000;
         if dir {
             ensure!(
-                DIRECTORIES.contains(&path)
-                    && matches!(kind, 0 | 0o040000)
-                    && method == 0
-                    && packed == 0
-                    && dword(c, 16) == 0,
+                matches!(kind, 0 | 0o040000) && method == 0 && packed == 0 && dword(c, 16) == 0,
                 BAD
             );
         } else {
             ensure!(
-                permitted(path) && matches!(kind, 0 | 0o100000) && word(c, 38) & 0x10 == 0,
+                !directories.contains_key(&path.to_ascii_lowercase())
+                    && permitted(path)
+                    && matches!(kind, 0 | 0o100000)
+                    && word(c, 38) & 0x10 == 0,
                 "Unexpected P99 patch file {path:?}"
             );
             files += 1;
@@ -480,6 +472,47 @@ mod tests {
     }
 
     #[test]
+    fn new_asset_paths_and_explicit_or_implicit_parents() -> Result<()> {
+        let bytes = fixture(&[
+            "newzone.s3d",
+            "newzone_EnvironmentEmitters.txt",
+            "Effects/Night/cloud.DDS",
+            "Effects/Night/",
+            "uifiles/newskin/Pane.xml",
+            "uifiles/newskin/defaults.ini",
+        ]);
+        let items = inspect(&bytes)?;
+        assert_eq!(items.len(), 5);
+        let temp = tempfile::tempdir()?;
+        let dest = temp.path().canonicalize()?;
+        extract(&bytes, &dest, &items, &control())?;
+        for item in items {
+            assert_eq!(fs::read(dest.join(item.path))?, b"abc");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn reject_conflicting_parents_and_limit_implicit_directories() {
+        for paths in [
+            ["Resources/Sky/a.dds", "resources/Sky/b.dds"],
+            ["Resources/Sky/a.dds", "Resources/sky/"],
+            ["Resources/sky/", "Resources/Sky/b.dds"],
+            ["world.s3d", "world.s3d/file.xml"],
+            ["world.s3d/file.xml", "WORLD.s3d"],
+            ["world.s3d/", "world.s3d"],
+        ] {
+            assert!(inspect(&fixture(&paths)).is_err(), "{paths:?}");
+        }
+        let paths: Vec<_> = (0..=MAX_DIRECTORIES)
+            .map(|i| format!("folder{i}/item.xml"))
+            .collect();
+        let names: Vec<_> = paths.iter().map(String::as_str).collect();
+        assert!(inspect(&fixture(&names[..MAX_DIRECTORIES])).is_ok());
+        assert!(inspect(&fixture(&names)).is_err());
+    }
+
+    #[test]
     fn reject_personal_files_aliases_and_executables() {
         for path in [
             "eqgame.exe",
@@ -496,8 +529,18 @@ mod tests {
             "Resources/Sky/evil.ps1",
             "Resources/Sky/evil.exe.dds",
             "Resources/Sky/CON.dds",
-            "resources/Sky/test.dds",
-            "Resources/sky/",
+            "uifiles/other/desktop.ini",
+            "Resources/Sky/eqclient.ini",
+            "Resources/Sky/UI_Player_Server.ini",
+            "Resources/Sky/accounts.xml",
+            "eqlog_Player_Server.txt",
+            "login-servers.txt",
+            "maps/player/labels.txt",
+            "screenshots/private.bmp",
+            "Logs/test.txt",
+            "Titanium.stock/gear.s3d",
+            ".hidden/file.txt",
+            "uifiles/custom/Launch Titanium.bat",
             "Resources/Sky/../eqhost.txt",
             "../eqhost.txt",
             "/eqhost.txt",

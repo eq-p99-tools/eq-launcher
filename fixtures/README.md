@@ -7,6 +7,14 @@ See [data releases](../tools/DATA_RELEASES.md) for signing, verification
 and the optional offline snapshot. Local inventories cannot authorize
 publisher downloads, server ZIPs or public sharing.
 
+## Expansion display and defaults
+
+An optional expansion component may specify `order` (an unsigned 32-bit
+integer) and `default` (a boolean). Lower numbers appear first. Ties retain
+profile order, followed by unranked choices. Omitted defaults are false.
+These settings affect the starting checklist only. They do not set layer
+priority or approve a change to the installation.
+
 ## Try a local scan
 
 From the repository root, run this PowerShell example to create a fresh donor
@@ -103,15 +111,8 @@ first in each directory, followed by positive decimal suffixes in numeric
 order. A pack can supply only numbered layers. Gaps are allowed. Within a
 single directory, `demo_04.txt` and `demo_4.txt` are ambiguous and rejected.
 
-### Proposed native launch behavior
-
-Native launch integration is pending. The launcher will pass repeated
-`--map-pack <pack-id>` arguments in the user's explicit draw order, independent
-of inventory sorting. For example, `--map-pack good --map-pack brewall`
-would draw Good's first, then Brewall's. Without a selection, read conventional
-`maps/` files. With selected packs, fall back to conventional files only when
-none of those packs provides the zone. Keep the supplied map files read-only.
-Store user edits and visibility preferences separately.
+The launcher installs named map packs under `maps/packs/<id>/`. MA Client
+controls which packs to load and their order.
 
 ## Graphics packs
 
@@ -120,15 +121,20 @@ packs**. The MA Client allows multiple packs. The Titanium Client allows
 one pack or none. Clear the selected checkbox to choose stock textures.
 The examples are synthetic byte strings for verification only.
 
-For the MA Client, use kind `skin` and put each BMP, DDS or PNG under
+For the MA Client, use kind `skin` and put each BMP, DDS, PNG or S3D under
 `graphics/packs/<component-id>/`. Preserve the original relative path,
 including the archive name when addressing a texture inside an archive.
 For example, `graphics/packs/bright/forest.s3d/tree.bmp` refers to a texture
-in one particular archive. A pack cannot replace a whole archive, geometry
-or a UI skin through this mechanism. The MA Client will resolve
-ordered pack selections at texture load time. Runtime activation is pending.
+in one particular archive. MA Client controls pack selection. UI skins
+remain separate under `uifiles/`.
 
-For the Titanium Client, use kind `required` at the existing asset path
+For whole S3D archives, declare the `legacy-<id>` component and its stock
+dependencies and overrides in the original-client profile. List each
+pack file just once in the named folder. The launcher derives a Titanium
+replacement when a declared stock component owns the same root path.
+Project 1999 takes precedence over those replacements when selected.
+
+For the synthetic loose texture examples, use kind `required` at the existing asset path
 and explicitly require and override its base component. In `classic-original`,
 `legacy-eq-classic-hd` and `legacy-highres-4x-hd` each override
 `stock-texture` at `demo.dds`. The selected pack determines the expected
@@ -212,6 +218,13 @@ lowercase hexadecimal `sha256` and the exact `url`. Supported forms are
 `https://www.project1999.com/files/P99FilesV{version}.zip` or
 `https://drive.usercontent.google.com/download?id=FILE_ID&export=download&confirm=t`.
 Without this object the signed file list offers no P99 package.
+
+Include a `disable` array in the object. Use an empty array when every
+change is an overlay. List only root-level stock zone files ending in
+`.eqg` or `_EnvironmentEmitters.txt` that conflict with this release
+and have no ZIP replacement. Setup moves them into `Titanium.stock/`.
+The inventory records the backups so scans leave those files disabled.
+Changing that set on an existing managed installation requires fresh setup.
 
 ## Publisher references in schema 1
 
