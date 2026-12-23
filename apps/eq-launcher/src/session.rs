@@ -56,6 +56,7 @@ pub enum Action {
     Seeding,
     Files,
     Verify,
+    ViewScan,
     Change,
     Install,
 }
@@ -451,7 +452,7 @@ impl Session {
         &mut self,
         ui: &mut Ui,
         health: &str,
-        can_verify: bool,
+        health_action: Action,
         seeding: Option<&str>,
         release: Option<&eq_install::manifest::P99Release>,
     ) -> Action {
@@ -534,20 +535,16 @@ impl Session {
         form_card(ui, |ui| {
             field(ui, "Installation health", |ui| {
                 ui.horizontal(|ui| {
-                    let label = if can_verify {
-                        "Verify files"
-                    } else {
-                        "Manage files"
+                    let label = match health_action {
+                        Action::Verify => "Verify files",
+                        Action::ViewScan => "View last scan",
+                        _ => "Manage files",
                     };
                     if ui
                         .add_enabled(can_navigate, egui::Button::new(label))
                         .clicked()
                     {
-                        action = if can_verify {
-                            Action::Verify
-                        } else {
-                            Action::Files
-                        };
+                        action = health_action;
                     }
                     ui.add(egui::Label::new(egui::RichText::new(health).color(MUTED)).truncate());
                 })

@@ -147,7 +147,7 @@ pub fn banner(ui: &mut Ui, home: bool) {
     } else {
         p.rect_filled(rect, 0., crate::view::PANEL);
     }
-    let center = rect.left_center() - vec2(0., if home { 7. } else { 0. });
+    let center = rect.left_center();
     let (offset, radius, size) = if home {
         (57., 32., 32.)
     } else {
@@ -156,26 +156,11 @@ pub fn banner(ui: &mut Ui, home: bool) {
     compass(&p, center + vec2(offset, 0.), radius);
     let text = center + vec2(offset + radius + 14., 0.);
     p.text(
-        text - vec2(0., if home { 11. } else { 0. }),
+        text,
         egui::Align2::LEFT_CENTER,
         "EQ Launcher",
         egui::FontId::proportional(size),
         Color::from_rgb(250, 242, 221),
-    );
-    p.text(
-        if home {
-            text + vec2(1., 20.)
-        } else {
-            rect.right_center() - vec2(20., 0.)
-        },
-        if home {
-            egui::Align2::LEFT_CENTER
-        } else {
-            egui::Align2::RIGHT_CENTER
-        },
-        concat!("P R E V I E W    /    v", env!("CARGO_PKG_VERSION")),
-        egui::FontId::proportional(12.),
-        GOLD,
     );
     p.hline(
         rect.x_range(),

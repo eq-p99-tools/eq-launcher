@@ -183,6 +183,102 @@ fn play_health_shows_pack_scope_only_after_verification() -> Result<()> {
 }
 
 #[test]
+fn play_reopens_the_same_report_until_an_explicit_rescan() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("game");
+    managed_folder(&root)?;
+    let mut app = Launcher::new()?;
+    app.select_game(&root, SelectionSource::Resume)?;
+    app.start(Request::Scan);
+    finish(&mut app);
+    let first = app.health();
+    app.open_files();
+    app.files = false;
+    assert_eq!(app.health_action(), session::Action::ViewScan);
+    // Reopening must not hash files again. A fresh scan will notice the edit.
+    fs::write(root.join("eqgame.exe"), b"changed")?;
+    let ctx = egui::Context::default();
+    theme(&ctx);
+    ctx.all_styles_mut(|s| s.animation_time = 0.);
+    let click = |app: &mut Launcher, label: &str| {
+        let frame = |app: &mut Launcher, events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, DEFAULT_SIZE)),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.draw(ui),
+            );
+            out.textures_delta.clear();
+            out
+        };
+        frame(app, vec![]);
+        let out = frame(app, vec![]);
+        let pos = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("Missing {label}"));
+        let mut events = vec![egui::Event::PointerMoved(pos)];
+        events.extend([true, false].map(|pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }));
+        frame(app, events);
+    };
+    click(&mut app, "View last scan");
+    assert_eq!(app.screen(), Screen::Results);
+    assert!(app.job.is_none() && app.scan_refresh.is_none());
+    assert_eq!(app.health(), first);
+    click(&mut app, "Scan again");
+    assert!(app.job.is_some());
+    finish(&mut app);
+    assert_ne!(app.health(), first);
+    let second = tmp.path().join("other");
+    managed_folder(&second)?;
+    app.select_game(&second, SelectionSource::Resume)?;
+    assert_eq!(app.health_action(), session::Action::Verify);
+    Ok(())
+}
+
+#[test]
+fn verify_and_detection_never_wait_on_the_navigation_check() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut app = Launcher::new()?;
+    app.enable_torrents(Some(torrents::Bundle::test_only()))?;
+    app.select_game(tmp.path(), SelectionSource::Resume)?;
+    app.files = true;
+    let (pending, hold) = Job::pending_pack_check();
+    app.job = Some(pending);
+    app.refresh = Some(signed_inventory::Pending::Files);
+    app.start(Request::Scan);
+    assert!(app.job.as_ref().unwrap().scanning);
+    assert!(app.scan_refresh.is_some() && app.refresh.is_none());
+    finish_detection(&mut app);
+    app.start(Request::Scan);
+    finish(&mut app);
+    assert_eq!(app.screen(), Screen::Results);
+    assert!(app.scan_refresh.is_some());
+    drop(hold);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while app.scan_refresh.is_some() {
+        app.poll();
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(app.inventory_error.is_some() && !app.has_last_scan());
+    Ok(())
+}
+
+#[test]
 fn play_verifies_directly_only_with_a_loaded_inventory() -> Result<()> {
     let temp = tempfile::tempdir()?;
     for managed in [true, false] {

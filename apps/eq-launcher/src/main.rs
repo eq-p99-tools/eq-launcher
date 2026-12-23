@@ -64,6 +64,7 @@ fn main() -> eframe::Result {
     }
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_title(concat!("EQ Launcher v", env!("CARGO_PKG_VERSION")))
             .with_icon(
                 eframe::icon_data::from_png_bytes(include_bytes!("../compass.png"))
                     .expect("Bundled compass icon"),
@@ -560,6 +561,8 @@ struct Launcher {
     bundle: Option<torrents::Bundle>,
     p99_release: Option<manifest::P99Release>,
     refresh: Option<signed_inventory::Pending>,
+    scan_refresh: Option<Job>,
+    scan_ma: Option<bool>,
     inventory_error: Option<String>,
     sharing: Option<sharing::Sharing>,
     target: Option<PathBuf>,
@@ -592,6 +595,8 @@ impl Launcher {
             bundle: None,
             p99_release: None,
             refresh: None,
+            scan_refresh: None,
+            scan_ma: None,
             inventory_error: None,
             sharing: None,
             target: None,
@@ -636,6 +641,19 @@ impl Launcher {
     }
 
     fn start(&mut self, request: Request) {
+        if matches!(request, Request::Scan) {
+            // Scan the locally authenticated selection immediately. Reuse an
+            // in-flight navigation check rather than queueing behind it.
+            if self.checking_packs() {
+                self.refresh = None;
+                self.scan_refresh = self.job.take();
+            } else if self.scan_refresh.is_none() && self.needs_refresh(&request) {
+                self.scan_refresh = Some(Job::inventory());
+            }
+            self.start_checked(request);
+            return;
+        }
+        self.scan_refresh = None;
         if self.needs_refresh(&request) {
             self.refresh_inventory(Some(request));
             return;
@@ -644,6 +662,7 @@ impl Launcher {
     }
 
     fn start_checked(&mut self, request: Request) {
+        self.scan_ma = Some(self.session.is_ma());
         self.scan_open = false;
         self.retry_repair = false;
         self.versions = None;
@@ -793,6 +812,7 @@ impl Launcher {
     }
 
     fn poll(&mut self) {
+        self.poll_scan_refresh();
         let Some(job) = self.job.as_ref() else { return };
         if self.refresh.is_some() {
             self.poll_inventory();
@@ -946,36 +966,31 @@ impl Launcher {
         ui.horizontal_wrapped(|ui| {
             let ready = self.target.is_some() && self.catalog.conflict.is_none();
             if let Some(bundle) = self.bundle.clone()
-                && primary(ui, "Review changes", ready)
+                && primary(ui, "Review changes", ready && !self.checking_packs())
             {
                 self.start(Request::PreviewChanges(bundle));
             }
             if ui
-                .add_enabled(ready, egui::Button::new("Verify files"))
+                .add_enabled(
+                    ready,
+                    egui::Button::new(if self.has_last_scan() {
+                        "Scan again"
+                    } else {
+                        "Verify files"
+                    }),
+                )
                 .on_hover_text("Check files without installing or changing anything.")
                 .clicked()
             {
                 self.start(Request::Scan);
             }
-            if self.review.is_some()
-                && self.output.is_some()
-                && ui.button("View last scan").clicked()
-            {
-                self.scan_open = true;
-                if self.preferences.is_some()
-                    && let Some(root) = self.target.clone()
-                {
-                    self.versions = Some(versions::Check::start(
-                        root.clone(),
-                        self.session.manual_client(&root),
-                        self.session.downloads,
-                    ));
-                }
+            if self.has_last_scan() && ui.button("View last scan").clicked() {
+                self.view_last_scan();
             }
             if original
                 && ui
                     .add_enabled(
-                        ready,
+                        ready && !self.checking_packs(),
                         egui::Button::new("Preview graphics change")
                             .min_size(egui::vec2(172., BUTTON_HEIGHT)),
                     )
@@ -1134,6 +1149,8 @@ impl Launcher {
     }
 
     fn set_inventory(&mut self, root: &Path) {
+        self.scan_refresh = None;
+        self.versions = None;
         self.retry_repair = false;
         self.include_damaged = false;
         self.unfinished.clear();
@@ -1355,11 +1372,32 @@ impl Launcher {
             .versions
             .as_ref()
             .is_some_and(versions::Check::updating);
-        if back_to(ui, "Back to Files & packs", !updating)
-            || (!updating && ui.input(|i| i.key_pressed(egui::Key::Escape)))
-        {
-            self.versions = None;
+        let (back, again) = ui
+            .horizontal(|ui| {
+                let back = back_to(ui, "Back to Files & packs", !updating);
+                let again = ui
+                    .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_enabled(!updating, egui::Button::new("Scan again"))
+                            .clicked()
+                    })
+                    .inner;
+                (back, again)
+            })
+            .inner;
+        if back || (!updating && ui.input(|i| i.key_pressed(egui::Key::Escape))) {
             self.open_files();
+            return;
+        }
+        if again {
+            if matches!(self.output, Some(Outcome::Installed(_)))
+                && let Some(root) = self.target.clone()
+            {
+                self.set_inventory(&root);
+                if self.catalog.name != titanium::INVENTORY {
+                    return;
+                }
+            }
+            self.start(Request::Scan);
             return;
         }
         let (report, notice) = match self.output.as_ref() {
@@ -1463,7 +1501,6 @@ impl Launcher {
                             .clicked()
                         {
                             self.scan_open = false;
-                            self.versions = None;
                         }
                         ui.colored_label(MUTED, "again in Files & packs.");
                     });
@@ -1545,10 +1582,15 @@ impl Launcher {
             let action = self.session.draw(
                 ui,
                 &health,
-                self.can_verify_game(),
+                self.health_action(),
                 self.sharing.as_ref().map(sharing::Sharing::status),
                 self.p99_release.as_ref(),
             );
+            if self.review.is_some() && self.scan_ma != Some(self.session.is_ma()) {
+                self.review = None;
+                self.output = None;
+                self.versions = None;
+            }
             if self.session.take_inventory_change() {
                 let root = self.session.root().to_owned();
                 self.set_inventory(&root);
@@ -1558,6 +1600,13 @@ impl Launcher {
             }
             match action {
                 session::Action::Stay => (),
+                session::Action::ViewScan => {
+                    if self.has_last_scan() {
+                        self.view_last_scan();
+                    } else {
+                        self.open_files();
+                    }
+                }
                 session::Action::Seeding => {
                     if let Some(sharing) = &mut self.sharing {
                         sharing.edit();
@@ -1602,6 +1651,7 @@ impl Launcher {
             self.unfinished.clear();
         }
         if back {
+            self.scan_refresh = None;
             // A navigation check never holds the player on this screen.
             // Dropping its job cancels it and discards any late result.
             if checking {
@@ -1653,7 +1703,7 @@ impl Launcher {
             }
             card(ui, |ui| self.results(ui));
         }
-        ui.add_enabled_ui(idle, |ui| self.settings(ui));
+        ui.add_enabled_ui(idle || checking, |ui| self.settings(ui));
         if !checking
             && (matches!(
                 self.output,
@@ -1665,6 +1715,32 @@ impl Launcher {
             }
             ui.add_enabled_ui(!self.confirming, |ui| card(ui, |ui| self.results(ui)));
         }
+    }
+
+    fn has_last_scan(&self) -> bool {
+        self.review.is_some()
+            && self.output.is_some()
+            && self.error.is_none()
+            && self.scan_ma == Some(self.session.is_ma())
+    }
+
+    fn health_action(&self) -> session::Action {
+        if !self.can_verify_game() {
+            session::Action::Files
+        } else if self.has_last_scan() {
+            session::Action::ViewScan
+        } else {
+            session::Action::Verify
+        }
+    }
+
+    fn view_last_scan(&mut self) {
+        if self.checking_packs() {
+            self.refresh = None;
+            self.scan_refresh = self.job.take();
+        }
+        self.files = true;
+        self.scan_open = true;
     }
 
     fn can_verify_game(&self) -> bool {
@@ -1691,6 +1767,9 @@ impl Launcher {
 
     fn draw(&mut self, ui: &mut Ui) {
         self.poll();
+        if self.scan_refresh.is_some() {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        }
         let close = ui.ctx().input(|input| input.viewport().close_requested());
         if close
             && (self.job.is_some() || self.sharing.as_ref().is_some_and(sharing::Sharing::running))
@@ -1768,7 +1847,9 @@ impl Launcher {
                 self.review = None;
             }
         }
-        if page != self.screen() {
+        if page != self.screen()
+            || self.job.is_some() && !self.checking_packs() && self.reveal_results
+        {
             ui.ctx().request_repaint();
         }
         if self.confirming {

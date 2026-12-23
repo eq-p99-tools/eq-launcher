@@ -1,0 +1,6 @@
+features:
+  - "Choose **View last scan** on Play to reopen your results, or **Scan again** to check the files again."
+fixes:
+  - "**Verify files** now starts while the launcher checks for updates in the background."
+other:
+  - "The launcher version now appears in the window title."

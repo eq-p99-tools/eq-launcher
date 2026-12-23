@@ -15,6 +15,9 @@ impl Launcher {
     pub(super) fn open_files(&mut self) {
         self.files = true;
         self.scan_open = false;
+        if self.scan_refresh.is_some() {
+            return;
+        }
         // Navigation checks only the signed pack index. Leave the current
         // selections and last scan in place unless the list actually changes.
         if self.inventory_error.is_some() {
@@ -37,6 +40,7 @@ impl Launcher {
     }
 
     pub(super) fn refresh_inventory(&mut self, request: Option<Request>) {
+        self.scan_refresh = None;
         self.output = None;
         self.review = None;
         self.confirming = false;
@@ -48,15 +52,73 @@ impl Launcher {
         self.job = Some(Job::inventory());
     }
 
-    pub(super) fn poll_inventory(&mut self) {
-        let (result, downloads) = match self.job.as_ref().unwrap().result.try_recv() {
-            Err(TryRecvError::Empty) => return,
+    fn inventory_result(job: &Job) -> Option<(Result<Bundle>, Option<crate::job::Downloads>)> {
+        Some(match job.result.try_recv() {
+            Err(TryRecvError::Empty) => return None,
             Ok(Ok((Outcome::Inventory(bundle, downloads), _, _))) => (*bundle, downloads),
             Ok(Err(e)) => (Err(e), Default::default()),
             _ => (
                 Err(anyhow::anyhow!("File list check stopped")),
                 Default::default(),
             ),
+        })
+    }
+
+    pub(super) fn poll_scan_refresh(&mut self) {
+        let Some(job) = &self.scan_refresh else {
+            return;
+        };
+        if self
+            .versions
+            .as_ref()
+            .is_some_and(crate::versions::Check::updating)
+        {
+            return;
+        }
+        let Some((result, downloads)) = Self::inventory_result(job) else {
+            return;
+        };
+        self.scan_refresh = None;
+        if self.closing {
+            return;
+        }
+        self.finish_scan_refresh(result, downloads);
+    }
+
+    fn finish_scan_refresh(
+        &mut self,
+        result: Result<Bundle>,
+        downloads: Option<crate::job::Downloads>,
+    ) {
+        if let Some(downloads) = downloads {
+            if downloads.ma != self.session.downloads.ma
+                && self.versions.is_some()
+                && let Some(root) = self.target.clone()
+            {
+                self.versions = Some(crate::versions::Check::start(
+                    root.clone(),
+                    self.session.manual_client(&root),
+                    downloads,
+                ));
+            }
+            self.session.set_downloads(downloads);
+        }
+        // An existing scan may finish first. Never allow a late result for
+        // superseded data to replace the prompt to review the new selection.
+        let stale = !result.as_ref().is_ok_and(|bundle| {
+            self.catalog.name != torrents::NAME || self.catalog.bytes == bundle.manifest()
+        });
+        if stale {
+            self.job = None;
+            self.scan_open = false;
+            self.versions = None;
+        }
+        self.finish_inventory(Pending::Files, result, None);
+    }
+
+    pub(super) fn poll_inventory(&mut self) {
+        let Some((result, downloads)) = Self::inventory_result(self.job.as_ref().unwrap()) else {
+            return;
         };
         self.job = None;
         let pending = self.refresh.take().unwrap();
@@ -228,6 +290,20 @@ mod tests {
             assert!(!visible.iter().any(|s| s.contains(diagnostic)));
             assert_eq!(app.inventory_error.as_deref(), Some(diagnostic));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn background_pack_change_supersedes_an_in_flight_scan() -> Result<()> {
+        let mut app = Launcher::new()?;
+        app.use_inventory(Bundle::test_only(), None)?;
+        app.catalog.bytes.push(b' ');
+        let (job, _hold) = Job::pending_pack_check();
+        app.job = Some(job);
+        app.include_damaged = true;
+        app.finish_scan_refresh(Ok(Bundle::test_only()), None);
+        assert!(app.job.is_none() && !app.include_damaged && !app.scan_open);
+        assert!(app.files && app.error.as_deref().unwrap().contains("Review"));
         Ok(())
     }
 

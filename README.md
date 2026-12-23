@@ -192,7 +192,9 @@ On the home screen, choose **Use existing folder → Choose folder** and
 select your EverQuest directory. After choosing a folder or completing setup,
 the launcher opens **Play EverQuest** directly on subsequent starts.
 **Installation health** shows the last scan in this session. Choose
-**Verify files** to check the installation. If you see **Manage files**,
+**Verify files** to check the installation. **View last scan** reopens the
+previous results without reading the files again. If you changed files outside
+the launcher, choose **Scan again** on the results screen. If you see **Manage files**,
 open it to check the folder and available file lists. You can still launch
 an existing installation without a launcher inventory.
 
@@ -307,8 +309,9 @@ NinjaLooter lives in `NinjaLooter/NinjaLooter.exe` on Windows or
 3. In **Scan results**, review **Differences**. You can
    [keep intentional edits](#reviewing-local-overrides)
    or leave them for later. **Back to Files & packs** or Escape returns to
-   your selection. **View last scan** reopens the results while they are
-   available. Run **Verify files** again after changing your selection.
+   your selection. Choose **View last scan** to reopen the results or
+   **Scan again** for a fresh check. After changing your selection, choose
+   **Verify files** to check the new selection.
 4. Choose **Review changes** from the results or directly from **Files & packs**.
    A separate scan is optional. Your selection covers new packs, missing game
    files and updates to previously verified packs. To replace edited game

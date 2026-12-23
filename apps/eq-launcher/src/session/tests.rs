@@ -126,7 +126,10 @@ fn installed_utilities_preserve_play_layout_and_have_no_login_preference() {
         s.utilities.ninja = checked;
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.set_width(545.);
-            assert_eq!(s.draw(ui, "Not checked", true, None, None), Action::Stay);
+            assert_eq!(
+                s.draw(ui, "Not checked", Action::Verify, None, None),
+                Action::Stay
+            );
             s.launch_ui(ui);
         });
         out.textures_delta.clear();
@@ -188,7 +191,7 @@ fn ma_play_shows_start_modes_and_leaves_pack_selection_to_the_client() {
         };
         let mut out = ctx.run_ui(input, |ui| {
             assert_eq!(
-                session.draw(ui, "Not checked", true, None, None),
+                session.draw(ui, "Not checked", Action::Verify, None, None),
                 Action::Stay
             );
             session.launch_ui(ui);
@@ -256,7 +259,7 @@ fn install_starts_utility_setup_without_a_second_prompt() {
                 ..Default::default()
             },
             |ui| {
-                session.draw(ui, "Not checked", true, None, None);
+                session.draw(ui, "Not checked", Action::Verify, None, None);
             },
         )
     };
@@ -306,7 +309,7 @@ fn proxy_progress_is_modal_without_changing_play_layout_or_leaking_clicks() {
         let mut height = 0.;
         let mut out = ctx.run_ui(input, |ui| {
             assert_eq!(
-                s.draw(ui, "Not yet verified", true, None, None),
+                s.draw(ui, "Not yet verified", Action::Verify, None, None),
                 Action::Stay
             );
             s.launch_ui(ui);
@@ -379,7 +382,7 @@ fn escape_precedes_completed_utility_setup_and_prevents_launch() {
     };
     ctx.run_ui(input, |ui| {
         assert_eq!(
-            session.draw(ui, "Not yet verified", true, None, None),
+            session.draw(ui, "Not yet verified", Action::Verify, None, None),
             Action::Stay
         );
     })
@@ -415,7 +418,7 @@ fn assert_warning(selection: ClientSelection, action: &str) {
                 ..Default::default()
             },
             |ui| {
-                s.draw(ui, "Not checked", true, None, None);
+                s.draw(ui, "Not checked", Action::Verify, None, None);
             },
         )
     };
@@ -485,7 +488,7 @@ fn resume_shows_play_without_restoring_readiness_or_starting_a_launch() -> Resul
     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
         ui.set_width(545.);
         assert_eq!(
-            session.draw(ui, "Not checked yet", false, None, None),
+            session.draw(ui, "Not checked yet", Action::Files, None, None),
             Action::Stay
         );
     });
