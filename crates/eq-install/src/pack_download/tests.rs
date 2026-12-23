@@ -472,7 +472,7 @@ fn accepts_only_complete_unencoded_responses() {
         StatusCode::PARTIAL_CONTENT,
         StatusCode::NOT_FOUND,
     ] {
-        assert!(headers(status, &h, 7).is_err());
+        assert!(headers(status, &h, 7).unwrap_err().is::<Unavailable>());
     }
     for (key, val) in [
         (header::CONTENT_LENGTH, "8"),

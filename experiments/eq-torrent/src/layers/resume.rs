@@ -148,8 +148,9 @@ impl Cache {
                 "Resume file size changed"
             );
             let target = stage.join(&entry.path);
-            fs::create_dir_all(target.parent().context("No donor parent")?)?;
-            fs::rename(self.directory.join(name), target)?;
+            let mut pending = tempfile::TempPath::try_from_path(self.directory.join(name))?;
+            pending.disable_cleanup(true); // Retain the checkpoint on failure.
+            pending.persist_noclobber(target)?;
         }
         // Never recursively remove the cache. Other interrupted selections
         // may still have pending files here.

@@ -1,0 +1,6 @@
+---
+features:
+  - |
+    When a pack's download site is unavailable, the launcher can get the
+    remaining files through BitTorrent. Review changes shows when this
+    backup is available and how much extra data it could use.

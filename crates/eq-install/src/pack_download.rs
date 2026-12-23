@@ -39,17 +39,33 @@ fn active(control: &Control<'_>) -> Result<()> {
     Ok(())
 }
 
+/// Only transport failures and unavailable publisher responses permit the
+/// reviewed alternative. Never downgrade a bad signature, digest, ZIP or write.
+#[derive(Debug)]
+pub struct Unavailable;
+
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The publisher download is unavailable")
+    }
+}
+
 fn headers(status: StatusCode, h: &HeaderMap, size: u64) -> Result<()> {
-    ensure!(status == StatusCode::OK, "Publisher returned HTTP {status}");
+    if status != StatusCode::OK {
+        return Err(anyhow::anyhow!("Publisher returned HTTP {status}").context(Unavailable));
+    }
+    if h.get_all(header::CONTENT_TYPE).iter().any(|v| {
+        v.as_bytes()
+            .get(..9)
+            .is_some_and(|s| s.eq_ignore_ascii_case(b"text/html"))
+    }) {
+        anyhow::bail!(Unavailable);
+    }
     ensure!(
         !h.contains_key(header::CONTENT_RANGE)
             && h.get_all(header::CONTENT_ENCODING)
                 .iter()
-                .all(|v| v == "identity")
-            && h.get_all(header::CONTENT_TYPE).iter().all(|v| !v
-                .as_bytes()
-                .get(..9)
-                .is_some_and(|s| s.eq_ignore_ascii_case(b"text/html"))),
+                .all(|v| v == "identity"),
         "Expected a complete publisher response"
     );
     for value in h.get_all(header::CONTENT_LENGTH) {
@@ -143,7 +159,7 @@ fn request(source: &str, size: u64, settings: Settings, control: &Control<'_>) -
         .header(header::ACCEPT_ENCODING, "identity")
         .send()
         .map_err(|e| e.without_url())
-        .context("Cannot download the publisher file")?;
+        .context(Unavailable)?;
     active(control)?;
     headers(response.status(), response.headers(), size)?;
     Ok(response)
@@ -191,9 +207,17 @@ fn copy_verified(
             }
             n = pace.limit(control, n, std::thread::sleep)?;
         }
-        let n = input.read(&mut buf[..n])?;
+        let read = input.read(&mut buf[..n]);
+        let n = if transfer.is_some() {
+            read.context(Unavailable)?
+        } else {
+            read?
+        };
         active(control)?;
         if n == 0 {
+            if transfer.is_some() && done < size {
+                anyhow::bail!(Unavailable);
+            }
             break;
         }
         if let Some((pace, _)) = &mut transfer {

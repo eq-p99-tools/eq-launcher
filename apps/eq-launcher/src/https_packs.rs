@@ -26,6 +26,7 @@ pub struct Preview {
     torrent_files: Vec<Entry>,
     bundle: Bundle,
     batches: Vec<Batch>,
+    fallback: Fallback,
     download_bytes: u64,
     pub(super) settings: Settings,
     base: PathBuf,
@@ -37,6 +38,58 @@ pub struct Preview {
 enum Batch {
     Zip(Archive, Vec<Entry>),
     File(String, Entry),
+}
+
+/// A ZIP is all-or-nothing. Only offer the alternative when the same
+/// signed catalog authenticates every approved member of that batch.
+#[derive(Default, Debug, PartialEq, Eq)]
+struct Fallback {
+    batches: HashSet<usize>,
+    bytes: u64,
+}
+
+impl Fallback {
+    fn new(batches: &[Batch], catalog: &[Entry], signed: bool) -> Result<Self> {
+        let mut fallback = Self::default();
+        if signed && !batches.is_empty() {
+            let exact: HashMap<_, _> = catalog.iter().map(|e| (&e.path, e)).collect();
+            for (i, batch) in batches.iter().enumerate() {
+                if batch
+                    .entries()
+                    .iter()
+                    .all(|e| exact.get(&e.path) == Some(&e))
+                {
+                    fallback.batches.insert(i);
+                    for e in batch.entries() {
+                        fallback.bytes = fallback
+                            .bytes
+                            .checked_add(e.size)
+                            .context("Download size overflow")?;
+                    }
+                }
+            }
+        }
+        Ok(fallback)
+    }
+
+    fn use_alternative(
+        &self,
+        index: usize,
+        result: Result<()>,
+        control: &Control<'_>,
+    ) -> Result<bool> {
+        ensure!(!control.cancel.load(Ordering::Relaxed), "cancelled");
+        match result {
+            Ok(()) => Ok(false),
+            Err(e)
+                if self.batches.contains(&index)
+                    && e.is::<eq_install::pack_download::Unavailable>() =>
+            {
+                Ok(true)
+            }
+            Err(e) => Err(e),
+        }
+    }
 }
 
 impl Batch {
@@ -488,6 +541,11 @@ impl Preview {
         let labels = manifest::component_labels(bundle.manifest())?;
         let file_groups = file_groups(plan.additions().iter().enumerate(), &labels);
         let torrent_downloads = Bundle::summary(release, &torrent_files, &labels)?;
+        let fallback = Fallback::new(
+            &batches,
+            release.catalog().available(),
+            matches!(bundle, Bundle::Signed(_)),
+        )?;
         let download_bytes = downloads
             .iter()
             .chain(&torrent_downloads)
@@ -527,6 +585,7 @@ impl Preview {
             peer: crate::torrents::lan_peer(option_env!("EQ_REPAIR_LAN_PEER"))?,
             bundle,
             batches,
+            fallback,
             download_bytes,
             settings,
             base,
@@ -536,6 +595,10 @@ impl Preview {
     }
     pub fn download_bytes(&self) -> u64 {
         self.download_bytes
+    }
+
+    pub fn fallback_bytes(&self) -> Option<u64> {
+        (!self.fallback.batches.is_empty()).then_some(self.fallback.bytes)
     }
 
     pub fn budgets(&self) -> &[VolumeBudget] {
@@ -579,61 +642,90 @@ impl Preview {
         self.plan.recheck()?;
         budget(&self.plan, &self.base, &self.batches, 0, extra)?;
 
-        let finish = |stage: &Path| {
-            if let Some(inventory) = &inventory {
-                self.stage_publishers(stage, inventory, control, status)?;
-            }
-            status(crate::job::Phase::Verifying);
-            Ok(())
+        let quiet = Control {
+            cancel: control.cancel,
+            progress: &|_, _| {},
         };
-        // Keep the private directory alive until the entire verified selection
-        // has been committed by one repair journal.
+        let release = self.bundle.release(&quiet)?;
+        ensure!(
+            self.torrent_downloads
+                == Bundle::summary(
+                    &release,
+                    &self.torrent_files,
+                    &manifest::component_labels(self.bundle.manifest())?
+                )?
+                && self.fallback
+                    == Fallback::new(
+                        &self.batches,
+                        release.catalog().available(),
+                        matches!(self.bundle, Bundle::Signed(_))
+                    )?,
+            "Reviewed download list changed"
+        );
+        let mut settings = self.settings;
+        settings.max_download_mb_per_sec =
+            settings.max_download_mb_per_sec.min(u32::MAX / 1_000_000);
+        let metadata = |files: &[Entry]| {
+            self.bundle
+                .source()
+                .selected(release.catalog(), files, settings, &quiet)
+        };
+        // Where no alternative was offered, preserve the existing metainfo
+        // preflight. Otherwise resolve the final torrent subset just once.
+        let initial = if self.fallback.batches.is_empty() && !self.torrent_files.is_empty() {
+            Some(metadata(&self.torrent_files)?)
+        } else {
+            None
+        };
+        self.bundle.recheck(&quiet)?;
+        let stage = self.plan.create_stage()?;
+        let (pending, downloaded_bytes) = if let Some(inventory) = inventory {
+            self.stage_publishers(&inventory, control, status, |batch, transfer| {
+                batch.stage(stage.path(), self.settings, transfer)
+            })?
+        } else {
+            (self.torrent_files.clone(), 0)
+        };
         let install = |verified: &repair::Plan| {
             self.bundle.recheck(control)?;
             status(crate::job::Phase::Installing("game files".into()));
             repair::apply(verified, control)
         };
-        let downloaded = if self.torrent_files.is_empty() {
-            let stage = self.plan.create_stage()?;
-            finish(stage.path())?;
-            install(&torrent::staged(&self.plan, stage.path(), control)?)?
+        ensure!(!control.cancel.load(Ordering::Relaxed), "cancelled");
+        let downloaded = if pending.is_empty() {
+            status(crate::job::Phase::Verifying);
+            install(&torrent::staged(&self.plan, stage.path(), &quiet)?)?
         } else {
-            let quiet = Control {
-                cancel: control.cancel,
-                progress: &|_, _| {},
+            let fallback = pending.len() > self.torrent_files.len();
+            self.bundle.recheck(&quiet)?;
+            let data = match initial {
+                Some(data) => data,
+                None => metadata(&pending)?,
             };
-            let release = self.bundle.release(&quiet)?;
-            ensure!(
-                self.torrent_downloads
-                    == Bundle::summary(
-                        &release,
-                        &self.torrent_files,
-                        &manifest::component_labels(self.bundle.manifest())?
-                    )?,
-                "Reviewed torrent list changed"
-            );
-            // A saved HTTP limit can exceed the torrent engine's 32-bit byte rate.
-            let mut settings = self.settings;
-            settings.max_download_mb_per_sec =
-                settings.max_download_mb_per_sec.min(u32::MAX / 1_000_000);
-            let data = self.bundle.source().selected(
-                release.catalog(),
-                &self.torrent_files,
-                settings,
-                &quiet,
-            )?;
             self.bundle.recheck(&quiet)?;
             status(crate::job::Phase::Downloading(
-                "files via BitTorrent".into(),
+                if fallback {
+                    "remaining files via BitTorrent"
+                } else {
+                    "files via BitTorrent"
+                }
+                .into(),
             ));
-            let total = usize::try_from(self.download_bytes)?;
+            let total = pending
+                .iter()
+                .try_fold(downloaded_bytes, |sum, e| sum.checked_add(e.size))
+                .context("Download size overflow")?;
+            let offset = usize::try_from(downloaded_bytes)?;
+            let total = usize::try_from(total)?;
+            (control.progress)(offset, total);
             let transfer = Control {
                 cancel: control.cancel,
-                progress: &|n, _| (control.progress)(n, total),
+                progress: &|n, _| (control.progress)(offset + n, total),
             };
-            let verified = release.prepare_public_with(
+            let verified = release.prepare_public_remaining(
                 &self.plan,
-                &self.torrent_files,
+                stage,
+                &pending,
                 settings,
                 &transfer,
                 |layer| {
@@ -642,7 +734,6 @@ impl Preview {
                         peers: self.peer.as_slice(),
                     })
                 },
-                finish,
             )?;
             install(verified.plan())?
         };
@@ -658,38 +749,69 @@ impl Preview {
 
     fn stage_publishers(
         &self,
-        stage: &Path,
         inventory: &crate::Catalog,
         control: &Control<'_>,
         status: &dyn Fn(crate::job::Phase),
-    ) -> Result<()> {
+        mut fetch: impl FnMut(&Batch, &Control<'_>) -> Result<()>,
+    ) -> Result<(Vec<Entry>, u64)> {
         let extra = self.titanium.as_ref().and_then(|p| p.budget.as_ref());
         let mut remaining: HashSet<_> = self
-            .batches
+            .plan
+            .additions()
             .iter()
-            .flat_map(Batch::entries)
             .map(|f| f.path.as_str())
             .collect();
-        let mut staged = self.torrent_files.iter().map(|e| e.size).sum::<u64>();
-        let total = usize::try_from(self.download_bytes())?;
-        let mut downloaded = usize::try_from(staged)?;
+        let mut staged = 0u64;
+        let mut total = usize::try_from(self.download_bytes())?;
+        let mut downloaded = 0usize;
+        let mut unavailable = HashSet::new();
         for (i, batch) in self.batches.iter().enumerate() {
             ensure!(!control.cancel.load(Ordering::Relaxed), "cancelled");
             self.bundle.recheck(control)?;
             self.plan.recheck_layer(&remaining)?;
             budget(&self.plan, &self.base, &self.batches[i..], staged, extra)?;
             let component = &batch.entries()[0].component;
+            // A failed loose-file host can otherwise cause hundreds of
+            // repeated connection timeouts for one pack.
+            if unavailable.contains(component) && self.fallback.batches.contains(&i) {
+                continue;
+            }
             let label = inventory
                 .options
                 .iter()
                 .find(|o| &o.id == component)
                 .context("Unknown pack")?;
             status(crate::job::Phase::Downloading(label.label.clone()));
+            let received = std::sync::atomic::AtomicUsize::new(0);
             let transfer = Control {
                 cancel: control.cancel,
-                progress: &|n, _| (control.progress)(downloaded + n, total),
+                progress: &|n, _| {
+                    received.store(n, Ordering::Relaxed);
+                    (control.progress)(downloaded + n, total)
+                },
             };
-            batch.stage(stage, self.settings, &transfer)?;
+            if self
+                .fallback
+                .use_alternative(i, fetch(batch, &transfer), control)?
+            {
+                if matches!(batch, Batch::File(..)) {
+                    unavailable.insert(component.clone());
+                }
+                let partial = received.load(Ordering::Relaxed);
+                downloaded = downloaded
+                    .checked_add(partial)
+                    .context("Download size overflow")?;
+                total = total
+                    .checked_sub(usize::try_from(batch.size())?)
+                    .and_then(|sum| sum.checked_add(partial))
+                    .context("Download size overflow")?;
+                for file in batch.entries() {
+                    total = total
+                        .checked_add(usize::try_from(file.size)?)
+                        .context("Download size overflow")?;
+                }
+                continue;
+            }
             downloaded += usize::try_from(batch.size())?;
             for file in batch.entries() {
                 ensure!(remaining.remove(file.path.as_str()), "Unapproved pack file");
@@ -698,8 +820,16 @@ impl Preview {
                     .context("Pack size overflow")?;
             }
         }
-        ensure!(remaining.is_empty(), "Incomplete pack download");
-        Ok(())
+        self.plan.recheck_layer(&remaining)?;
+        budget(&self.plan, &self.base, &[], staged, extra)?;
+        let pending = self
+            .plan
+            .additions()
+            .iter()
+            .filter(|e| remaining.contains(e.path.as_str()))
+            .cloned()
+            .collect();
+        Ok((pending, downloaded as u64))
     }
 }
 
@@ -761,6 +891,49 @@ mod tests {
             crate::Catalog::load(serde_json::to_vec(&doc)?, crate::torrents::NAME.into())?;
         catalog.extras = [id, "skin-rustle"].into_iter().map(String::from).collect();
         Ok(catalog)
+    }
+
+    #[test]
+    fn only_reviewed_exact_batches_can_use_a_peer_after_source_failure() -> Result<()> {
+        use eq_install::pack_download::Unavailable;
+        let catalog = loose_and_zip()?;
+        let approved = scope(&catalog, &catalog.selection()?)?;
+        let jobs = batches(&approved, &approved.available)?;
+        assert_eq!(jobs.len(), 3);
+        assert!(
+            Fallback::new(&jobs, &approved.available, false)?
+                .batches
+                .is_empty()
+        );
+        let alternatives = Fallback::new(&jobs, &approved.available, true)?;
+        assert_eq!(alternatives.batches.len(), 3);
+        assert_eq!(
+            alternatives.bytes,
+            approved.available.iter().map(|e| e.size).sum::<u64>()
+        );
+        let cancel = false.into();
+        let ctl = Control {
+            cancel: &cancel,
+            progress: &|_, _| {},
+        };
+        let offline = || Err(anyhow::anyhow!(Unavailable).context("publisher"));
+        for i in 0..jobs.len() {
+            assert!(alternatives.use_alternative(i, offline(), &ctl)?);
+            assert!(!alternatives.use_alternative(i, Ok(()), &ctl)?);
+            assert!(
+                alternatives
+                    .use_alternative(i, Err(anyhow::anyhow!("wrong hash")), &ctl)
+                    .is_err()
+            );
+            let mut changed = approved.available.clone();
+            let path = &jobs[i].entries()[0].path;
+            changed.iter_mut().find(|e| &e.path == path).unwrap().size += 1;
+            let unavailable = Fallback::new(&jobs, &changed, true)?;
+            assert!(unavailable.use_alternative(i, offline(), &ctl).is_err());
+        }
+        cancel.store(true, Ordering::Relaxed);
+        assert!(alternatives.use_alternative(0, offline(), &ctl).is_err());
+        Ok(())
     }
 
     #[test]
@@ -1118,7 +1291,7 @@ mod tests {
                 &Default::default(),
             )
         };
-        let fresh = check()?;
+        let mut fresh = check()?;
         // One file is HTTPS-only. All three must be reviewable from results,
         // with no double count for the file also listed in the torrent.
         let mut review = crate::review::Review::load_with_sources(
@@ -1163,6 +1336,33 @@ mod tests {
         );
         assert!(!stage.exists());
         assert_eq!(game.read_dir()?.count(), 0);
+
+        // Simulate a reviewed publisher outage without issuing a request.
+        // A single missing signed member disqualifies the entire ZIP.
+        let complete = fresh.batches[0].entries().to_vec();
+        assert_eq!(fresh.fallback_bytes(), None);
+        assert!(
+            Fallback::new(&fresh.batches, &complete[..1], true)?
+                .batches
+                .is_empty()
+        );
+        fresh.fallback = Fallback::new(&fresh.batches, &complete, true)?;
+        assert_eq!(fresh.fallback_bytes(), Some(35));
+        let (pending, done) = fresh.stage_publishers(&inventory, &ctl, &|_| {}, |_, _| {
+            Err(anyhow::anyhow!(eq_install::pack_download::Unavailable))
+        })?;
+        assert_eq!(pending, fresh.plan.additions());
+        assert_eq!(done, 0);
+        let (pending, done) = fresh.stage_publishers(&inventory, &ctl, &|_| {}, |_, _| Ok(()))?;
+        assert_eq!(pending, fresh.torrent_files);
+        assert_eq!(done, 123);
+        let ctx = eframe::egui::Context::default();
+        let mut rendered = ctx.run_ui(Default::default(), |ui| {
+            crate::view::change_summary(ui, &fresh)
+        });
+        rendered.textures_delta.clear();
+        assert!(rendered.shapes.iter().any(|s| matches!(&s.shape,
+            eframe::egui::Shape::Text(t) if t.galley.text().contains("can use BitTorrent"))));
 
         std::fs::write(game.join("classic.dat"), b"classic.dat")?;
         let only_pack = check()?;

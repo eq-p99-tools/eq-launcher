@@ -433,6 +433,15 @@ pub fn change_summary(ui: &mut Ui, preview: &crate::https_packs::Preview) {
             )
             .collect::<Vec<_>>();
         download_rows(ui, sources.into_iter(), preview.download_bytes());
+        if let Some(bytes) = preview.fallback_bytes() {
+            ui.colored_label(
+                MUTED,
+                format!(
+                    "If HTTPS is unavailable, matching files can use BitTorrent (up to {} extra).",
+                    capacity(bytes)
+                ),
+            );
+        }
         download_details(ui, preview);
     } else if let Some(plan) = &preview.titanium {
         if let Some(budget) = &plan.budget {

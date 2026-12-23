@@ -322,7 +322,11 @@ NinjaLooter lives in `NinjaLooter/NinjaLooter.exe` on Windows or
    up and replaced. **Modified files kept** lists local edits left alone.
    **Unavailable files** explains why some repairs cannot be made.
    Each download shows its source beside the size. New packs use HTTPS
-   when available. Repairs use BitTorrent when available.
+   when available. If the review lists a BitTorrent fallback and the
+   publisher is unavailable, the launcher gets the remaining files from
+   verified torrents. Downloads already verified during this install are
+   kept. Cancellation or a checksum failure stops the installation.
+   Repairs use BitTorrent when available.
    The preview count on Scan results is an estimate.
    **Back to scan results**, **Cancel** or Escape returns to the scan without writing.
 6. Close the game and choose **Apply changes** once. The launcher downloads
@@ -390,8 +394,8 @@ in scope. Skipped stock files and backups stay on disk. Without verified
 rules for that inventory, the launcher checks the full inventory.
 
 A changed file list requires a new review. Previewing a repair never
-joins a swarm. Only approved repairs or enabled seeding retrieve torrent
-descriptors. A scan can compare individual files without downloading
+joins a swarm. Only approved downloads, repairs or enabled seeding retrieve
+torrent descriptors. A scan can compare individual files without downloading
 a ZIP or starting BitTorrent. See [data releases](tools/DATA_RELEASES.md)
 for signing, updating and building with an offline snapshot.
 
@@ -404,7 +408,7 @@ files. Set `EQ_TEST_SAMPLE=1` to limit that test to one file per layer.
 Only private test builds should set `EQ_REPAIR_LAN_PEER` to a private IPv4
 seed address and port at compile time. Leave it unset for distribution.
 
-The launcher uses torrents for repairs.
+The launcher uses torrents for repairs and as a backup for eligible packs.
 Existing maps, skins and settings are preserved. Close the game before
 making changes. Use stable, trusted directories without links or concurrent
 writers. Space checks cannot reserve a drive against other programs. A crash can leave a temporary

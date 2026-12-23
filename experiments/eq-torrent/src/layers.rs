@@ -193,7 +193,7 @@ impl Release {
         let stage = self.stage(
             Visibility::Private,
             approved,
-            torrent_files,
+            (torrent_files, None),
             settings,
             control,
             source,
@@ -237,7 +237,7 @@ impl Release {
         let stage = self.stage(
             Visibility::Public,
             approved,
-            torrent_files,
+            (torrent_files, None),
             settings,
             control,
             source,
@@ -245,11 +245,33 @@ impl Release {
         Verified::finish(approved, stage, control, finish_stage)
     }
 
+    /// Complete a private stage already populated by the approved HTTPS
+    /// downloads. Check the exact partition before opening a peer session.
+    pub fn prepare_public_remaining<'a>(
+        &self,
+        approved: &torrent::Plan,
+        stage: tempfile::TempDir,
+        torrent_files: &[Entry],
+        settings: Settings,
+        control: &Control<'_>,
+        source: impl FnMut(&Layer) -> Result<Source<'a>>,
+    ) -> Result<Verified> {
+        let stage = self.stage(
+            Visibility::Public,
+            approved,
+            (torrent_files, Some(stage)),
+            settings,
+            control,
+            source,
+        )?;
+        Verified::finish(approved, stage, control, |_| Ok(()))
+    }
+
     fn stage<'a>(
         &self,
         visibility: Visibility,
         approved: &torrent::Plan,
-        torrent_files: &[Entry],
+        (torrent_files, prior): (&[Entry], Option<tempfile::TempDir>),
         settings: Settings,
         control: &Control<'_>,
         mut source: impl FnMut(&Layer) -> Result<Source<'a>>,
@@ -314,17 +336,18 @@ impl Release {
         // The full space check is conservative even with cached files.
         // Trust no state from a prior job until this release is approved.
         active(control.cancel)?;
+        let (stage, outstanding) = if let Some(stage) = prior {
+            approved.check_publisher_stage(stage.path(), torrent_files, control)?;
+            (stage, torrent_files)
+        } else {
+            let stage = approved.create_stage()?;
+            check_stage(stage.path())?;
+            (stage, approved.additions())
+        };
         let _session = peer_session(control)?;
-        let stage = approved.create_stage()?;
-        check_stage(stage.path())?;
         let cache = resume::Cache::open(approved.staging_parent())?;
         let mut offset = 0;
-        // Reserve space for the other sources until their staging turn.
-        let mut remaining = approved
-            .additions()
-            .iter()
-            .map(|file| file.path.as_str())
-            .collect();
+        let mut remaining = outstanding.iter().map(|file| file.path.as_str()).collect();
         for (layer, input, mut selection, files) in ready {
             active(control.cancel)?;
             let length = selection.total;
@@ -346,6 +369,7 @@ impl Release {
                 remaining.remove(file.path.as_str());
             }
         }
+        approved.prepare_torrent_slots(stage.path(), torrent_files, control)?;
         cache.finish(torrent_files, stage.path(), control)?;
         Ok(stage)
     }

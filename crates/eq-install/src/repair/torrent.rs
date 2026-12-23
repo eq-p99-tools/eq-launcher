@@ -200,6 +200,90 @@ impl Plan {
         Ok(())
     }
 
+    /// Authenticate the publisher portion of a mixed stage before asking
+    /// peers for the remaining files. A fallback must have an empty slot.
+    pub fn check_publisher_stage(
+        &self,
+        stage: &Path,
+        pending: &[Entry],
+        control: &Control<'_>,
+    ) -> Result<()> {
+        self.check_paths()?;
+        let parent = Root::open(self.staging_parent())?;
+        let stage = Root::open(stage)?;
+        ensure!(
+            stage.path.parent() == Some(parent.path.as_path())
+                && !self.target.contains(&stage)?
+                && !stage.contains(&self.target)?,
+            "Expected the private pack staging folder"
+        );
+        let mut rest: HashMap<_, _> = pending.iter().map(|e| (&e.path, e)).collect();
+        ensure!(rest.len() == pending.len(), "Duplicate remaining pack file");
+        for file in self.additions() {
+            check_cancel(control)?;
+            check_mounts(&stage, file)?;
+            let size = stage.size(file, false)?;
+            if let Some(expected) = rest.remove(&file.path) {
+                ensure!(
+                    file == expected && size.is_none(),
+                    "Conflicting torrent destination"
+                );
+            } else {
+                ensure!(size == Some(file.size), "Missing staged publisher file");
+                let path = stage.path.join(&file.path);
+                #[cfg(windows)]
+                ensure!(
+                    winapi_util::file::information(&fs::File::open(&path)?)?.number_of_links() == 1,
+                    "Linked publisher file"
+                );
+                #[cfg(unix)]
+                ensure!(
+                    std::os::unix::fs::MetadataExt::nlink(&fs::symlink_metadata(&path)?) == 1,
+                    "Linked publisher file"
+                );
+                let actual = crate::fingerprint(&path, control)?;
+                ensure!(
+                    actual.size == file.size && actual.sha256 == file.sha256,
+                    "Staged publisher file changed"
+                );
+            }
+        }
+        ensure!(rest.is_empty(), "Unexpected torrent file");
+        self.recheck_layer(&pending.iter().map(|e| e.path.as_str()).collect())
+    }
+
+    /// Recheck the shared directory after peer transfer, just before moving
+    /// completed files into it. Never follow newly introduced links.
+    pub fn prepare_torrent_slots(
+        &self,
+        stage: &Path,
+        pending: &[Entry],
+        control: &Control<'_>,
+    ) -> Result<()> {
+        let parent = Root::open(self.staging_parent())?;
+        let stage = Root::open(stage)?;
+        ensure!(
+            stage.path.parent() == Some(parent.path.as_path())
+                && !self.target.contains(&stage)?
+                && !stage.contains(&self.target)?,
+            "Unexpected torrent staging folder"
+        );
+        let mut approved: HashMap<_, _> = self.additions().iter().map(|e| (&e.path, e)).collect();
+        for file in pending {
+            check_cancel(control)?;
+            ensure!(
+                approved.remove(&file.path) == Some(file),
+                "Unapproved torrent file"
+            );
+            check_mounts(&stage, file)?;
+            ensure!(
+                stage.size(file, true)?.is_none(),
+                "Torrent destination already exists"
+            );
+        }
+        Ok(())
+    }
+
     fn budget_for(&self, remaining: Option<&HashSet<&str>>) -> Result<Vec<space::VolumeBudget>> {
         if self.additions().is_empty() {
             return Ok(Vec::new());
@@ -650,6 +734,56 @@ fn overlay_replacements(signed: Vec<Entry>, publisher: &[Entry]) -> HashSet<Stri
         })
         .map(|e| e.path)
         .collect()
+}
+
+#[test]
+fn mixed_stage_accepts_only_verified_publishers_and_empty_torrent_slots() -> Result<()> {
+    let game = tempfile::tempdir()?;
+    let base = tempfile::tempdir()?;
+    let control = Control {
+        cancel: &false.into(),
+        progress: &|_, _| {},
+    };
+    let files: Vec<_> = ["first.bmp", "second.bmp"]
+        .into_iter()
+        .map(|name| Entry {
+            path: format!("graphics/packs/detail/example.s3d/{name}"),
+            component: "detail".into(),
+            kind: Kind::Skin,
+            size: 3,
+            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(),
+        })
+        .collect();
+    let selected = Selection {
+        revision: "test".into(),
+        generation: "test".into(),
+        files,
+        excluded: vec![],
+    };
+    let plan = preview(
+        game.path(),
+        base.path(),
+        &selected,
+        &selected.files,
+        &control,
+        None,
+    )?;
+    let stage = plan.create_stage()?;
+    let pending = &selected.files[1..];
+    let first = stage.path().join(&selected.files[0].path);
+    let second = stage.path().join(&selected.files[1].path);
+    fs::create_dir_all(first.parent().unwrap())?;
+    let check = || plan.check_publisher_stage(stage.path(), pending, &control);
+    assert!(check().is_err());
+    fs::write(&first, b"bad")?;
+    assert!(check().is_err());
+    fs::write(&first, b"abc")?;
+    check()?;
+    fs::write(&second, b"old")?;
+    assert!(check().is_err());
+    assert_eq!(fs::read(&second)?, b"old");
+    assert_eq!(game.path().read_dir()?.count(), 0);
+    Ok(())
 }
 
 #[test]

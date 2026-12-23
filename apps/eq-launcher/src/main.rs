@@ -1112,12 +1112,16 @@ impl Launcher {
             ui.horizontal(|ui| {
                 ui.spinner();
                 let phase = job.phase();
-                let bytes = job.download_bytes == Some(total)
-                    && total > 0
-                    && matches!(
-                        phase,
-                        job::Phase::Preparing | job::Phase::Downloading(_) | job::Phase::Verifying
-                    );
+                // A publisher outage can change the total when a reviewed
+                // ZIP is replaced by individual BitTorrent downloads.
+                let bytes = total > 0
+                    && match phase {
+                        job::Phase::Downloading(_) => job.download_bytes.is_some(),
+                        job::Phase::Preparing | job::Phase::Verifying => {
+                            job.download_bytes == Some(total)
+                        }
+                        _ => false,
+                    };
                 let label = if self.closing || job.cancelled() {
                     "Cancelling and cleaning up".into()
                 } else {
