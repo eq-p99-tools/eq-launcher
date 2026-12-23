@@ -3,6 +3,39 @@ use eq_install::{Control, manifest, repair, scan};
 use std::fs;
 
 #[test]
+fn client_update_is_a_difference_but_never_a_file_action() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let selection = manifest::resolve(
+        include_bytes!("../../../../fixtures/demo.json"),
+        "classic",
+        &[],
+    )?;
+    let report = Report {
+        revision: selection.revision.clone(),
+        findings: vec![],
+    };
+    let mut review = Review::load(Ok(root.path().join("rules.json")), root.path(), selection);
+    let mut frame = frames_with_updates(
+        &mut review,
+        &report,
+        Some(crate::versions::Check::mock_update()),
+    );
+    frame(vec![]);
+    let rows = frame(vec![]);
+    assert!(rows["Differences  1"].bottom() < rows["MA Client"].top());
+    assert!(rows["MA Client"].right() < rows["0.1.1 to 0.1.2"].left());
+    assert!(rows["0.1.1 to 0.1.2"].right() < rows["Update"].left());
+    assert!(rows.contains_key("Review changes (0)"));
+    assert!(!rows.keys().any(|s| s.starts_with("Ignore all")));
+    frame(click(rows["Verified  0"].center()));
+    let verified = frame(vec![]);
+    assert!(!verified.contains_key("MA Client"));
+    frame(click(verified["Differences  1"].center()));
+    assert!(frame(vec![]).contains_key("Update"));
+    Ok(())
+}
+
+#[test]
 fn large_missing_pack_expands_without_hiding_edits_or_changing_the_review() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut selection = manifest::resolve(
@@ -94,6 +127,15 @@ fn scan_frames<'a>(
     review: &'a mut Review,
     report: &'a Report,
 ) -> impl FnMut(Vec<egui::Event>) -> BTreeMap<String, egui::Rect> + 'a {
+    frames_with_updates(review, report, None)
+}
+
+fn frames_with_updates<'a>(
+    review: &'a mut Review,
+    report: &'a Report,
+    mut updates: Option<crate::versions::Check>,
+) -> impl FnMut(Vec<egui::Event>) -> BTreeMap<String, egui::Rect> + 'a {
+    let mut session = crate::session::Session::default();
     let ctx = egui::Context::default();
     crate::view::theme(&ctx);
     move |events| {
@@ -107,7 +149,14 @@ fn scan_frames<'a>(
                 ..Default::default()
             },
             |ui| {
-                review.draw(ui, report, &mut false, true, false);
+                review.draw(
+                    ui,
+                    report,
+                    &mut false,
+                    true,
+                    false,
+                    updates.as_mut().map(|check| (check, &mut session)),
+                );
             },
         );
         out.textures_delta.clear();
@@ -253,7 +302,7 @@ fn scan_status_leaves_room_for_the_expanded_scrollbar() -> Result<()> {
         };
         let mut frame = || {
             ctx.run_ui(input.clone(), |ui| {
-                review.draw(ui, &report, &mut false, false, false);
+                review.draw(ui, &report, &mut false, false, false, None);
             })
         };
         frame().textures_delta.clear();
@@ -306,7 +355,7 @@ fn cached_titanium_switch_is_reviewable_without_downloads() -> Result<()> {
                 ..Default::default()
             },
             |ui| {
-                clicked = review.draw(ui, &report, &mut false, true, true);
+                clicked = review.draw(ui, &report, &mut false, true, true, None);
             },
         );
         out.textures_delta.clear();

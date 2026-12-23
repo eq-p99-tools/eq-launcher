@@ -224,106 +224,161 @@ fn path_shortening_preserves_drive_and_folder_across_unicode() {
     assert_eq!(fit_path("short", fits), "short");
 }
 
-fn download_rows<'a>(
-    ui: &mut Ui,
-    downloads: impl ExactSizeIterator<Item = (&'a str, u64, &'a str)>,
-    total: u64,
-) {
+fn disk_space(ui: &mut Ui, budgets: &[eq_install::space::VolumeBudget], staging: &std::path::Path) {
+    if budgets.is_empty() {
+        return;
+    }
     ui.scope(|ui| {
-        ui.spacing_mut().interact_size.y = ui.text_style_height(&egui::TextStyle::Body);
-        let count = downloads.len();
-        for (name, size, method) in downloads {
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(90., ui.spacing().interact_size.y),
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            if count == 1 {
-                                ui.colored_label(MINT, capacity(size));
-                            } else {
-                                ui.label(capacity(size));
-                            }
-                        },
-                    );
-                    ui.label(RichText::new(format!("via {method}")).small().color(MUTED));
+        let height = ui.text_style_height(&egui::TextStyle::Body);
+        ui.spacing_mut().interact_size.y = height;
+        let width = (ui.available_width() * 0.24).clamp(108., 170.);
+        let mut row = |title: RichText, needed: RichText, available: RichText| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), height),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    for value in [available, needed] {
+                        ui.allocate_ui_with_layout(egui::vec2(width, height), *ui.layout(), |ui| {
+                            ui.set_width(width);
+                            ui.label(value);
+                        });
+                    }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        let title = if count == 1 {
-                            review_title(name)
-                        } else {
-                            RichText::new(name)
-                        };
-                        ui.add(egui::Label::new(title).truncate());
-                    });
-                });
-            });
-        }
-        if count != 1 {
-            ui.horizontal(|ui| {
-                ui.label(review_title("Total download"));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.colored_label(MINT, RichText::new(capacity(total)).strong());
-                });
-            });
+                        ui.add(egui::Label::new(title).truncate())
+                    })
+                    .inner
+                },
+            )
+            .inner
+        };
+        row(
+            review_title("Disk space"),
+            RichText::new("Needed").color(MUTED),
+            RichText::new("Available").color(MUTED),
+        );
+        for volume in budgets {
+            let path = display_path(&volume.directory.display().to_string());
+            let drive = path.get(..2).filter(|s| s.ends_with(':'));
+            let role = if budgets.len() == 1 {
+                "Installation and temporary files"
+            } else if staging.starts_with(&volume.directory) {
+                "Temporary storage"
+            } else {
+                "Installation"
+            };
+            let title = drive.map_or_else(|| role.to_owned(), |d| format!("{role} ({d})"));
+            let color = if volume.available >= volume.required {
+                MINT
+            } else {
+                GOLD
+            };
+            let response = row(
+                RichText::new(title),
+                RichText::new(capacity(volume.required)).strong(),
+                RichText::new(capacity(volume.available)).color(color),
+            );
+            if drive.is_none() {
+                response.on_hover_text(path);
+            }
         }
     });
 }
 
 #[test]
-fn each_download_shows_its_source_before_the_size() {
+fn review_aligns_space_by_drive_and_shows_all_eight_cursor_paths() {
+    use eq_install::space::{Stage, VolumeBudget};
+    let volume = |directory: &str, needed, free| VolumeBudget {
+        directory: directory.into(),
+        required: needed << 20,
+        available: free << 30,
+        stage: Stage::Install,
+    };
+    let volumes = [
+        volume("D:/EverQuest", 221u64, 420u64),
+        volume("C:/Temp", 241, 1622),
+    ];
     let ctx = egui::Context::default();
     theme(&ctx);
-    let rows = [("Classic", 1024, "BitTorrent"), ("Rustle", 2048, "HTTPS")];
-    let mut out = ctx.run_ui(Default::default(), |ui| {
-        download_rows(ui, rows.into_iter(), 3072)
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            crate::DEFAULT_SIZE,
+        )),
+        ..Default::default()
+    };
+    let path = |i| format!("uifiles/long-custom-skin-name-for-width-regression-{i}/arrow.cur");
+    let mut out = ctx.run_ui(input, |ui| {
+        card(ui, |ui| {
+            disk_space(ui, &volumes, std::path::Path::new("C:/Temp/downloads"));
+            egui::CollapsingHeader::new("Cursor in 8 UI skins")
+                .default_open(true)
+                .show(ui, |ui| {
+                    review_files(ui, "cursors", 8, path);
+                });
+            let _ = ui.button("Apply changes");
+        });
     });
     out.textures_delta.clear();
-    let text = |label: &str| {
+    let text = |name: &str| {
         out.shapes
             .iter()
-            .find_map(|s| match &s.shape {
-                egui::Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect()),
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == name => {
+                    let rect = t.visual_bounding_rect();
+                    assert!(
+                        shape.clip_rect.contains_rect(rect),
+                        "{name} clipped at {rect:?} by {:?}",
+                        shape.clip_rect
+                    );
+                    Some(rect)
+                }
                 _ => None,
             })
-            .unwrap_or_else(|| panic!("Missing {label}"))
+            .unwrap_or_else(|| panic!("Missing {name}"))
     };
-    for (name, bytes, method) in rows {
-        let label = text(name);
-        let via = text(&format!("via {method}"));
-        let size = text(&capacity(bytes));
-        assert!(label.right() < via.left() && via.right() < size.left());
-        assert!(label.y_range().contains(via.center().y));
-        assert!(size.y_range().contains(via.center().y));
+    for (label, needed, available) in [
+        ("Installation (D:)", "221.0 MiB", "420.00 GiB"),
+        ("Temporary storage (C:)", "241.0 MiB", "1622.00 GiB"),
+    ] {
+        assert!(text(label).right() < text(needed).left());
+        assert!(text(needed).right() < text(available).left());
+        assert!((text(needed).right() - text("Needed").right()).abs() < 4.);
+        assert!((text(available).right() - text("Available").right()).abs() < 4.);
     }
-    assert!(text("Total download").top() > text("Rustle").bottom());
+    for i in 0..8 {
+        assert!(text(&path(i)).bottom() < text("Apply changes").top());
+    }
 }
 
 fn download_details(ui: &mut Ui, preview: &crate::https_packs::Preview) {
     let plan = &preview.plan;
-    let budgets = preview.budgets();
-    ui.separator();
     if let Some(message) = preview.space_error() {
         ui.colored_label(GOLD, message);
     }
-    for volume in budgets {
-        let role = if budgets.len() == 1 {
-            "Disk space"
-        } else if plan.staging_parent().starts_with(&volume.directory) {
-            "Temporary storage"
-        } else {
-            "Installation"
-        };
-        let path = display_path(&volume.directory.display().to_string());
-        let drive = path.get(..2).filter(|s| s.ends_with(':')).unwrap_or("");
-        ui.colored_label(
-            MUTED,
-            format!(
-                "{role} {drive}  ·  {} needed  ·  {} available",
-                capacity(volume.required),
-                capacity(volume.available)
-            ),
-        )
-        .on_hover_text(path);
+    disk_space(ui, preview.budgets(), plan.staging_parent());
+    ui.separator();
+    for (items, method) in [
+        (&preview.downloads, "HTTPS"),
+        (&preview.torrent_downloads, "BitTorrent"),
+    ] {
+        for (label, _) in items {
+            ui.allocate_ui_with_layout(
+                egui::vec2(
+                    ui.available_width(),
+                    ui.text_style_height(&egui::TextStyle::Body),
+                ),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    ui.label(RichText::new(format!("via {method}")).small().color(MUTED));
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(label).truncate());
+                    });
+                },
+            );
+        }
+    }
+    if preview.has_fallback() {
+        ui.colored_label(MUTED, "If HTTPS fails, matching files can use BitTorrent.");
     }
     let modified = plan.replacements();
     if !modified.is_empty() {
@@ -373,9 +428,11 @@ pub fn review_files(ui: &mut Ui, id: &str, count: usize, text: impl Fn(usize) ->
     let height = ui.text_style_height(&egui::TextStyle::Body);
     // Don't let the current page offset determine the list height. Short
     // lists still shrink to fit, even when reopened near the bottom edge.
-    let list_height = 150.;
+    ui.set_min_width(ui.available_width());
+    let list_height = (ui.ctx().content_rect().height() * 0.45).max(150.);
     egui::ScrollArea::vertical()
         .id_salt(id)
+        .auto_shrink([false, true])
         .scroll_bar_visibility(
             if count as f32 * (height + ui.spacing().item_spacing.y) > list_height {
                 egui::scroll_area::ScrollBarVisibility::AlwaysVisible
@@ -421,29 +478,6 @@ impl crate::https_packs::Preview {
 
 pub fn change_summary(ui: &mut Ui, preview: &crate::https_packs::Preview) {
     if !preview.plan.additions().is_empty() {
-        let sources = preview
-            .downloads
-            .iter()
-            .map(|(label, bytes)| (label.as_str(), *bytes, "HTTPS"))
-            .chain(
-                preview
-                    .torrent_downloads
-                    .iter()
-                    .map(|(label, bytes)| (label.as_str(), *bytes, "BitTorrent")),
-            )
-            .collect::<Vec<_>>();
-        if !sources.is_empty() {
-            download_rows(ui, sources.into_iter(), preview.download_bytes());
-        }
-        if let Some(bytes) = preview.fallback_bytes() {
-            ui.colored_label(
-                MUTED,
-                format!(
-                    "If HTTPS is unavailable, matching files can use BitTorrent (up to {} extra).",
-                    capacity(bytes)
-                ),
-            );
-        }
         download_details(ui, preview);
     } else if let Some(plan) = &preview.titanium {
         if let Some(budget) = &plan.budget {

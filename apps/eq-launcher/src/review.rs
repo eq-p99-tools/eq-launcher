@@ -367,6 +367,7 @@ impl Review {
         include_modified: &mut bool,
         repair: bool,
         switching: bool,
+        updates: Option<(&mut crate::versions::Check, &mut crate::session::Session)>,
     ) -> bool {
         let mut different = Vec::new();
         let mut ignored = Vec::new();
@@ -387,9 +388,17 @@ impl Review {
             .count();
         let (standard, changed) = self.repair_counts(&different, report);
         let unavailable = different.len() - standard - changed;
+        // Updates belong in the tab count but never in file actions or allowances.
+        let updates_count = updates
+            .as_ref()
+            .map_or(0, |(check, _)| check.difference_count());
         ui.horizontal(|ui| {
             for (tab, name, count) in [
-                (Tab::Differences, "Differences", different.len()),
+                (
+                    Tab::Differences,
+                    "Differences",
+                    different.len() + updates_count,
+                ),
                 (Tab::Allowed, "Ignored changes", ignored.len()),
                 (Tab::Verified, "Verified", verified.len()),
             ] {
@@ -401,6 +410,11 @@ impl Review {
                 }
             }
         });
+        if self.tab == Tab::Differences
+            && let Some((check, session)) = updates
+        {
+            check.draw_rows(ui, session);
+        }
         let rows = self.visible_rows(match self.tab {
             Tab::Differences => different,
             Tab::Allowed => ignored,
@@ -456,7 +470,7 @@ impl Review {
                             Tab::Differences if switching => {
                                 "Files verified. Review your pack changes before applying them."
                             }
-                            Tab::Differences => "No remaining differences.",
+                            Tab::Differences => "No file differences.",
                             Tab::Allowed => "No changes ignored.",
                             Tab::Verified => "No matching files found.",
                         },

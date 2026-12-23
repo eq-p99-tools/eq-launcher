@@ -233,27 +233,37 @@ impl Plan {
     }
 
     pub fn details(&self, ui: &mut Ui) -> bool {
+        let maps = self.maps.as_ref().map_or(&[][..], |p| p.changes());
+        let graphics = self.graphics.as_ref().map_or(&[][..], |p| p.changes());
         if let Some((_, plan)) = &self.cursor {
             let paths: Vec<_> = plan.paths().collect();
-            if paths.is_empty() {
-                ui.colored_label(MINT, "All installed skins already use this cursor.");
-            } else {
-                ui.label(review_title("UI cursor"));
-                ui.label(format!(
-                    "Close EQ first. Existing cursors to back up: {}",
-                    plan.backup_count()
-                ));
-                egui::CollapsingHeader::new(file_group(format!("UI skins ({})", paths.len())))
+            if !paths.is_empty() {
+                let count = paths.len();
+                let skins = if count == 1 { "skin" } else { "skins" };
+                let backups = plan.backup_count();
+                let mut label = format!("Cursor in {count} UI {skins}");
+                if backups > 0 {
+                    let noun = if backups == 1 {
+                        "original"
+                    } else {
+                        "originals"
+                    };
+                    label.push_str(&format!(" · Keep {backups} {noun} as backups"));
+                }
+                egui::CollapsingHeader::new(file_group(label))
+                    .id_salt("cursor changes")
                     .show(ui, |ui| {
-                        review_files(ui, "UI cursor", paths.len(), |i| paths[i].to_owned())
+                        review_files(ui, "UI cursor", count, |i| paths[i].to_owned())
                     });
+                if maps.is_empty() && graphics.is_empty() {
+                    ui.colored_label(MUTED, "Close EQ before applying changes.");
+                    return true;
+                }
             }
             if self.maps.is_none() && self.graphics.is_none() {
                 return !paths.is_empty();
             }
         }
-        let maps = self.maps.as_ref().map_or(&[][..], |p| p.changes());
-        let graphics = self.graphics.as_ref().map_or(&[][..], |p| p.changes());
         if maps.is_empty() && graphics.is_empty() {
             ui.colored_label(MINT, "Titanium already uses these files.");
             return self.has_changes();

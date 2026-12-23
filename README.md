@@ -328,11 +328,11 @@ NinjaLooter lives in `NinjaLooter/NinjaLooter.exe` on Windows or
    files and updates to previously verified packs. To replace edited game
    data or graphics pack files, check **Include modified files** first.
    Repair preserves ignored changes and personal edits to maps and UI skins.
-5. Check the download size and free space. Expand **Files to install** to
+5. Compare **Needed** and **Available** for each drive. Expand **Files to install** to
    see exactly what will change. **Replace** marks files that will be backed
    up and replaced. **Modified files kept** lists local edits left alone.
    **Unavailable files** explains why some repairs cannot be made.
-   Each download shows its source beside the size. New packs use HTTPS
+   Each download shows its source. New packs use HTTPS
    when available. If the review lists a BitTorrent fallback and the
    publisher is unavailable, the launcher gets the remaining files from
    verified torrents. Downloads already verified during this install are
@@ -347,10 +347,10 @@ NinjaLooter lives in `NinjaLooter/NinjaLooter.exe` on Windows or
    checks cached files against the newly approved list and downloads
    incomplete or outdated files again.
 
-**Applications** shows the MA Client version separately. Close MA Client
-and choose **Update** to install a newer launcher-managed version. Use **Check again** if offered after a failed
-check. Update local MA Client executables manually. Game file repair
-leaves these programs alone.
+When an MA Client update is available, it appears at the top of **Differences**.
+Close MA Client and choose **Update** for a launcher-managed copy. Update
+local copies manually. If the check fails, choose **Check again**. Neither
+**Ignore all** nor **Review changes** applies to MA Client updates.
 
 **Pack detection** includes a pack when at least 90% of its own files match
 by path, size and checksum. Shared Titanium files are checked separately.

@@ -1,0 +1,5 @@
+fixes:
+  - |
+    MA Client updates now appear in Differences. On the Review changes
+    screen, compare space needed and available on each drive and expand
+    cursor changes to see every affected skin.

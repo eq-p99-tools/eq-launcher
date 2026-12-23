@@ -3,7 +3,7 @@
 use crate::{
     job::Downloads,
     session,
-    view::{self, GOLD, MINT, MUTED},
+    view::{BUTTON_HEIGHT, GOLD, MUTED},
 };
 use anyhow::{Context, Result};
 use eframe::egui::{self, Ui};
@@ -40,17 +40,6 @@ struct Version {
     latest: Option<String>,
 }
 
-fn column(ui: &mut Ui, width: f32, text: impl Into<egui::WidgetText>) {
-    ui.allocate_ui_with_layout(
-        egui::vec2(width, view::BUTTON_HEIGHT),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            ui.set_width(width);
-            ui.add(egui::Label::new(text).truncate());
-        },
-    );
-}
-
 impl Version {
     fn observe(app: App, result: Result<Option<(String, Option<String>)>>) -> Option<Self> {
         let (installed, latest) = match result {
@@ -65,44 +54,14 @@ impl Version {
         })
     }
 
-    fn offer(&self) -> Option<(&str, &str)> {
+    fn difference(&self) -> Option<(&str, &str)> {
         let from = self.installed.as_deref()?;
         let to = self.latest.as_deref()?;
-        (from != to && self.app != App::Local).then_some((from, to))
+        (from != to).then_some((from, to))
     }
 
-    fn draw(&self, ui: &mut Ui, just_updated: bool) -> bool {
-        ui.horizontal(|ui| {
-            ui.set_height(view::BUTTON_HEIGHT);
-            column(ui, 184., self.app.name());
-            column(ui, 145., self.installed.as_deref().unwrap_or("Unknown"));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let clicked = self.offer().is_some() && ui.button("Update").clicked();
-                let (color, status) = match (&self.installed, &self.latest) {
-                    (None, _) => (MUTED, "Couldn’t verify this app".to_owned()),
-                    (_, None) => (MUTED, "Update check unavailable".to_owned()),
-                    (Some(a), Some(b)) if a == b => (
-                        MINT,
-                        if just_updated {
-                            "Updated just now"
-                        } else {
-                            "Up to date"
-                        }
-                        .to_owned(),
-                    ),
-                    (_, Some(b)) if self.app == App::Local => {
-                        (MUTED, format!("{b} available · Update manually"))
-                    }
-                    (_, Some(b)) => (GOLD, format!("Update available · {b}")),
-                };
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add(egui::Label::new(egui::RichText::new(status).color(color)).truncate());
-                });
-                clicked
-            })
-            .inner
-        })
-        .inner
+    fn offer(&self) -> Option<(&str, &str)> {
+        self.difference().filter(|_| self.app == App::Managed)
     }
 
     fn install(&self, control: &Control<'_>) -> Result<PathBuf> {
@@ -126,7 +85,6 @@ pub struct Check {
     pending: Option<thread::JoinHandle<Vec<Version>>>,
     versions: Vec<Version>,
     transfer: Option<Transfer>,
-    updated: Option<(App, std::time::Instant)>,
     message: Option<String>,
 }
 
@@ -166,7 +124,6 @@ impl Check {
             pending,
             versions: vec![],
             transfer: None,
-            updated: None,
             message,
         }
     }
@@ -198,11 +155,11 @@ impl Check {
         Ok(())
     }
 
-    pub fn draw(&mut self, ui: &mut Ui, session: &mut session::Session) {
+    // Stay responsive while the user is on Ignored changes or Verified.
+    pub fn poll(&mut self, ctx: &egui::Context, session: &mut session::Session) {
         if let Some(task) = &self.pending {
             if !task.is_finished() {
-                ui.colored_label(MUTED, "Checking for MA Client updates…");
-                ui.ctx().request_repaint_after(Duration::from_millis(150));
+                ctx.request_repaint_after(Duration::from_millis(150));
                 return;
             }
             match self.pending.take().unwrap().join() {
@@ -210,60 +167,14 @@ impl Check {
                 Err(_) => self.message = Some("Couldn’t check for MA Client updates.".into()),
             }
         }
-        if self.versions.is_empty() && self.message.is_none() {
-            return;
-        }
-        let mut retry = false;
-        let mut request = None;
-        view::card(ui, |ui| {
-            ui.horizontal(|ui| {
-                column(ui, 184., egui::RichText::new("Applications").strong());
-                column(ui, 145., egui::RichText::new("Installed").color(MUTED));
-                ui.colored_label(MUTED, "Status");
-            });
-            for version in &self.versions {
-                ui.push_id(version.app.name(), |ui| {
-                    let recent = self.updated.is_some_and(|(app, at)| {
-                        app == version.app && at.elapsed() < Duration::from_secs(5)
-                    });
-                    if recent {
-                        ui.ctx().request_repaint_after(Duration::from_millis(300));
-                    }
-                    if version.draw(ui, recent) {
-                        request = Some(version.clone());
-                    }
-                });
-            }
-            if let Some(message) = &self.message {
-                ui.horizontal(|ui| {
-                    retry = ui.button("Check again").clicked();
-                    ui.add(egui::Label::new(egui::RichText::new(message).color(GOLD)).truncate());
-                });
-            }
-        });
-        if retry && !self.updating() {
-            *self = Self::start(
-                self.root.clone(),
-                session.manual_client(&self.root),
-                session.downloads,
-            );
-            ui.ctx().request_repaint();
-            return;
-        }
-        if let Some(version) = request
-            && !self.updating()
-            && self.start_update(version).is_err()
-        {
-            self.message = Some("Couldn’t start the update. Try again.".into());
-        }
         if let Some(job) = &self.transfer {
             session::install_progress(
-                ui.ctx(),
+                ctx,
                 &format!("Updating {}…", job.app.name()),
                 &self.stop,
                 *job.progress.lock().unwrap(),
             );
-            ui.ctx().request_repaint_after(Duration::from_millis(60));
+            ctx.request_repaint_after(Duration::from_millis(60));
             if job.task.is_finished() {
                 let job = self.transfer.take().unwrap();
                 let result = job
@@ -271,23 +182,75 @@ impl Check {
                     .join()
                     .unwrap_or_else(|_| Err(anyhow::anyhow!("Update interrupted.")));
                 self.finish(job.app, result, session);
-                ui.ctx().request_repaint();
+                ctx.request_repaint();
             }
         }
     }
 
-    fn finish(&mut self, app: App, result: Result<PathBuf>, session: &mut session::Session) {
-        let Some(row) = self.versions.iter_mut().find(|v| v.app == app) else {
-            return;
-        };
-        match result {
-            Ok(path) => {
-                session.managed_updated(path);
-                row.installed = row.latest.clone();
-                self.updated = Some((app, std::time::Instant::now()));
+    pub fn difference_count(&self) -> usize {
+        self.versions
+            .iter()
+            .filter(|v| v.difference().is_some())
+            .count()
+    }
+
+    pub fn draw_rows(&mut self, ui: &mut Ui, session: &mut session::Session) {
+        let mut request = None;
+        let mut retry = false;
+        for version in &self.versions {
+            let name = version.app.name();
+            if let Some((from, to)) = version.difference() {
+                ui.horizontal(|ui| {
+                    ui.set_height(BUTTON_HEIGHT);
+                    ui.label(name);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if version.offer().is_some() {
+                            if ui.button("Update").clicked() {
+                                request = Some(version.clone());
+                            }
+                        } else {
+                            ui.colored_label(MUTED, "Update manually");
+                        }
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!("{from} to {to}")).color(GOLD),
+                            )
+                            .truncate(),
+                        );
+                    });
+                });
+            } else if version.installed.is_none() {
+                retry |= retry_row(ui, &format!("Couldn’t verify {name}."));
+            } else if version.latest.is_none() {
+                retry |= retry_row(ui, &format!("Couldn’t check for {name} updates."));
             }
+        }
+        if let Some(message) = &self.message {
+            retry |= retry_row(ui, message);
+        }
+        if self.updating() {
+            return;
+        }
+        if retry {
+            *self = Self::start(
+                self.root.clone(),
+                session.manual_client(&self.root),
+                session.downloads,
+            );
+            ui.ctx().request_repaint();
+        } else if let Some(version) = request {
+            if self.start_update(version).is_err() {
+                self.message = Some("Couldn’t start the update. Try again.".into());
+            }
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn finish(&mut self, app: App, result: Result<PathBuf>, session: &mut session::Session) {
+        self.versions.retain(|v| v.app != app);
+        match result {
+            Ok(path) => session.managed_updated(path),
             Err(e) => {
-                row.latest = None;
                 self.message = Some(if self.stop.load(Ordering::Relaxed) {
                     "Update cancelled.".into()
                 } else {
@@ -296,6 +259,38 @@ impl Check {
             }
         }
     }
+
+    #[cfg(test)]
+    pub fn mock_update() -> Self {
+        Self {
+            root: PathBuf::new(),
+            stop: Arc::new(AtomicBool::new(false)),
+            pending: None,
+            versions: vec![Version {
+                app: App::Managed,
+                installed: Some("0.1.1".into()),
+                latest: Some("0.1.2".into()),
+            }],
+            transfer: None,
+            message: None,
+        }
+    }
+}
+
+fn retry_row(ui: &mut Ui, message: &str) -> bool {
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), BUTTON_HEIGHT),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            let clicked = ui.button("Check again").clicked();
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(message).color(MUTED)).truncate())
+                    .on_hover_text(message);
+            });
+            clicked
+        },
+    )
+    .inner
 }
 
 impl Drop for Check {
@@ -307,6 +302,63 @@ impl Drop for Check {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn row_text(check: &mut Check) -> Vec<String> {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            check.draw_rows(ui, &mut session::Session::default());
+        });
+        output.textures_delta.clear();
+        output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn current_and_just_updated_clients_take_no_space_in_differences() {
+        let mut check = Check::mock_update();
+        check.versions.push(Version {
+            app: App::Local,
+            installed: Some("0.1.2".into()),
+            latest: Some("0.1.2".into()),
+        });
+        assert_eq!(check.difference_count(), 1);
+        let labels = row_text(&mut check);
+        assert!(labels.iter().any(|s| s == "Update"));
+        assert!(
+            !labels
+                .iter()
+                .any(|s| s == "Local MA Client" || s == "Applications")
+        );
+        check.finish(
+            App::Managed,
+            Ok("updated.exe".into()),
+            &mut session::Session::default(),
+        );
+        assert_eq!(check.difference_count(), 0);
+        assert!(row_text(&mut check).is_empty());
+    }
+
+    #[test]
+    fn manual_updates_and_failed_checks_do_not_offer_installation() {
+        let mut check = Check::mock_update();
+        check.versions[0].app = App::Local;
+        assert_eq!(check.difference_count(), 1);
+        let labels = row_text(&mut check);
+        assert!(labels.iter().any(|s| s == "Update manually"));
+        assert!(!labels.iter().any(|s| s == "Update"));
+        check.versions[0].latest = None;
+        assert_eq!(check.difference_count(), 0);
+        let labels = row_text(&mut check);
+        assert!(labels.iter().any(|s| s == "Check again"));
+        assert!(!labels.iter().any(|s| s == "Update"));
+    }
+
     #[test]
     fn only_managed_apps_with_a_verified_offer_have_an_update_button() {
         assert!(Version::observe(App::Managed, Ok(None)).is_none());

@@ -46,11 +46,10 @@ enum Batch {
 #[derive(Default, Debug, PartialEq, Eq)]
 struct Fallback {
     batches: HashSet<usize>,
-    bytes: u64,
 }
 
 impl Fallback {
-    fn new(batches: &[Batch], catalog: &[Entry], signed: bool) -> Result<Self> {
+    fn new(batches: &[Batch], catalog: &[Entry], signed: bool) -> Self {
         let mut fallback = Self::default();
         if signed && !batches.is_empty() {
             let exact: HashMap<_, _> = catalog.iter().map(|e| (&e.path, e)).collect();
@@ -64,16 +63,10 @@ impl Fallback {
                     .all(|e| exact.get(&e.path) == Some(&e))
                 {
                     fallback.batches.insert(i);
-                    for e in batch.entries() {
-                        fallback.bytes = fallback
-                            .bytes
-                            .checked_add(e.size)
-                            .context("Download size overflow")?;
-                    }
                 }
             }
         }
-        Ok(fallback)
+        fallback
     }
 
     fn use_alternative(
@@ -562,7 +555,7 @@ impl Preview {
             &batches,
             release.catalog().available(),
             matches!(bundle, Bundle::Signed(_)),
-        )?;
+        );
         let download_bytes = downloads
             .iter()
             .chain(&torrent_downloads)
@@ -614,8 +607,8 @@ impl Preview {
         self.download_bytes
     }
 
-    pub fn fallback_bytes(&self) -> Option<u64> {
-        (!self.fallback.batches.is_empty()).then_some(self.fallback.bytes)
+    pub fn has_fallback(&self) -> bool {
+        !self.fallback.batches.is_empty()
     }
 
     pub fn budgets(&self) -> &[VolumeBudget] {
@@ -676,7 +669,7 @@ impl Preview {
                         &self.batches,
                         release.catalog().available(),
                         matches!(self.bundle, Bundle::Signed(_))
-                    )?,
+                    ),
             "Reviewed download list changed"
         );
         let mut settings = self.settings;
@@ -925,16 +918,12 @@ mod tests {
         let jobs = batches(&approved, &approved.available)?;
         assert_eq!(jobs.len(), 3);
         assert!(
-            Fallback::new(&jobs, &approved.available, false)?
+            Fallback::new(&jobs, &approved.available, false)
                 .batches
                 .is_empty()
         );
-        let alternatives = Fallback::new(&jobs, &approved.available, true)?;
+        let alternatives = Fallback::new(&jobs, &approved.available, true);
         assert_eq!(alternatives.batches.len(), 3);
-        assert_eq!(
-            alternatives.bytes,
-            approved.available.iter().map(|e| e.size).sum::<u64>()
-        );
         let cancel = false.into();
         let ctl = Control {
             cancel: &cancel,
@@ -952,7 +941,7 @@ mod tests {
             let mut changed = approved.available.clone();
             let path = &jobs[i].entries()[0].path;
             changed.iter_mut().find(|e| &e.path == path).unwrap().size += 1;
-            let unavailable = Fallback::new(&jobs, &changed, true)?;
+            let unavailable = Fallback::new(&jobs, &changed, true);
             assert!(unavailable.use_alternative(i, offline(), &ctl).is_err());
         }
         cancel.store(true, Ordering::Relaxed);
@@ -1022,7 +1011,7 @@ mod tests {
             assert_eq!(cached[0].size(), 0);
             assert!(summary(&catalog, &cached)?.is_empty());
             assert!(
-                Fallback::new(&cached, cached[0].entries(), true)?
+                Fallback::new(&cached, cached[0].entries(), true)
                     .batches
                     .is_empty()
             );
@@ -1412,7 +1401,7 @@ mod tests {
         };
         let ctx = eframe::egui::Context::default();
         let mut rendered = ctx.run_ui(Default::default(), |ui| {
-            review.draw(ui, &report, &mut false, true, false);
+            review.draw(ui, &report, &mut false, true, false, None);
         });
         rendered.textures_delta.clear();
         assert!(rendered.shapes.iter().any(|s| matches!(&s.shape,
@@ -1436,14 +1425,14 @@ mod tests {
         // Simulate a reviewed publisher outage without issuing a request.
         // A single missing signed member disqualifies the entire ZIP.
         let complete = fresh.batches[0].entries().to_vec();
-        assert_eq!(fresh.fallback_bytes(), None);
+        assert!(!fresh.has_fallback());
         assert!(
-            Fallback::new(&fresh.batches, &complete[..1], true)?
+            Fallback::new(&fresh.batches, &complete[..1], true)
                 .batches
                 .is_empty()
         );
-        fresh.fallback = Fallback::new(&fresh.batches, &complete, true)?;
-        assert_eq!(fresh.fallback_bytes(), Some(35));
+        fresh.fallback = Fallback::new(&fresh.batches, &complete, true);
+        assert!(fresh.has_fallback());
         let (pending, done) = fresh.stage_publishers(&inventory, &ctl, &|_| {}, |_, _| {
             Err(anyhow::anyhow!(eq_install::pack_download::Unavailable))
         })?;
@@ -1457,8 +1446,23 @@ mod tests {
             crate::view::change_summary(ui, &fresh)
         });
         rendered.textures_delta.clear();
-        assert!(rendered.shapes.iter().any(|s| matches!(&s.shape,
-            eframe::egui::Shape::Text(t) if t.galley.text().contains("can use BitTorrent"))));
+        let labels = rendered
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                eframe::egui::Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        for label in ["Needed", "Available", "via HTTPS", "via BitTorrent"] {
+            assert!(labels.contains(&label), "{labels:?}");
+        }
+        assert!(labels.iter().any(|s| s.contains("can use BitTorrent")));
+        assert!(
+            !labels
+                .iter()
+                .any(|s| s.contains("Total download") || s.contains("extra)"))
+        );
 
         std::fs::write(game.join("classic.dat"), b"classic.dat")?;
         let only_pack = check()?;

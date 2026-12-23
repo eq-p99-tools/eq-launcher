@@ -1603,7 +1603,7 @@ impl Launcher {
             }
         });
         if let Some(check) = &mut self.versions {
-            check.draw(ui, &mut self.session);
+            check.poll(ui.ctx(), &mut self.session);
         }
         if !self.unfinished.is_empty() {
             ui.colored_label(GOLD,"An earlier repair or pack change was interrupted. Preview the remaining changes before playing.");
@@ -1666,8 +1666,16 @@ impl Launcher {
                     let Some(review) = &mut self.review else {
                         return;
                     };
-                    preview =
-                        review.draw(ui, report, &mut self.include_damaged, can_repair, switching);
+                    preview = review.draw(
+                        ui,
+                        report,
+                        &mut self.include_damaged,
+                        can_repair,
+                        switching,
+                        self.versions
+                            .as_mut()
+                            .map(|check| (check, &mut self.session)),
+                    );
                 });
             },
         );
