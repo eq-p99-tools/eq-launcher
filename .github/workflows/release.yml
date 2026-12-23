@@ -19,9 +19,9 @@ jobs:
     permissions:
       actions: read
       contents: read
-    uses: eq-p99-tools/release-workflows/.github/workflows/validate.yml@80630d9fb29ef6dbd5e07671381d6750ca4bf915
+    uses: eq-p99-tools/release-workflows/.github/workflows/validate.yml@10dfcc75448024f2adcfedbf1ed9370dcf6c4918
     with:
-      app: launcher
+      ci-workflow: ci.yml
 
   build:
     needs: source
@@ -144,7 +144,7 @@ jobs:
           $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
           if ($hash -cne $env:EXPECTED) { throw 'Unsigned executable changed' }
       - name: Sign the Windows executable
-        uses: eq-p99-tools/release-workflows/actions/sign-windows@80630d9fb29ef6dbd5e07671381d6750ca4bf915
+        uses: eq-p99-tools/release-workflows/actions/sign-windows@10dfcc75448024f2adcfedbf1ed9370dcf6c4918
         with:
           path: ${{ runner.temp }}/unsigned/eq-launcher.exe
         env:
@@ -247,7 +247,7 @@ jobs:
           mkdir -p "$PWD/out"
           bash tools/package_dmg.sh prepare "$arm/bin/eq-launcher" "$intel/bin/eq-launcher" "$RUNNER_TEMP/eq-volume"
       - name: Sign, notarize and staple the universal image
-        uses: eq-p99-tools/release-workflows/actions/sign-macos@80630d9fb29ef6dbd5e07671381d6750ca4bf915
+        uses: eq-p99-tools/release-workflows/actions/sign-macos@10dfcc75448024f2adcfedbf1ed9370dcf6c4918
         with:
           volume-directory: ${{ runner.temp }}/eq-volume
           app-path: ${{ runner.temp }}/eq-volume/EQ Launcher.app
@@ -286,7 +286,15 @@ jobs:
       actions: read
       id-token: write
       attestations: write
-    uses: eq-p99-tools/release-workflows/.github/workflows/draft.yml@80630d9fb29ef6dbd5e07671381d6750ca4bf915
+    uses: eq-p99-tools/release-workflows/.github/workflows/draft.yml@10dfcc75448024f2adcfedbf1ed9370dcf6c4918
     with:
-      app: launcher
-      include-macos: ${{ vars.ENABLE_MACOS == 'true' }}
+      title: EQ Launcher {tag}
+      ci-workflow: ci.yml
+      artifacts: package-*
+      executable: eq-launcher.exe
+      source-commit-file: true
+      verify-guide: .github/RELEASE.md
+      files: |
+        eq-launcher-{tag}-windows-x64.zip
+        eq-launcher-{tag}-linux-x64.AppImage
+        ${{ vars.ENABLE_MACOS == 'true' && 'eq-launcher-{tag}-macos-universal.dmg' || '' }}
