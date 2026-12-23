@@ -11,6 +11,7 @@ import re
 import stat
 import tempfile
 import shutil
+import warnings
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -19,8 +20,8 @@ TORRENT = "eq-repair.torrent"
 PIECE = 256 * 1024
 LIMIT = 16 * 1024 * 1024
 ASSETS = set("s3d eqg wld dat dds tga bmp png jpg wav mp3 xmi eff lit zon ter mod lay emt".split())
-# Deliberately narrower than local repair. No generic TXT or XML files.
-TEXT_ASSETS = {"spells_us.txt", "eqstr_us.txt", "dbstr_us.txt"}
+RESERVED = {"account", "accounts", "config", "credential", "credentials", "eqclient",
+            "eqhost", "eqhosts", "eqlog", "password", "passwords", "setting", "settings"}
 PRIVATE = re.compile(
     r"^(?:accounts?|backups?|cache|characters?|config|credentials?|eqclient|eqhost|"
     r"eqlog|launcher|logs?|passwords?|players?|private|profiles?|saved|screenshots?|"
@@ -119,16 +120,18 @@ def safe_path(path):
             and path.count("/") < 32, "Expected a short portable ASCII path")
     lower = path.lower()
     parts = lower.split("/")
-    rustle_texture = lower in {"uifiles/rustle2/player_window.tga",
-                               "uifiles/rustle2.4k/player_window.tga"}
     for part in parts:
         stem = part.partition(".")[0].rstrip(" ")
         require(0 < len(part) <= 255 and not part.startswith(".")
                 and not part.endswith((" ", ".")) and not DEVICE.fullmatch(stem)
                 and all(" " <= c <= "~" and c not in '<>:"\\|?*~' for c in part),
                 f"Unsafe asset path: {path!r}")
-        require((not PRIVATE.match(part) or rustle_texture) and part != "titanium.stock",
-                "Private path refused")
+        require(stem not in RESERVED
+                and part not in {"logs", "screenshots", "userdata", "titanium.stock"},
+                "Reserved path refused")
+    require(lower != "login-servers.txt" and not (lower.startswith("eqlog_")
+                                                 and lower.endswith(".txt")),
+            "Reserved path refused")
     suffix = Path(lower).suffix[1:]
     if parts[0] == "maps":
         named = (len(parts) == 4 and parts[1] == "packs"
@@ -145,9 +148,7 @@ def safe_path(path):
                 and re.fullmatch(r"[a-z0-9][a-z0-9_.-]*", parts[2])
                 and suffix in {"dds", "png", "bmp", "s3d"}, "Invalid graphics pack asset")
         return "skin"
-    if re.fullmatch(r"[a-z0-9]+_(chr|assets|environmentemitters)\.txt", lower):
-        return "required"
-    require(suffix in ASSETS or lower in TEXT_ASSETS, f"Unsupported asset: {path}")
+    require(suffix in ASSETS or (suffix == "txt" and len(parts) == 1), f"Unsupported asset: {path}")
     return "required"
 
 
@@ -167,6 +168,13 @@ def select(doc, paths):
     for path in paths:
         kind = safe_path(path)
         key = path.lower()
+        # A name alone cannot distinguish player_window.tga from private data.
+        # Flag possible mistakes for review before signing the exact inventory.
+        if (any(PRIVATE.match(part) for part in key.split("/"))
+                or (kind == "required" and key.endswith(".txt")
+                    and not key.endswith(("_chr.txt", "_assets.txt", "_environmentemitters.txt")))):
+            warnings.warn(f"Review this asset for private information before signing: {path}",
+                          stacklevel=2)
         require(key not in wanted, "Duplicate or case-aliased path")
         wanted[key] = (path, kind)
         for i, char in enumerate(path):

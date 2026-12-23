@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    Titanium now uses the complete graphics pack wherever a stock original
+    is available. When you select Project 1999, its files take priority
+    over the pack during verification, installation and repair.

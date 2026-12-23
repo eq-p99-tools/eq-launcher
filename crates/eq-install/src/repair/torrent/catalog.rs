@@ -344,43 +344,39 @@ mod tests {
             ("graphics/packs/pack/payload.exe", Kind::Skin),
             ("graphics/pack/file.dds", Kind::Skin),
             ("uifiles/test/settings.xml", Kind::Skin),
-            ("uifiles/rustle2/player_settings.tga", Kind::Skin),
-            ("uifiles/rustle2/player_window.xml", Kind::Skin),
-            ("uifiles/other/player_window.tga", Kind::Skin),
+            ("uifiles/other/credentials.xml", Kind::Skin),
             ("uifiles/custom.xml", Kind::Skin),
             ("uifiles/custom/payload.dll", Kind::Skin),
             ("Titanium.stock/data.s3d", Kind::Required),
             ("private/password.dat", Kind::Required),
             ("eqhost.txt", Kind::Required),
+            ("eqhosts.txt", Kind::Required),
+            ("login-servers.txt", Kind::Required),
+            ("eqlog_example_blue.txt", Kind::Required),
+            ("settings.txt", Kind::Required),
+            ("logs/test_chr.txt", Kind::Required),
+            ("abc/zone_chr.txt", Kind::Required),
             ("custom.xml", Kind::Required),
         ] {
             assert!(!eligible(&asset(path, kind)), "{path}");
         }
-        assert!(eligible(&asset("spells_us.txt", Kind::Required)));
         for path in [
             "uifiles/rustle2/player_window.tga",
             "uifiles/rustle2.4k/player_window.tga",
+            "uifiles/other/player_window.tga",
+            "uifiles/other/player_window.xml",
         ] {
             assert!(eligible(&asset(path, Kind::Skin)));
         }
-        assert!(!eligible(&asset(
-            "uifiles/rustle2.4k/player_data.xml",
-            Kind::Skin
-        )));
         for path in [
             "bazaar_EnvironmentEmitters.txt",
             "acrylia_chr.txt",
             "bazaar_assets.txt",
+            "spells_us.txt",
+            "new_game_data.txt",
+            "user_assets.txt",
         ] {
             assert!(eligible(&asset(path, Kind::Required)));
-        }
-        for path in [
-            "notes.txt",
-            "logs/test_chr.txt",
-            "user_assets.txt",
-            "abc/zone_chr.txt",
-        ] {
-            assert!(!eligible(&asset(path, Kind::Required)));
         }
         assert!(eligible(&asset("Graphics/Packs/HD/demo.DDS", Kind::Skin)));
     }

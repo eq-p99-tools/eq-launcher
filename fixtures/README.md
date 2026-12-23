@@ -249,8 +249,9 @@ layers retain their metadata.
   A reviewed top-level *publisher_domains* array may add up to 64 exact
   lowercase public DNS names for landing pages only. Wildcards, IP
   addresses and local hostnames are invalid.
-* Each component allows up to 16 distinct archive URLs. Direct ZIPs must
-  end in .zip on www.eqmaps.info or www.eqinterface.com, or use
+* Each component allows up to 16 distinct archive URLs. The signed manifest
+  may point to a direct .zip URL without a query on any public HTTPS host.
+  GitHub archives can also use
   https://codeload.github.com/OWNER/REPO/zip/FULL_COMMIT with 40 lowercase
   hex digits. Google Drive ZIPs use the exact download form
   `https://drive.usercontent.google.com/download?id=FILE_ID&export=download&confirm=t`.
@@ -271,7 +272,7 @@ layers retain their metadata.
   or `uifiles/FOLDER` directory. HTTPS repair skips files with more than
   one matching archive. Only files listed for that component qualify. Stock
   UI replacements, executables and settings are excluded.
-* Downloads use approved HTTPS hosts and reject redirects. The launcher
+* Pack downloads reject local and private addresses and redirects. The launcher
   verifies the archive before extraction and checks selected files against
   their manifest sizes and SHA-256 values before installation.
   URL syntax checks alone cannot establish the identity of a publisher.

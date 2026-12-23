@@ -8,10 +8,6 @@ use std::fs;
 #[cfg(test)]
 mod tests;
 
-// These archives distinguish the Titanium and server profiles even though
-// neither pack is allowed to replace them. Include them on restore as well.
-const PROTECTED: [&str; 3] = ["gequip.s3d", "global4_chr.s3d", "growthplane_chr.s3d"];
-
 #[derive(Clone, Debug)]
 pub(super) struct Selection {
     data: Release,
@@ -25,72 +21,34 @@ struct Archive {
     stock: Entry,
 }
 
-fn protected_entries(bytes: &[u8], profile: &str) -> Result<Vec<Entry>> {
-    let owner = if profile == "titanium-graphics" {
-        "graphics-stock"
-    } else {
-        profile
-            .strip_suffix("-graphics")
-            .filter(|id| id.starts_with("p99-v"))
-            .context("Unrecognized original-client graphics profile")?
-    };
-    let stock = manifest::resolve(bytes, profile, &[])?;
-    PROTECTED
-        .into_iter()
-        .map(|path| {
-            stock
-                .files
-                .iter()
-                .find(|e| e.path == path && e.kind == Kind::Required && e.component == owner)
-                .cloned()
-                .with_context(|| format!("Missing signed {profile} original for {path}"))
-        })
-        .collect()
+fn installed_layer(root: &Root) -> Result<Option<String>> {
+    use crate::titanium::{self, profile::Profile};
+    if let Some(bytes) = titanium::read_inventory(&root.path)?
+        && let Profile::Project1999(version) = titanium::profile::inspect(&bytes)?
+    {
+        return Ok(Some(format!("p99-v{version}")));
+    }
+    Ok(None)
 }
 
-fn check_receipt(root: &Root, profile: &str) -> Result<()> {
-    use crate::titanium::{self, profile::Profile};
-    if let Some(bytes) = titanium::read_inventory(&root.path)? {
-        let expected = match titanium::profile::inspect(&bytes)? {
-            Profile::Stock => "titanium-graphics".to_owned(),
-            Profile::Project1999(version) => format!("p99-v{version}-graphics"),
-        };
+// Existing managed server files remain protected even when they are
+// outside this review. A stock receipt does not veto adding a server.
+fn check_receipt(root: &Root, bytes: &[u8], profile: &str) -> Result<()> {
+    if let Some(id) = installed_layer(root)? {
         ensure!(
-            profile == expected,
-            "Installed server files disagree with the Titanium inventory. Verify this installation."
+            manifest::graphics_profile(bytes, Some(&id))? == profile,
+            "Installed server files changed. Verify this installation."
         );
     }
     Ok(())
 }
 
-fn detect(root: &Root, manifest: &[u8], control: &Control<'_>) -> Result<String> {
-    let mut actual = Vec::new();
-    for name in PROTECTED {
-        size(root, &journal::internal(name))?
-            .with_context(|| format!("Missing graphics profile file {name}"))?;
-        let path = root.path.join(name);
-        single_link(&path)?;
-        actual.push(fingerprint(&path, control)?);
-    }
-    let mut found = None;
-    for profile in manifest::profiles(manifest)? {
-        if !profile.ends_with("-graphics") || !manifest::single_graphics(manifest, &profile)? {
-            continue;
-        }
-        if protected_entries(manifest, &profile)?
-            .iter()
-            .zip(&actual)
-            .all(|(entry, file)| entry.size == file.size && entry.sha256 == file.sha256)
-        {
-            ensure!(found.is_none(), "Ambiguous graphics profile");
-            found = Some(profile);
-        }
-    }
-    let id = found.context(
-        "Cannot verify the installed Titanium or P99 graphics. Verify files before continuing.",
-    )?;
-    check_receipt(root, &id)?;
-    Ok(id)
+fn detect(root: &Root, bytes: &[u8], control: &Control<'_>) -> Result<String> {
+    let server = match installed_layer(root)? {
+        Some(id) => Some(id),
+        None => manifest::detect::installed_server(root, bytes, control)?,
+    };
+    manifest::graphics_profile(bytes, server.as_deref())
 }
 
 pub(super) fn single_link(path: &Path) -> Result<()> {
@@ -204,7 +162,7 @@ pub fn preview_install(
 }
 
 /// Accept named graphics cache replacements only from the reviewed repair.
-/// Root textures and protected files must remain independent of its writes.
+/// Root texture switches must remain independent of its writes.
 pub fn preview_changes(
     target: &Path,
     data: &Release,
@@ -236,7 +194,16 @@ fn pack_plan(
 ) -> Result<(Plan, String, Vec<Archive>)> {
     check_cancel(control)?;
     let root = Root::open(target)?;
-    let profile = detect(&root, bytes, control)?;
+    let profile = match downloads {
+        Downloads::Reviewed(plan) => {
+            let installed = installed_layer(&root)?;
+            let server = plan.server_component.as_deref().or(installed.as_deref());
+            let profile = manifest::graphics_profile(bytes, server)?;
+            check_receipt(&root, bytes, &profile)?;
+            profile
+        }
+        Downloads::Missing(_) => detect(&root, bytes, control)?,
+    };
     let mut extras = Vec::new();
     let mut pending = BTreeMap::new();
     if let Some(id) = pack {
@@ -357,7 +324,7 @@ fn preview_detected(
         .map(|s| s.stock.path.as_str())
         .collect::<HashSet<_>>();
     let mut selected_pack = None;
-    let mut archives = Vec::with_capacity(changes.len() + PROTECTED.len());
+    let mut archives = Vec::with_capacity(changes.len());
     for change in changes {
         let path = change.original.path.as_str();
         ensure!(
@@ -366,10 +333,6 @@ fn preview_detected(
                 && path.ends_with(".s3d")
                 && !path.contains('/'),
             "Expected a canonical graphics archive path"
-        );
-        ensure!(
-            !PROTECTED.contains(&path),
-            "A graphics pack overlaps server files"
         );
         single_link(&plan.target.path.join(path))?;
         if change.desired != change.original {
@@ -387,12 +350,6 @@ fn preview_detected(
         archives.push(Archive {
             stock: change.original,
             desired: change.desired,
-        });
-    }
-    for stock in protected_entries(bytes, profile)? {
-        archives.push(Archive {
-            desired: stock.clone(),
-            stock,
         });
     }
     Ok((plan, archives))
@@ -463,17 +420,13 @@ impl Selection {
 
     pub(super) fn preflight(&self, target: &Root, control: &Control<'_>) -> Result<()> {
         self.data.recheck(control)?;
-        ensure!(
-            detect(target, self.data.manifest(), control)? == self.profile,
-            "Installed graphics profile changed since preview"
-        );
-        Ok(())
+        check_receipt(target, self.data.manifest(), &self.profile)
     }
 
     pub(super) fn verify(&self, plan: &Plan, control: &Control<'_>) -> Result<()> {
         verify_files(&plan.target, &self.archives, plan.switches.len(), control)?;
         single_link(&plan.target.path.join(CACHE).join("switch.lock"))?;
         self.data.recheck(control)?;
-        check_receipt(&plan.target, &self.profile)
+        check_receipt(&plan.target, self.data.manifest(), &self.profile)
     }
 }

@@ -2,6 +2,7 @@ use super::*;
 use crate::trust::sha256;
 use serde_json::json;
 
+const PATCH: [&str; 3] = ["helmet.s3d", "world.s3d", "other.s3d"];
 const STOCK: &str = "titanium-graphics";
 const SERVER: &str = "p99-v62-graphics";
 
@@ -25,7 +26,7 @@ fn fixture() -> Result<Vec<u8>> {
         file("a.s3d", "legacy-bright", b"bbb"),
         file("z.s3d", "legacy-dark", b"ddd"),
     ];
-    for path in PROTECTED {
+    for path in PATCH {
         files.push(file(path, "graphics-stock", b"old"));
         files.push(file(path, "p99-v62", b"new"));
     }
@@ -48,7 +49,7 @@ fn fixture() -> Result<Vec<u8>> {
 fn setup(profile: &str) -> Result<(tempfile::TempDir, Root, Vec<u8>)> {
     let directory = tempfile::tempdir()?;
     let root = Root::open(directory.path())?;
-    for name in PROTECTED {
+    for name in PATCH {
         fs::write(
             root.path.join(name),
             if profile == SERVER { b"new" } else { b"old" },
@@ -76,7 +77,7 @@ fn both_profiles_switch_and_restore_without_metadata_repairs() -> Result<()> {
         let bright = ["legacy-bright".to_string()];
         let (plan, archives) = preview(&bright)?;
         assert_eq!(plan.changes().len(), 1);
-        assert_eq!(archives.len(), 5);
+        assert_eq!(archives.len(), 2);
         assert!(!cache.exists());
         assert_eq!(apply(&plan, &control())?, 1);
         verify_files(&root, &archives, 0, &control())?;
@@ -100,16 +101,16 @@ fn both_profiles_switch_and_restore_without_metadata_repairs() -> Result<()> {
 }
 
 #[test]
-fn reject_wrong_profile_or_mixed_server_archives() -> Result<()> {
+fn standalone_preview_uses_whole_layer_and_leaves_unrelated_edits_alone() -> Result<()> {
     let (_dir, root, manifest) = setup(SERVER)?;
     let preview = |profile| preview_profile(&root.path, None, &manifest, profile, &[], &control());
     assert!(preview(STOCK).is_err());
     let (_, archives) = preview(SERVER)?;
     fs::create_dir(root.path.join(CACHE))?;
-    fs::write(root.path.join(PROTECTED[2]), b"old")?;
+    fs::write(root.path.join(PATCH[2]), b"old")?;
     assert!(preview(SERVER).is_err());
-    assert!(preview(STOCK).is_err());
-    assert!(verify_files(&root, &archives, 0, &control()).is_err());
+    preview(STOCK)?;
+    verify_files(&root, &archives, 0, &control())?;
     Ok(())
 }
 
@@ -286,6 +287,80 @@ fn combined_review_defers_only_exact_signed_downloads_and_checks_targets_before_
 }
 
 #[test]
+fn reviewed_server_wins_even_when_its_files_are_missing_or_modified() -> Result<()> {
+    let (_dir, root, manifest) = setup(STOCK)?;
+    let mut doc: serde_json::Value = serde_json::from_slice(&manifest)?;
+    let source = Entry {
+        path: format!("graphics/packs/bright/{}", PATCH[0]),
+        component: "bright".into(),
+        kind: Kind::Skin,
+        size: 7,
+        sha256: sha256(b"texture"),
+    };
+    doc["components"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"bright","graphics":true}));
+    doc["files"].as_array_mut().unwrap().push(json!(source));
+    fs::write(root.path.join(&source.path), b"texture")?;
+    let bytes = serde_json::to_vec(&doc)?;
+    let path = root.path.join(PATCH[0]);
+    let switch = |pack| {
+        pack_plan(
+            &root.path,
+            &bytes,
+            pack,
+            Downloads::Missing(&[]),
+            &control(),
+        )
+    };
+    let (plan, _, _) = switch(Some("bright"))?;
+    assert_eq!(apply(&plan, &control())?, 2);
+    assert_eq!(fs::read(&path)?, b"texture");
+    let (restore, _, _) = switch(None)?;
+    assert_eq!(apply(&restore, &control())?, 2);
+    assert_eq!(fs::read(&path)?, b"old");
+
+    let stage = tempfile::tempdir()?;
+    fs::remove_file(&path)?;
+    let mut selected = manifest::resolve(&bytes, SERVER, &[])?;
+    selected.files.retain(|entry| entry.component == "p99-v62");
+    let review = || {
+        torrent::preview_current(
+            &root.path,
+            stage.path(),
+            &selected,
+            &selected.files,
+            &control(),
+            None,
+            torrent::UpdateOptions {
+                signed: None,
+                previous: &[],
+                include_damaged: false,
+            },
+        )
+    };
+    for missing in [true, false] {
+        if !missing {
+            fs::write(&path, b"custom")?;
+        }
+        let repair = review()?;
+        assert_eq!(repair.additions().len(), usize::from(missing));
+        let (plan, profile, archives) = pack_plan(
+            &root.path,
+            &bytes,
+            Some("bright"),
+            Downloads::Reviewed(&repair),
+            &control(),
+        )?;
+        assert_eq!(profile, SERVER);
+        assert_eq!(plan.changes().len(), 1);
+        assert!(archives.iter().all(|a| a.stock.path != PATCH[0]));
+    }
+    Ok(())
+}
+
+#[test]
 fn automatic_pack_switch_uses_installed_cache_and_restores_both_profiles() -> Result<()> {
     for profile in [STOCK, SERVER] {
         let (_dir, root, manifest) = setup(profile)?;
@@ -322,7 +397,7 @@ fn automatic_pack_switch_uses_installed_cache_and_restores_both_profiles() -> Re
 }
 
 #[test]
-fn automatic_pack_switch_refuses_unknown_missing_or_mixed_inputs() -> Result<()> {
+fn automatic_pack_switch_refuses_unknown_or_missing_packs() -> Result<()> {
     let (_dir, root, manifest) = setup(SERVER)?;
     let preview = |pack| {
         pack_plan(
@@ -336,9 +411,9 @@ fn automatic_pack_switch_refuses_unknown_missing_or_mixed_inputs() -> Result<()>
     for id in ["../bright", "legacy-bright", "unknown", "dark"] {
         assert!(preview(Some(id)).is_err(), "{id}");
     }
-    fs::write(root.path.join(PROTECTED[0]), b"old")?;
-    assert!(preview(Some("bright")).is_err());
-    assert!(preview(None).is_err());
+    fs::write(root.path.join(PATCH[0]), b"old")?;
+    assert_eq!(preview(Some("bright"))?.1, STOCK);
+    assert_eq!(preview(None)?.1, STOCK);
     assert!(!root.path.join(CACHE).exists());
     assert_eq!(fs::read(root.path.join("a.s3d"))?, b"aaa");
     Ok(())

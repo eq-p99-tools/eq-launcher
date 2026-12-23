@@ -71,8 +71,11 @@ pub struct Plan {
     parent: PathBuf,
     approved: Selection,
     matched_components: HashSet<String>,
+    // Keep the selected layer even when all its files already match and
+    // there is nothing from this layer in the download queue.
+    pub(super) server_component: Option<String>,
     replacements: Vec<Entry>,
-    graphics: HashSet<String>,
+    signed_paths: HashSet<String>,
     before: HashMap<String, Fingerprint>,
     backup_bytes: u64,
     bytes: u64,
@@ -369,8 +372,8 @@ fn validate(files: &[Entry], mut cancelled: impl FnMut() -> Result<()>) -> Resul
     Ok(())
 }
 
-// Match the private publisher's data-only policy. Paths are also checked
-// for portability and ambiguity before use. Kind must match on both sides.
+// Bound the kinds of data the catalog can describe. The publisher reviews
+// suspicious names. The launcher checks the exact catalog path and bytes.
 pub(crate) fn eligible(file: &Entry) -> bool {
     if file.path.len() > 4096 || super::protected(&file.path) {
         return false;
@@ -379,47 +382,22 @@ pub(crate) fn eligible(file: &Entry) -> bool {
     let parts: Vec<_> = path.split('/').collect();
     if parts.len() > 32
         || parts.iter().any(|part| {
-            if matches!(
-                path.as_str(),
-                "uifiles/rustle2/player_window.tga" | "uifiles/rustle2.4k/player_window.tga"
-            ) {
-                return false;
-            }
-            let prefix = part.split(['.', '_', ' ', '-']).next().unwrap_or_default();
             *part == "titanium.stock"
                 || matches!(
-                    prefix,
+                    part.split('.').next().unwrap_or_default(),
                     "account"
                         | "accounts"
-                        | "backup"
-                        | "backups"
-                        | "cache"
-                        | "character"
-                        | "characters"
                         | "config"
                         | "credential"
                         | "credentials"
                         | "eqclient"
                         | "eqhost"
+                        | "eqhosts"
                         | "eqlog"
-                        | "launcher"
-                        | "log"
-                        | "logs"
                         | "password"
                         | "passwords"
-                        | "player"
-                        | "players"
-                        | "private"
-                        | "profile"
-                        | "profiles"
-                        | "saved"
-                        | "screenshot"
-                        | "screenshots"
                         | "setting"
                         | "settings"
-                        | "userdata"
-                        | "user"
-                        | "users"
                 )
         })
     {
@@ -447,21 +425,7 @@ pub(crate) fn eligible(file: &Entry) -> bool {
                 && crate::packs::validate_pack_id(id).is_ok()
         }
         (["maps" | "uifiles" | "graphics", ..], _) => false,
-        (_, Kind::Required) => {
-            let zone_descriptor = ["_chr.txt", "_assets.txt", "_environmentemitters.txt"]
-                .iter()
-                .any(|suffix| {
-                    path.strip_suffix(suffix).is_some_and(|zone| {
-                        !zone.is_empty() && zone.bytes().all(|b| b.is_ascii_alphanumeric())
-                    })
-                });
-            zone_descriptor
-                || !matches!(ext, "txt" | "xml")
-                || matches!(
-                    path.as_str(),
-                    "spells_us.txt" | "eqstr_us.txt" | "dbstr_us.txt"
-                )
-        }
+        (_, Kind::Required) => ext != "xml" && (ext != "txt" || parts.len() == 1),
         _ => false,
     }
 }
@@ -596,10 +560,10 @@ pub fn preview_combined(
     config: Option<&Path>,
     options: UpdateOptions<'_>,
 ) -> Result<Plan> {
-    let graphics = match options.signed {
+    let signed_paths = match options.signed {
         Some(release) if options.include_damaged => {
             release.recheck(control)?;
-            Some(graphics_paths(release.catalog(), sources.torrents)?)
+            Some(signed_replacements(release.catalog(), sources.torrents)?)
         }
         _ => None,
     };
@@ -625,26 +589,31 @@ pub fn preview_combined(
         Replacements {
             damaged: options.include_damaged,
             packs: Some(&packs),
-            graphics: graphics.as_ref(),
+            signed_paths: signed_paths.as_ref(),
         },
     )
 }
 
 pub struct UpdateOptions<'a> {
-    /// Required to replace unknown edits to graphics. A previous pack
+    /// Required to replace unknown edits to graphics or arbitrary root text. A previous pack
     /// fingerprint or caller-supplied inventory cannot grant this permission.
     pub signed: Option<&'a crate::trust::data::Release>,
     pub previous: &'a [Entry],
     pub include_damaged: bool,
 }
 
-/// Only native graphics packs and their top-level stock counterparts can
-/// opt into this repair. The regular plan still checks every selected size,
-/// digest and kind against the same catalog before requesting any bytes.
 /// A hint for the scan screen only. The repair preview must still check
 /// the authenticated catalog, installed bytes, user rules and managed files.
 pub fn can_offer_replacement(file: &Entry, signed: bool) -> bool {
-    eligible(file) && (super::replaceable(file) || (signed && graphics_source(file).is_some()))
+    eligible(file)
+        && (super::replaceable(file)
+            || (signed && (graphics_source(file).is_some() || root_text(file))))
+}
+
+pub(super) fn root_text(file: &Entry) -> bool {
+    file.kind == Kind::Required
+        && !file.path.contains('/')
+        && file.path.to_ascii_lowercase().ends_with(".txt")
 }
 
 fn graphics_source(file: &Entry) -> Option<&str> {
@@ -653,14 +622,16 @@ fn graphics_source(file: &Entry) -> Option<&str> {
         .then_some(relative)
 }
 
-pub(super) fn graphics_paths(signed: &[u8], available: &[Entry]) -> Result<HashSet<String>> {
+pub(super) fn signed_replacements(signed: &[u8], available: &[Entry]) -> Result<HashSet<String>> {
     ensure!(
         catalog::parse(signed)?.available() == available,
         "Repair inventory differs from the signed catalog"
     );
     let mut paths = HashSet::new();
     for file in available {
-        if let Some(relative) = graphics_source(file) {
+        if root_text(file) {
+            paths.insert(file.path.clone());
+        } else if let Some(relative) = graphics_source(file) {
             paths.insert(file.path.clone());
             if !relative.contains('/') {
                 paths.insert(relative.to_owned());
@@ -714,7 +685,7 @@ pub(super) fn preview_impl(
     // Recognize active variants even on installations predating backups.
     // When signed repair can replace managed textures, also protect previous
     // signed versions that may still be active on the root.
-    let history = replace.packs.filter(|_| replace.graphics.is_some());
+    let history = replace.packs.filter(|_| replace.signed_paths.is_some());
     let textures: HashSet<_> = sources
         .torrents
         .iter()
@@ -740,7 +711,7 @@ pub(super) fn preview_impl(
         .filter(|scan| scan.root.identity == target.identity && scan.revision == selected.revision);
     let protect_maps = selected.files.iter().any(loose_map) && !stock_maps_available(&target.path);
     let mut replacements = Vec::new();
-    let mut graphics = HashSet::new();
+    let mut signed_paths = HashSet::new();
     let mut before = HashMap::new();
     let mut backup_bytes = 0u64;
     let excluded: HashSet<_> = selected
@@ -778,6 +749,9 @@ pub(super) fn preview_impl(
             }
             Action::Add
                 if file.kind == Kind::Required
+                    // A selected server replacement wins even when an older
+                    // graphics pack is still installed at its destination.
+                    && !crate::manifest::p99_version(&file.component)
                     && previous.as_ref().is_some_and(|actual| {
                         textures.contains(&(
                             file.path.to_ascii_lowercase(),
@@ -808,10 +782,10 @@ pub(super) fn preview_impl(
                 bytes = bytes.checked_add(file.size).context("plan size overflow")?;
                 if let Some(original) = previous {
                     if replace
-                        .graphics
+                        .signed_paths
                         .is_some_and(|paths| paths.contains(&file.path))
                     {
-                        graphics.insert(file.path.clone());
+                        signed_paths.insert(file.path.clone());
                     }
                     backup_bytes = backup_bytes
                         .checked_add(original.size)
@@ -841,6 +815,11 @@ pub(super) fn preview_impl(
         base,
         parent,
         matched_components,
+        server_component: selected
+            .files
+            .iter()
+            .find(|e| crate::manifest::p99_version(&e.component))
+            .map(|e| e.component.clone()),
         approved: Selection {
             revision: selected.revision.clone(),
             generation: selected.generation.clone(),
@@ -850,7 +829,7 @@ pub(super) fn preview_impl(
         bytes,
         before,
         replacements,
-        graphics,
+        signed_paths,
         backup_bytes,
         kept_modified,
         unresolved,
@@ -897,7 +876,7 @@ pub fn staged(plan: &Plan, staged_root: &Path, control: &Control<'_>) -> Result<
         Replacements {
             damaged: !plan.before.is_empty(),
             packs: Some(&approved),
-            graphics: Some(&plan.graphics),
+            signed_paths: Some(&plan.signed_paths),
         },
     )?;
     // A same-length edit, or an addition becoming a replacement, changes

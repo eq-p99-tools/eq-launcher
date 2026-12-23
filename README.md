@@ -355,11 +355,12 @@ Cancelling during the copy keeps files already added.
 
 ### GitHub file lists
 
-For a managed Project 1999 installation, the server files take priority
-over stock and graphics packs at the same path. A pack may keep its own
-copy in its separate folder. Scans expect the server version, and ordinary
-repair and graphics restoration leave that version in place. If a server
-file is missing or damaged, a conflicting stock copy cannot repair it.
+When two layers supply the same file, the selected Project 1999 version
+wins, followed by the selected pack, then stock Titanium. Detection checks
+only the files still visible in a pack after applying the server layer.
+MA's separate pack folders retain their full contents. Switching or restoring
+Titanium graphics leaves server files alone. A missing or modified server
+file can only be repaired with the server version after review.
 
 The launcher fetches the [stable index and signature](https://github.com/eq-p99-tools/eq-launcher-data/tree/main/stable)
 on startup and before planning pack scans, downloads and torrent repairs.

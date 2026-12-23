@@ -183,8 +183,10 @@ pub fn validate_graphics_url(raw: &str) -> Result<()> {
 fn archive(a: &Archive) -> Result<()> {
     let url = https(&a.url)?;
     let path = url.path();
-    let approved = match (url.domain().unwrap(), url.query()) {
-        ("www.eqmaps.info" | "www.eqinterface.com", None) => path.ends_with(".zip"),
+    // The signed manifest chooses the host. Only the extensionless endpoints
+    // need special syntax, including the public Drive query format.
+    let direct = match (url.domain().unwrap(), url.query()) {
+        (_, None) if path.to_ascii_lowercase().ends_with(".zip") => true,
         ("drive.usercontent.google.com", Some(query)) if path == "/download" => {
             drive_download(query)
         }
@@ -197,7 +199,7 @@ fn archive(a: &Archive) -> Result<()> {
         }
         _ => false,
     };
-    ensure!(approved, "Expected a direct approved ZIP source");
+    ensure!(direct, "Expected a direct HTTPS ZIP source");
     ensure!(
         hex(&a.sha256, 64) && (1..=8u64 << 30).contains(&a.size),
         "Invalid publisher ZIP pin"
@@ -505,6 +507,19 @@ mod tests {
     }
 
     #[test]
+    fn archive_hosts_are_independent_of_landing_pages() -> Result<()> {
+        let mut doc = fixture();
+        let url = "https://assets.example.org/downloads/pack.zip";
+        publisher(&mut doc)["archives"][0]["url"] = url.into();
+        let archive = &parse(&doc)?.archives[0];
+        assert_eq!(archive.url, url);
+        archive.validate()?;
+        publisher(&mut doc)["page"] = "https://assets.example.org/downloads/".into();
+        assert!(parse(&doc).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn unselected_sources_cannot_smuggle_urls_paths_or_unpinned_files() {
         let original = fixture();
         let rejects = |doc: &Value| {
@@ -521,7 +536,11 @@ mod tests {
             "https://www.eqinterface.com/a/../b.zip",
             "https://www.eqinterface.com/%2e%2e/a.zip",
             "https://www.eqinterface.com/update.exe",
-            "https://www.eqinterface.com.evil.org/file.zip",
+            "https://localhost/test.zip",
+            "https://files.local/test.zip",
+            "https://files.internal/test.zip",
+            "https://files.home.arpa/test.zip",
+            "https://[::1]/test.zip",
             "https://127.0.0.1/test.zip",
             "file:///example.zip",
             "javascript:alert(1)",

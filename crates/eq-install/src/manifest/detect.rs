@@ -241,6 +241,52 @@ fn detected(files: &[Entry], matches: impl Fn(&Entry) -> bool) -> bool {
         && files.iter().filter(|e| matches(e)).count() >= files.len() - allowed_misses(files)
 }
 
+// Standalone previews lack a reviewed selection. Use the same threshold
+// and whole-layer comparison as the Files & packs scan.
+fn matches_layer(
+    root: &Root,
+    doc: &Manifest,
+    files: &[Entry],
+    control: &Control<'_>,
+) -> Result<bool> {
+    if !plausible(root, files, control)? {
+        return Ok(false);
+    }
+    let observed = observe(&root.path, doc, files.iter(), control)?;
+    Ok(detected(files, |f| {
+        observed
+            .get(&key(&f.path))
+            .is_some_and(|a| a.size == f.size && a.sha256 == f.sha256)
+    }))
+}
+
+pub(crate) fn installed_server(
+    root: &Root,
+    json: &[u8],
+    control: &Control<'_>,
+) -> Result<Option<String>> {
+    let doc = Manifest::parse(json)?;
+    let mut found = None;
+    for id in doc
+        .profiles
+        .iter()
+        .filter_map(super::Profile::p99_component)
+        .collect::<BTreeSet<_>>()
+    {
+        let files: Vec<_> = doc
+            .files
+            .iter()
+            .filter(|e| e.component == id)
+            .cloned()
+            .collect();
+        if matches_layer(root, &doc, &files, control)? {
+            ensure!(found.is_none(), "Multiple installed server layers");
+            found = Some(id.to_owned());
+        }
+    }
+    Ok(found)
+}
+
 /// Read the receipt after a switch, even when the folder is shared with MA.
 /// It can name a signed projection for inspection and prevent stock repairs.
 /// It cannot supply paths, hashes or permission to install replacements.
@@ -319,8 +365,25 @@ pub fn packs(
     let root = Root::open(root)?;
     let unmanaged = matches!(crate::repair::graphics::active_pack(&root.path), Ok(None))
         && matches!(crate::repair::graphics::pending(&root.path), Ok(p) if p.is_empty());
+    let mut result = Detected::default();
     let mut options = Vec::new();
-    for option in candidates(&doc, profile, ma)? {
+    // Remove shadowed destinations before both the cheap size check and
+    // the final match count. Named pack folders keep their full scope.
+    let mut server_paths = BTreeSet::new();
+    let candidates = candidates(&doc, profile, ma)?;
+    for server in candidates.iter().filter(|o| super::p99_version(&o.id)) {
+        if matches_layer(&root, &doc, &server.files, control)? {
+            server_paths.extend(server.files.iter().map(|e| key(&e.path)));
+            result.selected.insert(server.id.clone());
+        }
+    }
+    for mut option in candidates {
+        if super::p99_version(&option.id) {
+            continue;
+        }
+        option
+            .files
+            .retain(|e| !server_paths.contains(&key(&e.path)));
         if option.location == Location::Graphics && !unmanaged {
             continue;
         }
@@ -336,7 +399,11 @@ pub fn packs(
             .get(&key(&f.path))
             .is_some_and(|a| a.size == f.size && a.sha256 == f.sha256)
     };
-    let mut result = Detected::default();
+    for option in options.iter().filter(|o| o.location == Location::Direct) {
+        if detected(&option.files, matches) {
+            result.selected.insert(option.id.clone());
+        }
+    }
     for location in [Location::Maps, Location::Graphics] {
         let mut hits = options
             .iter()
@@ -346,16 +413,10 @@ pub fn packs(
             result.ambiguous = true;
             continue;
         }
-        result.selected.insert(pack.id.clone());
-        result.projected.insert(pack.id.clone(), pack.files.clone());
-    }
-    for option in options.iter().filter(|o| o.location == Location::Direct) {
-        if detected(&option.files, matches) {
-            if result.projected.contains_key(&option.id) {
-                result.named_copies.insert(option.id.clone());
-            }
-            result.selected.insert(option.id.clone());
+        if !result.selected.insert(pack.id.clone()) {
+            result.named_copies.insert(pack.id.clone());
         }
+        result.projected.insert(pack.id.clone(), pack.files.clone());
     }
     ensure!(!control.cancel.load(Ordering::Relaxed), "cancelled");
     Ok(result)
@@ -376,6 +437,52 @@ mod tests {
             size: bytes.len() as u64,
             sha256: sha256(bytes),
         }
+    }
+
+    #[test]
+    fn only_visible_loose_files_count_after_server_detection() -> Result<()> {
+        let mut doc: serde_json::Value = serde_json::from_slice(&fixture()?)?;
+        let root = tempfile::tempdir()?;
+        let control = Control {
+            cancel: &AtomicBool::new(false),
+            progress: &|_, _| {},
+        };
+        doc["components"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"p99-v91"}));
+        doc["profiles"][0]["optional"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("p99-v91"));
+        let entries = doc["files"].as_array_mut().unwrap();
+        for i in 0..10 {
+            let path = format!("asset{i}.s3d");
+            entries.push(json!(file("kunark", &path, Kind::Required, b"stock")));
+            entries.push(json!(file("p99-v91", &path, Kind::Required, b"patch")));
+            entries.push(json!(file(
+                "hd",
+                &format!("graphics/packs/hd/{path}"),
+                Kind::Skin,
+                b"hd"
+            )));
+            if i < 9 {
+                fs::write(root.path().join(path), b"patch")?;
+            }
+        }
+        let bytes = serde_json::to_vec(&doc)?;
+        fs::write(root.path().join("zone.s3d"), b"hd")?;
+        for ma in [true, false] {
+            let found = packs(root.path(), &bytes, "primary", ma, &control)?;
+            assert!(found.selected.contains("p99-v91"));
+            assert_eq!(found.projected["hd"].len(), 1);
+            assert_eq!(found.projected["hd"][0].path, "zone.s3d");
+        }
+        fs::remove_file(root.path().join("asset0.s3d"))?;
+        let found = packs(root.path(), &bytes, "primary", false, &control)?;
+        assert!(!found.selected.contains("p99-v91"));
+        assert!(!found.selected.contains("hd"));
+        Ok(())
     }
 
     fn fixture() -> Result<Vec<u8>> {

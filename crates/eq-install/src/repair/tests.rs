@@ -944,15 +944,66 @@ fn repair_preserves_active_titanium_graphics_with_cached_original() -> Result<()
     Ok(())
 }
 
-fn graphics_inventory(files: &[Entry]) -> Result<HashSet<String>> {
+fn signed_inventory(files: &[Entry]) -> Result<HashSet<String>> {
     let catalog = serde_json::to_vec(&serde_json::json!({"schema": 1, "layers": [{
         "id":"base", "version":"1", "torrent":"base.torrent",
         "infohash":"1".repeat(40), "sha256":SHA_ABC, "files":files
     }]}))?;
     let mut changed = files.to_vec();
     changed[0].size += 1;
-    assert!(torrent::graphics_paths(&catalog, &changed).is_err());
-    torrent::graphics_paths(&catalog, files)
+    assert!(torrent::signed_replacements(&catalog, &changed).is_err());
+    torrent::signed_replacements(&catalog, files)
+}
+
+#[test]
+fn root_text_replacement_requires_review_and_the_exact_signed_entry() -> Result<()> {
+    let f = Fixture::new();
+    let name = "new_game_data.txt";
+    let selected = selection(&[name]);
+    let signed = signed_inventory(&selected.files)?;
+    let target = f.target.join(name);
+    fs::write(&target, b"old")?;
+    fs::write(f.donor.join(name), b"abc")?;
+    assert!(!replaceable(&selected.files[0]));
+    let review = |choice: &Selection, damaged, signed_paths| {
+        torrent::preview_impl(
+            &f.target,
+            &f._tmp.path().join("staging"),
+            choice,
+            torrent::Sources::torrent_only(&selected.files),
+            &control(),
+            None,
+            Replacements {
+                damaged,
+                signed_paths,
+                ..Replacements::default()
+            },
+        )
+    };
+    assert!(review(&selected, true, None)?.additions().is_empty());
+    assert!(
+        review(&selected, false, Some(&signed))?
+            .additions()
+            .is_empty()
+    );
+    let mut edited = selected.clone();
+    edited.files[0].sha256 = "0".repeat(64);
+    assert!(review(&edited, true, Some(&signed))?.additions().is_empty());
+    let plan = review(&selected, true, Some(&signed))?;
+    assert_eq!(plan.replacements(), selected.files);
+    let stage = plan.create_stage()?;
+    fs::write(stage.path().join(name), b"bad")?;
+    assert!(torrent::staged(&plan, stage.path(), &control()).is_err());
+    assert_eq!(fs::read(&target)?, b"old");
+    fs::write(stage.path().join(name), b"abc")?;
+    let approved = torrent::staged(&plan, stage.path(), &control())?;
+    assert_eq!(apply(&approved, &control())?, 1);
+    assert_eq!(fs::read(target)?, b"abc");
+    assert_eq!(
+        fs::read(repair_folder(&f.target).join("0.original"))?,
+        b"old"
+    );
+    Ok(())
 }
 
 #[test]
@@ -973,7 +1024,7 @@ fn signed_graphics_repair_requires_opt_in_and_respects_exact_allow() -> Result<(
         fs::write(f.target.join(path), b"own")?;
         fs::write(f.donor.join(path), b"abc")?;
     }
-    let graphics = graphics_inventory(&selected.files)?;
+    let graphics = signed_inventory(&selected.files)?;
     let review = |selection: &Selection, damaged| {
         torrent::preview_impl(
             &f.target,
@@ -984,7 +1035,7 @@ fn signed_graphics_repair_requires_opt_in_and_respects_exact_allow() -> Result<(
             Some(&config),
             Replacements {
                 damaged,
-                graphics: Some(&graphics),
+                signed_paths: Some(&graphics),
                 ..Replacements::default()
             },
         )
@@ -1060,7 +1111,7 @@ fn signed_graphics_repair_preserves_active_variants_and_cached_stock() -> Result
         sha256: hash_file(&zone, &control())?,
     }];
     available.extend(selected.files.clone());
-    let graphics = graphics_inventory(&available)?;
+    let graphics = signed_inventory(&available)?;
     fs::write(&zone, b"old")?;
     let old_sha = hash_file(&zone, &control())?;
     let history = HashSet::from([(available[0].path.as_str(), 3, old_sha.as_str())]);
@@ -1074,7 +1125,7 @@ fn signed_graphics_repair_preserves_active_variants_and_cached_stock() -> Result
             None,
             Replacements {
                 damaged: true,
-                graphics: Some(&graphics),
+                signed_paths: Some(&graphics),
                 packs: Some(&history),
             },
         )
@@ -1082,6 +1133,25 @@ fn signed_graphics_repair_preserves_active_variants_and_cached_stock() -> Result
     assert!(review()?.additions().is_empty());
     fs::write(&zone, b"mod")?;
     assert!(review()?.additions().is_empty());
+    let mut patched = selected.clone();
+    patched.files[0].component = "p99-v73".into();
+    let mut catalog = available.clone();
+    catalog[1] = patched.files[0].clone();
+    let server_review = torrent::preview_impl(
+        &f.target,
+        &f._tmp.path().join("staging"),
+        &patched,
+        torrent::Sources::torrent_only(&catalog),
+        &control(),
+        None,
+        Replacements {
+            damaged: true,
+            signed_paths: Some(&signed_inventory(&catalog)?),
+            packs: Some(&history),
+        },
+    )?;
+    assert_eq!(server_review.replacements(), patched.files);
+    assert_eq!(fs::read(&zone)?, b"mod");
     fs::write(&zone, b"damaged")?;
     assert!(
         damaged_stock_preview(&f, &["zone.s3d"])?

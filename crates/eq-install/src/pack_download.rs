@@ -16,6 +16,7 @@ use anyhow::{Context, Result, ensure};
 use reqwest::{
     StatusCode,
     blocking::{Client, Response},
+    dns::{Addrs, Name, Resolve, Resolving},
     header::{self, HeaderMap},
     redirect,
 };
@@ -24,8 +25,9 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
     io::{Read, Write},
+    net::IpAddr,
     path::Path,
-    sync::{OnceLock, atomic::Ordering},
+    sync::{Arc, OnceLock, atomic::Ordering},
     time::Duration,
 };
 
@@ -59,6 +61,54 @@ fn headers(status: StatusCode, h: &HeaderMap, size: u64) -> Result<()> {
     Ok(())
 }
 
+// A canonical public name can still resolve to a LAN address. Filter the
+// addresses used by the connector itself so there is no second DNS lookup.
+struct PublisherDns;
+
+fn public_address(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            !v4.is_private()
+                && !v4.is_loopback()
+                && !v4.is_link_local()
+                && !v4.is_documentation()
+                && !matches!(
+                    v4.octets(),
+                    [0 | 224..=255, ..]
+                        | [100, 64..=127, ..]
+                        | [192, 0, 0, _]
+                        | [192, 88, 99, _]
+                        | [198, 18..=19, ..]
+                )
+        }
+        IpAddr::V6(v6) => {
+            // Global unicast, excluding transition tunnels and documentation.
+            let [first, second, ..] = v6.segments();
+            (0x2000..=0x3fff).contains(&first)
+                && first != 0x2002
+                && !matches!(
+                    (first, second),
+                    (0x2001, 0..=0x1ff | 0xdb8) | (0x3fff, 0..=0xfff)
+                )
+        }
+    }
+}
+
+impl Resolve for PublisherDns {
+    fn resolve(&self, name: Name) -> Resolving {
+        Box::pin(async move {
+            let addresses: Vec<_> = tokio::net::lookup_host((name.as_str(), 0))
+                .await?
+                .filter(|addr| public_address(addr.ip()))
+                .collect();
+            if addresses.is_empty() {
+                return Err("Publisher has no public address".into());
+            }
+            Ok(Box::new(addresses.into_iter()) as Addrs)
+        })
+    }
+}
+
 // Keep HTTPS connections pooled across all selected pack members. Timeouts
 // remain per request because signed lengths and saved speed limits can differ.
 fn client() -> Result<&'static Client> {
@@ -70,6 +120,7 @@ fn client() -> Result<&'static Client> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let client = Client::builder()
         .https_only(true)
+        .dns_resolver(Arc::new(PublisherDns))
         .no_proxy()
         .referer(false)
         .redirect(redirect::Policy::none())

@@ -63,6 +63,25 @@ fn server_wins_stock_and_pack_in_any_order() -> Result<()> {
 }
 
 #[test]
+fn optional_server_beats_other_explicit_packs_on_the_primary_profile() -> Result<()> {
+    let mut doc = preset();
+    doc["profiles"][1]["server"] = json!("eqemu");
+    doc["profiles"][1]["components"] = json!(["base"]);
+    doc["profiles"][1]["optional"] = json!(["legacy-bright", "p99-v73"]);
+    let raw = to_vec(&doc)?;
+    let mut extras = ["legacy-bright".into(), "p99-v73".into()];
+    for _ in 0..2 {
+        let selected = resolve(&raw, "legacy", &extras)?;
+        assert_eq!(selected.files[0].component, "p99-v73");
+        assert!(texture_changes(&raw, "legacy", &extras)?.is_empty());
+        extras.reverse();
+    }
+    let pack = resolve(&raw, "legacy", &["legacy-bright".into()])?;
+    assert_eq!(pack.files[0].component, "legacy-bright");
+    Ok(())
+}
+
+#[test]
 fn non_graphics_layers_cannot_displace_the_patch() -> Result<()> {
     let mut doc = preset();
     doc["components"]

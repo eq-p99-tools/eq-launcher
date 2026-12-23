@@ -327,7 +327,7 @@ enum Action {
 }
 
 // Local manifests never authorize replacing custom maps, skins, settings
-// or executables. Signed graphics repairs are handled separately.
+// or executables. Signed graphics and root text repairs are handled separately.
 fn replaceable(entry: &Entry) -> bool {
     let path = entry.path.to_ascii_lowercase();
     entry.kind == Kind::Required
@@ -393,9 +393,14 @@ fn replaceable(entry: &Entry) -> bool {
                     | "mod"
                     | "lay"
                     | "emt"
-            ) // Apply the same narrow text-file rules to damaged and missing
-              // zone descriptors. Arbitrary notes and player maps stay protected.
-        ) || (path.ends_with(".txt") && torrent::eligible(entry)))
+            )
+        ) || ["_chr.txt", "_assets.txt", "_environmentemitters.txt"]
+            .iter()
+            .any(|suffix| {
+                path.strip_suffix(suffix).is_some_and(|zone| {
+                    !zone.is_empty() && zone.bytes().all(|b| b.is_ascii_alphanumeric())
+                })
+            }))
 }
 
 // A path may have multiple signed versions. Keep each size and digest
@@ -406,9 +411,9 @@ type PackVersions<'a> = HashSet<(&'a str, u64, &'a str)>;
 struct Replacements<'a> {
     damaged: bool,
     packs: Option<&'a PackVersions<'a>>,
-    // Only current signed torrent graphics and their corresponding stock
-    // filenames. Ordinary donor repair never supplies this permission.
-    graphics: Option<&'a HashSet<String>>,
+    // Current signed catalog graphics, their stock counterparts and root
+    // text assets. Ordinary donor repair never supplies this permission.
+    signed_paths: Option<&'a HashSet<String>>,
 }
 
 impl Replacements<'_> {
@@ -481,14 +486,15 @@ fn target_candidate(
                 known.contains(&(entry.path.as_str(), actual.size, actual.sha256.as_str()))
             });
         let damaged = replace.damaged && replaceable(entry);
-        let graphic = replace.damaged
+        let signed = replace.damaged
             && replace
-                .graphics
+                .signed_paths
                 .is_some_and(|paths| paths.contains(&entry.path));
-        if damaged && !graphic && graphics::has_original(target, entry) {
+        if damaged && !signed && graphics::has_original(target, entry) {
             return skip("managed texture preserved, use the graphics controls");
         }
-        if update || damaged || (graphic && entry.kind == Kind::Skin) {
+        if update || damaged || (signed && (entry.kind == Kind::Skin || torrent::root_text(entry)))
+        {
             return (Action::Add, Some(actual));
         }
         if !replace.damaged {

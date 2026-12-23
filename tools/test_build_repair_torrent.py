@@ -112,6 +112,8 @@ class ReleaseTests(unittest.TestCase):
 
     def test_private_paths_and_nonportable_names_are_ineligible(self):
         for path in ("eqgame.exe", "dsetup.dll", "eqclient.ini", "EqHost.txt", "settings.xml",
+                     "eqhosts.txt", "login-servers.txt", "eqlog_example_blue.txt", "settings.txt",
+                     "uifiles/skin/credentials.xml", "uifiles/skin/settings.xml",
                      "Logs/test.dat", "USERDATA/data.dat", "screenshots/pic.png",
                      "folder/credentials.dat", "Titanium.stock/zone.eqg", ".hidden/a.dat",
                      "x/.test.dat", ".eq-launcher-graphics/a.dds", "a/../b.dat",
@@ -413,23 +415,33 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn(b"--tracker requires --layers", result.stderr)
 
-    def test_zone_metadata_stays_root_only(self):
-        for path in ("bazaar_EnvironmentEmitters.txt", "acrylia_chr.txt", "bazaar_assets.txt"):
+    def test_required_text_assets_stay_root_only(self):
+        for path in ("bazaar_EnvironmentEmitters.txt", "acrylia_chr.txt", "bazaar_assets.txt",
+                     "new_game_data.txt", "user_assets.txt"):
             self.assertEqual(release.safe_path(path), "required")
-        for path in ("notes.txt", "logs/test_chr.txt", "user_assets.txt", "abc/zone_chr.txt"):
+        for path in ("logs/test_chr.txt", "abc/zone_chr.txt"):
             with self.assertRaises(ValueError):
                 release.safe_path(path)
+
+    def test_privacy_advice_never_replaces_inventory_checks(self):
+        for name, kind in (("new_game_data.txt", "required"), ("user_assets.txt", "required"),
+                           ("uifiles/new/player_window.tga", "skin")):
+            self.asset(name, b"abc")
+            self.doc["files"][-1]["kind"] = kind
+            with self.assertWarnsRegex(UserWarning, "before signing: " + name):
+                self.assertEqual(release.select(self.doc, [name]), [self.doc["files"][-1]])
+        with self.assertWarns(UserWarning), self.assertRaisesRegex(ValueError, "Missing allowlisted"):
+            release.select(self.doc, ["uifiles/unlisted/player_window.tga"])
 
     def test_optional_assets_require_their_specific_namespaces(self):
         for path in ("maps/zone.txt", "maps/packs/pack-1/zone_10.txt"):
             self.assertEqual(release.safe_path(path), "map")
         for path in ("uifiles/rustle2/player_window.tga", "uifiles/rustle2.4k/player_window.tga",
+                     "uifiles/other/player_window.tga", "uifiles/other/player_window.xml",
                      "uifiles/skin/test.xml", "graphics/packs/hd/zone.s3d/test.dds",
                      "graphics/packs/hd/zone.s3d"):
             self.assertEqual(release.safe_path(path), "skin")
-        for path in ("uifiles/rustle2/player_settings.tga", "uifiles/rustle2/player_window.xml",
-                     "uifiles/other/player_window.tga", "uifiles/rustle2.4k/player_config.xml",
-                     "maps/user/config.txt", "uifiles/settings.xml", "uifiles/skin/eqhost.txt",
+        for path in ("maps/user/config.txt", "uifiles/settings.xml", "uifiles/skin/eqhost.txt",
                      "maps/packs/../zone.txt", "graphics/packs/hd/a.xml", "graphics/packs/a.dds"):
             with self.subTest(path=path), self.assertRaises(ValueError):
                 release.safe_path(path)

@@ -399,6 +399,30 @@ fn cancelled_transfer_and_lost_space_clean_up_zip() -> Result<()> {
 }
 
 #[test]
+fn publisher_dns_filters_private_and_local_destinations() {
+    for address in [
+        "127.0.0.1",
+        "10.0.0.1",
+        "172.16.2.3",
+        "192.168.0.1",
+        "169.254.169.254",
+        "100.64.0.1",
+        "0.0.0.0",
+        "224.0.0.1",
+        "::1",
+        "::ffff:192.168.0.1",
+        "fc00::1",
+        "fe80::1",
+        "2002:7f00:1::",
+    ] {
+        assert!(!public_address(address.parse().unwrap()), "{address}");
+    }
+    for address in ["8.8.8.8", "2606:4700:4700::1111"] {
+        assert!(public_address(address.parse().unwrap()), "{address}");
+    }
+}
+
+#[test]
 fn accepts_only_complete_unencoded_responses() {
     let h = HeaderMap::new();
     assert!(headers(StatusCode::OK, &h, 7).is_ok());

@@ -25,7 +25,12 @@ explicit list of exact manifest paths. IDs may contain digits, hyphens and
 underscores and must start with a letter or digit. A path belongs to one
 layer. Resolve conflicting owners in the release manifest first. The builder
 checks each selected file's size and SHA-256. Omit personal files and settings.
-The tool checks paths and hashes, but cannot classify arbitrary file contents.
+The builder warns about names that might contain private data, including
+unfamiliar root text files. Review those files before signing. A legitimate
+skin may include `player_window.tga` under any pack name. Reserved settings,
+credentials, logs, executables and unsafe paths are still rejected. Only
+data files matching the authenticated catalog path, size and SHA-256 are
+eligible for seeding.
 
 Use a fresh output directory each time. Bump only changed layer versions.
 Each `<id>.torrent` contains only that layer's files. The name inside each

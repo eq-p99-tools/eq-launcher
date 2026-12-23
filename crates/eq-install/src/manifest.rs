@@ -43,15 +43,20 @@ struct Profile {
     optional: Vec<String>,
 }
 
-// Only a canonical, explicitly required server component has authority over
-// other layers. An optional pack cannot acquire it through a dependency.
-fn p99_version(id: &str) -> bool {
+// Only a required server layer or an explicit selection has authority over
+// other layers. A pack cannot acquire it through a dependency.
+pub(crate) fn p99_version(id: &str) -> bool {
     id.strip_prefix("p99-v").is_some_and(|n| {
         !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()) && n.parse::<u32>().is_ok()
     })
 }
 
 impl Profile {
+    fn selected_server<'a>(&'a self, extras: &'a [String]) -> Option<&'a str> {
+        self.p99_component()
+            .or_else(|| extras.iter().map(String::as_str).find(|id| p99_version(id)))
+    }
+
     fn p99_component(&self) -> Option<&str> {
         if self.server != "p99" {
             return None;
@@ -197,6 +202,23 @@ pub fn single_graphics(json: &[u8], profile: &str) -> Result<bool> {
     Ok(Manifest::parse(json)?.profile(profile)?.executable == "original")
 }
 
+pub(crate) fn graphics_profile(json: &[u8], server: Option<&str>) -> Result<String> {
+    let doc = Manifest::parse(json)?;
+    let mut profiles = doc.profiles.into_iter().filter(|p| {
+        p.executable == "original"
+            && p.p99_component() == server
+            && doc
+                .components
+                .iter()
+                .any(|c| c.graphics && p.optional.contains(&c.id))
+    });
+    let profile = profiles
+        .next()
+        .context("Missing Titanium graphics profile for this selection")?;
+    ensure!(profiles.next().is_none(), "Ambiguous graphics profile");
+    Ok(profile.id)
+}
+
 /// Legacy overrides and their native counterparts share a pack directory.
 impl Entry {
     pub fn graphics_pack_id(&self) -> &str {
@@ -267,7 +289,7 @@ pub fn texture_changes(
     }
     let mut desired: BTreeMap<_, _> = selected.files.iter().map(|f| (&f.path, f)).collect();
     let mut changes = Vec::new();
-    let server = preset.p99_component();
+    let server = preset.selected_server(extras);
     for original in stock.files {
         // Switching and reverting both leave authoritative server files alone,
         // even when a pack explicitly lists the patch among its overrides.
@@ -341,7 +363,7 @@ pub fn resolve(json: &[u8], profile: &str, extras: &[String]) -> Result<Selectio
             pending.extend(index[id].requires.iter().map(String::as_str));
         }
     }
-    let server = preset.p99_component();
+    let server = preset.selected_server(extras);
     if let Some(id) = server {
         ensure!(
             !index[id].graphics && index[id].map_for.is_none(),
@@ -487,6 +509,70 @@ pub fn resolve(json: &[u8], profile: &str, extras: &[String]) -> Result<Selectio
     Ok(selection)
 }
 
+// A pair of declared graphics components shares a single set of bytes.
+// Never strip an arbitrary prefix or invent an original from local files.
+fn project_archives(components: &[Component], files: &mut Vec<Entry>) -> Result<()> {
+    let graphics: BTreeMap<_, _> = components
+        .iter()
+        .filter(|c| c.graphics)
+        .map(|c| (c.id.as_str(), c))
+        .collect();
+    let mirrors: BTreeMap<_, _> = graphics
+        .values()
+        .filter_map(|c| {
+            let id = c.id.strip_prefix("legacy-")?;
+            graphics.contains_key(id).then_some((id, *c))
+        })
+        .collect();
+    if mirrors.is_empty() {
+        return Ok(());
+    }
+    let roots: BTreeMap<_, _> = files
+        .iter()
+        .filter(|e| e.kind == Kind::Required && !e.path.contains('/') && e.path.ends_with(".s3d"))
+        .map(|e| ((e.path.as_str(), e.component.as_str()), e))
+        .collect();
+    let mut projected = Vec::new();
+    for entry in files.iter() {
+        let Some(mirror) = mirrors.get(entry.component.as_str()) else {
+            continue;
+        };
+        let Some((id, path)) = entry
+            .path
+            .strip_prefix("graphics/packs/")
+            .and_then(|p| p.split_once('/'))
+        else {
+            continue;
+        };
+        if id != entry.component
+            || entry.kind != Kind::Skin
+            || !mirror.overrides.iter().any(|owner| {
+                !graphics.contains_key(owner.as_str())
+                    && !p99_version(owner)
+                    && roots.contains_key(&(path, owner.as_str()))
+            })
+        {
+            continue;
+        }
+        let file = Entry {
+            path: path.into(),
+            kind: Kind::Required,
+            component: mirror.id.clone(),
+            ..entry.clone()
+        };
+        if let Some(explicit) = roots.get(&(path, mirror.id.as_str())) {
+            ensure!(
+                **explicit == file,
+                "Conflicting graphics copies of {path} in {id}"
+            );
+        } else {
+            projected.push(file);
+        }
+    }
+    files.extend(projected);
+    Ok(())
+}
+
 fn validate_texture(file: &Entry, component: &Component, profile: &Profile) -> Result<()> {
     crate::packs::validate_pack_id(&component.id)?;
     let relative = if profile.executable == "native" {
@@ -537,7 +623,7 @@ impl Manifest {
     }
 
     fn parse(json: &[u8]) -> Result<Self> {
-        let doc: Self = serde_json::from_slice(json).context("invalid manifest JSON")?;
+        let mut doc: Self = serde_json::from_slice(json).context("invalid manifest JSON")?;
         ensure!(
             doc.schema == 1,
             "unsupported manifest schema {}",
@@ -605,6 +691,9 @@ impl Manifest {
                 );
             }
         }
+        // A signed pack folder can also supply Titanium replacements, but
+        // only for exact root destinations with a declared stock owner.
+        project_archives(&doc.components, &mut doc.files)?;
         doc.validate_files(&ids)?;
         doc.validate_map_layers()?;
         publisher::validate(&doc)?;
