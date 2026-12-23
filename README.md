@@ -298,10 +298,12 @@ NinjaLooter lives in `NinjaLooter/NinjaLooter.exe` on Windows or
    screen. Check the folder and choose the content to scan. Classic is
    always included. Kunark and Velious start checked. Add Luclin if needed.
    Clearing a box leaves installed files in place.
-2. In **Files & packs**, choose **Verify files**. The first scan detects
-   existing packs. Both a dash and a checkmark mean a pack is included.
+2. In **Files & packs**, choose **Verify files**. The first check detects
+   existing packs and pauses so you can review the selections.
+   Both a dash and a checkmark mean a pack is included.
    Click a dashed box once to turn it off and again to select it explicitly.
-   Your choices take priority. Scanning never downloads or switches packs.
+   Choose **Verify files** again to scan your selection. Scanning never
+   downloads or switches packs.
 3. In **Scan results**, review **Differences**. You can
    [keep intentional edits](#reviewing-local-overrides)
    or leave them for later. **Back to Files & packs** or Escape returns to

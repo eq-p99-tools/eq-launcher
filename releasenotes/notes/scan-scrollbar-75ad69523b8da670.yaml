@@ -1,0 +1,3 @@
+fixes:
+  - "**Verify files** now pauses on **Files & packs** after detecting installed packs so you can adjust your choices before scanning."
+  - "The scrollbar in **Scan results** no longer overlaps file statuses such as **Modified**."

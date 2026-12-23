@@ -331,6 +331,8 @@ impl Review {
                 ui.spacing_mut().interact_size.y = row_height;
                 egui::ScrollArea::vertical()
                     .id_salt(("scan", self.tab))
+                    // Keep the floating scrollbar at the panel edge, clear of the status text.
+                    .auto_shrink([false, true])
                     .max_height(available)
                     .show_rows(ui, row_height, rows.len(), |ui, range| {
                         for &index in &rows[range] {

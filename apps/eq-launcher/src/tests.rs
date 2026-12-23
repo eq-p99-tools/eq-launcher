@@ -338,6 +338,39 @@ fn more_link_and_chevron_open_the_same_play_menu() -> Result<()> {
 }
 
 #[test]
+fn verify_pauses_for_detected_pack_edits_before_scanning() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    fs::write(root.path().join("luclin.dat"), "luclin.dat")?;
+    fs::write(root.path().join("shared.dat"), "shared.dat")?;
+    let mut app = Launcher::new()?;
+    app.enable_torrents(Some(torrents::Bundle::test_only()))?;
+    app.select_game(root.path(), SelectionSource::Resume)?;
+    app.start(Request::Scan);
+    finish_detection(&mut app);
+    assert!(app.catalog.detected().unwrap().selected.contains("luclin"));
+    assert!(app.catalog.extras.contains("luclin"));
+    let index = app
+        .catalog
+        .options
+        .iter()
+        .position(|o| o.id == "luclin")
+        .unwrap();
+    app.catalog.set_extra(index, false);
+    app.start(Request::Scan);
+    assert!(matches!(finish(&mut app), Outcome::Scanned(..)));
+    assert_eq!(app.screen(), Screen::Results);
+    assert!(!app.catalog.extras.contains("luclin"));
+    assert!(
+        !app.catalog
+            .inspection()?
+            .files
+            .iter()
+            .any(|f| f.path == "luclin.dat")
+    );
+    Ok(())
+}
+
+#[test]
 fn automatic_pack_check_preserves_a_valid_scan_and_other_downloads() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut app = Launcher::new()?;
@@ -349,6 +382,8 @@ fn automatic_pack_check_preserves_a_valid_scan_and_other_downloads() -> Result<(
     app.session.downloads.proxy = true;
     let downloads = app.session.downloads;
     let choices = app.catalog.extras.clone();
+    app.start(Request::Scan);
+    finish_detection(&mut app);
     app.start(Request::Scan);
     finish(&mut app);
     assert_eq!(app.screen(), Screen::Results);
@@ -651,7 +686,7 @@ fn render(app: &mut Launcher) {
     assert!(!out.shapes.is_empty());
 }
 
-fn finish(app: &mut Launcher) -> &Outcome {
+fn wait_for_job(app: &mut Launcher) {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while app.job.is_some() {
         app.poll();
@@ -659,6 +694,17 @@ fn finish(app: &mut Launcher) -> &Outcome {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(app.error.is_none(), "{:?}", app.error);
+}
+
+fn finish_detection(app: &mut Launcher) {
+    wait_for_job(app);
+    assert_eq!(app.screen(), Screen::Files);
+    assert!(app.catalog.detected().is_some());
+    assert!(app.output.is_none() && app.review.is_none() && !app.scan_open);
+}
+
+fn finish(app: &mut Launcher) -> &Outcome {
+    wait_for_job(app);
     let reveal = app.reveal_results;
     render(app);
     // The throwaway context above cannot scroll the interactive test window.
@@ -838,6 +884,8 @@ fn graphics_approval_cannot_apply_downloads_and_a_new_scan_discards_the_preview(
     app.start(Request::Scan);
     assert!(!app.confirming);
     assert!(app.output.is_none());
+    finish_detection(&mut app);
+    app.start(Request::Scan);
     assert!(matches!(finish(&mut app), Outcome::Scanned(_, 0)));
     app.request_confirmation();
     assert!(!app.confirming);
@@ -937,6 +985,8 @@ fn keyboard_verifies_and_previews_repairs_with_one_folder() -> Result<()> {
         activate(&mut app, "Browse", 0);
         assert_eq!(app.target.as_ref(), Some(&target));
         assert_single_installation(&frame(&mut app, &ctx, None), true);
+        activate(&mut app, "Verify files", 0);
+        finish_detection(&mut app);
         activate(&mut app, "Verify files", 0);
         assert!(matches!(finish(&mut app), Outcome::Scanned(_, 0)));
         assert_eq!(app.screen(), Screen::Results);

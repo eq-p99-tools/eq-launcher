@@ -802,9 +802,10 @@ impl Launcher {
             Ok(Ok((Outcome::Detected(found), _, _))) => {
                 let cancelled = job.cancelled();
                 self.job = None;
+                self.reveal_results = false;
                 if !self.closing && !cancelled {
+                    // Let the user review the inferred selection before checking it.
                     self.catalog.recognize(*found);
-                    self.start_checked(Request::Scan);
                 }
                 return;
             }
@@ -1628,6 +1629,21 @@ impl Launcher {
             ui.heading("Files & packs");
             if checking {
                 ui.spinner().on_hover_text("Checking for new packs");
+            } else if self.job.is_none()
+                && self.output.is_none()
+                && self.error.is_none()
+                && let Some(found) = self.catalog.detected()
+            {
+                let count = found.selected.len();
+                let summary = match count {
+                    0 => "No packs detected".to_owned(),
+                    1 => "Detected 1 pack".to_owned(),
+                    n => format!("Detected {n} packs"),
+                };
+                ui.colored_label(
+                    MUTED,
+                    format!("{summary}. Review your choices, then select Verify files."),
+                );
             }
         });
         if self.job.is_some() && !checking {
