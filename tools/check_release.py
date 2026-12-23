@@ -126,10 +126,9 @@ def ma_layout(args):
     if args.version != "0.1.0":
         binaries[prefix + LINUX + ".AppImage"] = LINUX
         companions += (MA_METADATA,)
-    # Preview builds may run with macOS disabled. If enabled, the same native
-    # receipt and exact file inventory are mandatory.
-    include_mac = MAC in args.target if args.ma_preview else version > (0, 1, 1)
-    if include_mac:
+    # The trusted build declares its targets independently of the channel.
+    # Preserve the fixed inventories of the first two stable releases.
+    if MAC in args.target and args.version not in ("0.1.0", "0.1.1"):
         binaries[prefix + MAC + ".dmg"] = MAC
     require(set(args.target) == set(binaries.values()), "wrong MA Client target set")
     return binaries, companions + ("SHA256SUMS",)

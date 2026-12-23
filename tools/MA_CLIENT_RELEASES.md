@@ -66,8 +66,9 @@ The checker refuses to export its assets for the signed index.
 
 For each newer stable release or prerelease, verify the tag, source commit, inherited
 Cargo version, successful Windows signing and Linux smoke jobs, and the
-GitHub attestations independently. Stable releases after 0.1.1 require a
-DMG. For previews, check the trusted build's target list. Whenever it includes
+GitHub attestations independently. Check the trusted build's target list
+for both stable and preview releases. Expect seven files for Windows and
+Linux, or eight with the universal Mac DMG. Whenever the build includes
 macOS, verify Developer ID signing, notarization and both native installation
 jobs. Take the matching Mac receipt SHA-256 from their trusted summaries.
 Keep the complete asset set in its own directory. `SHA256SUMS` covers the
@@ -76,7 +77,7 @@ hex, two spaces, the basename and an LF on each line.
 
 1. `eq-client-vX.Y.Z-x86_64-pc-windows-msvc.exe`
 2. `eq-client-vX.Y.Z-x86_64-unknown-linux-gnu.AppImage`
-3. `eq-client-vX.Y.Z-universal-apple-darwin.dmg` (omit for 0.1.1 or a preview built without macOS)
+3. `eq-client-vX.Y.Z-universal-apple-darwin.dmg` (only when the build includes macOS)
 4. `LICENSE`
 5. `THIRD-PARTY-NOTICES.md`
 6. `SOURCE_COMMIT`
@@ -91,10 +92,13 @@ Use the reviewed build's version, commit and run ID in these shell commands.
 Run the first command only on the trusted build output. Preserve the exact
 record outside the release and protect its SHA-256 independently. Supply
 that digest as `RECORD_SHA256` for the downloaded draft or public release.
-For prereleases, use the complete version throughout, such as `0.1.2-rc.1`,
-set `CHANNEL=preview` and set `INCLUDE_MACOS=true` if the trusted workflow
-included a DMG. The checker requires `--ma-preview` on both passes and
-rejects a stable version with that flag.
+Set `INCLUDE_MACOS=true` only if the trusted workflow included a DMG.
+For prereleases, set `CHANNEL=preview` and use the complete version
+throughout, such as `0.1.2-rc.1` for tag `v0.1.2-rc.1`. The Windows and
+macOS numeric version fields omit the RC suffix. Use the full version
+from the reviewed source, tag, filenames and schema 1 metadata.
+The checker requires `--ma-preview` on both passes for a prerelease
+and rejects a stable version with that flag.
 
 ```sh
 set -- --product eq-client --tag "v$VERSION" --version "$VERSION" \
@@ -103,8 +107,7 @@ set -- --product eq-client --tag "v$VERSION" --version "$VERSION" \
 if [ "${CHANNEL:-stable}" = preview ]; then
   set -- "$@" --ma-preview
 fi
-if { [ "${CHANNEL:-stable}" = stable ] && [ "$VERSION" != 0.1.1 ]; } ||
-   [ "${INCLUDE_MACOS:-false}" = true ]; then
+if [ "${INCLUDE_MACOS:-false}" = true ]; then
   set -- "$@" --target universal-apple-darwin --mac-record-sha256 "$MAC_RECORD_SHA256"
 fi
 python3 tools/check_release.py "$BUILD" "$@" --record > "$RECORD"

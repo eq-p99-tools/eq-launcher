@@ -58,8 +58,8 @@ class CheckRelease(unittest.TestCase):
             self.assertIn(reason, p.stderr)
         return p.stdout
 
-    def pinned(self):
-        raw = self.call("--record", valid=True)
+    def pinned(self, *flags):
+        raw = self.call("--record", *flags, valid=True)
         self.record.write_bytes(raw)
         return ["--provenance", str(self.record), "--provenance-sha256", sha(raw)]
 
@@ -174,10 +174,28 @@ class CheckRelease(unittest.TestCase):
         self.args[-1] = self.pin[-1]
         self.call("--record", reason=b"UDIF")
 
-    def test_new_ma_release_cannot_omit_mac_or_add_it_to_an_older_inventory(self):
+    def test_ma_stable_without_mac_matches_the_declared_build(self):
         self.ma_release("0.1.2")
-        self.call("--record", reason=b"target set")
-        self.args[1], self.args[3] = "v0.1.1", "0.1.1"
+        flags = self.pinned()
+        fields = json.loads(self.call(*flags, "--ma-index-assets", valid=True))
+        self.assertEqual(fields["release"], "0.1.2")
+        self.assertEqual([a["name"] for a in fields["assets"]], [self.win.name, self.app.name])
+        self.call("--record", "--target", MAC, reason=b"missing draft assets")
+        self.call("--record", "--mac-record-sha256", "0" * 64, reason=b"unexpected Mac receipt")
+        self.call(*flags, "--ma-preview", reason=b"prerelease version")
+
+    def test_ma_cannot_omit_a_verified_mac_package_by_changing_targets(self):
+        self.universal_release()
+        flags = self.pinned(*self.pin)
+        self.args = self.args[:-2]  # Drop the declared Mac target.
+        self.call("--record", reason=b"unexpected or missing draft assets")
+        self.dmg.unlink()
+        self.ordered.remove(self.dmg)
+        self.write_metadata()
+        self.call(*flags, reason=b"trusted build")
+
+    def test_ma_historical_release_cannot_add_mac(self):
+        self.ma_release("0.1.1")
         self.call("--record", "--target", MAC, reason=b"target set")
 
     def test_ma_index_requires_external_provenance(self):
@@ -281,6 +299,19 @@ class CheckRelease(unittest.TestCase):
         fields = json.loads(self.call(*self.pinned(), "--ma-index-assets", valid=True))
         self.assertEqual(fields["release"], "0.1.2-beta.001a")
         self.assertEqual([a["target"] for a in fields["assets"]], [WINDOWS, LINUX])
+
+    def test_ma_rc_requires_full_version_in_metadata_even_with_matching_checksums(self):
+        self.universal_release("0.1.2-rc.1")
+        self.args.extend(["--ma-preview", *self.pin])
+        fields = json.loads(self.call(*self.pinned(), "--ma-index-assets", valid=True))
+        self.assertEqual(fields["release"], "0.1.2-rc.1")
+        self.assertEqual(json.loads(self.record.read_bytes())["tag"], "v0.1.2-rc.1")
+        self.assertEqual([a["name"] for a in fields["assets"]], [self.win.name, self.app.name])
+        doc = json.loads(self.meta.read_bytes())
+        doc["version"] = "0.1.2"
+        self.meta.write_bytes((json.dumps(doc, indent=2) + "\n").encode())
+        self.checksums(*self.ordered)
+        self.call("--record", reason=b"MA Client metadata differs")
 
     def test_ma_preview_only_accepts_bare_semver_prereleases_for_ma(self):
         self.call("--record", "--ma-preview", reason=b"--product eq-client")
