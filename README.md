@@ -94,7 +94,8 @@ choosing media and server files.
    No images are mounted and no programs from the media are executed.
 6. Choose **Continue to Play** to select your client and sign-in options.
    **Verify again (optional)** repeats the file check. For later checks
-   select **Verify files** on Play. The launcher uses the local
+   open **Files & packs** on Play and select **Verify full install**.
+   This checks the local
    `Titanium.inventory.json` from the installation. It records
    the installed bytes locally and is unsigned. Protect it from changes.
 
@@ -192,10 +193,10 @@ On the home screen, choose **Use existing folder → Choose folder** and
 select your EverQuest directory. After choosing a folder or completing setup,
 the launcher opens **Play EverQuest** directly on subsequent starts.
 **Installation health** shows the last scan in this session. Choose
-**Verify files** to check the installation. **View last scan** reopens the
-previous results without reading the files again. If you changed files outside
-the launcher, choose **Scan again** on the results screen. If you see **Manage files**,
-open it to check the folder and available file lists. You can still launch
+**Files & packs** to review detected packs and select what to verify.
+From there, **View last scan** reopens the previous results without reading
+the files again. If you changed files outside the launcher, choose **Scan again**.
+You can still launch
 an existing installation without a launcher inventory.
 
 Under **More**, use **Switch game folder** for another existing installation
@@ -255,7 +256,7 @@ viewing, select MA Client and **Offline viewer** on Play.
 
 ### Install maps for MA Client
 
-Install Brewall’s or Good’s maps under **More → Files & packs**. Each pack goes
+Install Brewall’s or Good’s maps under **Files & packs** on Play. Each pack goes
 in its own `maps/packs/<id>/` folder. MA Client 0.1.1 requires command-line
 selection. When running the client directly, use `--map-pack brewalls` or
 `--map-pack goods`. Repeat the option in drawing order to use both.
@@ -294,26 +295,23 @@ NinjaLooter lives in `NinjaLooter/NinjaLooter.exe` on Windows or
 
 ## Check or repair an existing installation
 
-1. For a launcher-managed installation, choose **Verify files** on Play
-   to check the installed inventory. To check specific zones and packs,
-   open **More → Files & packs** on Play or **Manage files** on the home
-   screen. Check the folder and choose the content to scan. Classic is
+1. Open **Files & packs** on Play or **Manage files** on the home screen.
+   Check the folder and review the detected packs. Classic is
    always included. Kunark and Velious start checked. Add Luclin if needed.
    Clearing a box leaves installed files in place.
-2. In **Files & packs**, choose **Verify files**. The first check detects
-   existing packs and pauses so you can review the selections.
-   Both a dash and a checkmark mean a pack is included.
+2. Both a dash and a checkmark mean a pack is included.
    Click a dashed box once to turn it off and again to select it explicitly.
-   Choose **Verify files** again to scan your selection. Scanning never
-   downloads or switches packs.
+   Choose **Verify files** to scan your selection. For launcher-managed
+   installations, **Verify full install** checks the installation record
+   instead. Scanning never downloads or switches packs.
 3. In **Scan results**, review **Differences**. You can
    [keep intentional edits](#reviewing-local-overrides)
    or leave them for later. **Back to Files & packs** or Escape returns to
    your selection. Choose **View last scan** to reopen the results or
    **Scan again** for a fresh check. After changing your selection, choose
    **Verify files** to check the new selection.
-4. Choose **Review changes** from the results or directly from **Files & packs**.
-   A separate scan is optional. Your selection covers new packs, missing game
+4. Choose **Review changes** from the results.
+   Your selection covers new packs, missing game
    files and updates to previously verified packs. To replace edited game
    data or graphics pack files, check **Include modified files** first.
    Repair preserves ignored changes and personal edits to maps and UI skins.
@@ -324,11 +322,11 @@ NinjaLooter lives in `NinjaLooter/NinjaLooter.exe` on Windows or
    Each download shows its source beside the size. New packs use HTTPS
    when available. Repairs use BitTorrent when available.
    The preview count on Scan results is an estimate.
-   **Cancel** or Escape closes the preview without writing.
+   **Back to scan results**, **Cancel** or Escape returns to the scan without writing.
 6. Close the game and choose **Apply changes** once. The launcher downloads
    and verifies the entire list before installing the files and scanning again.
    Review any remaining differences. After an interruption, **Try again**
-   opens a fresh preview. Files already added stay in place. The launcher
+   checks for remaining changes. Files already added stay in place. The launcher
    checks cached files against the newly approved list and downloads
    incomplete or outdated files again.
 
@@ -341,9 +339,11 @@ leaves these programs alone.
 by path, size and checksum. Shared Titanium files are checked separately.
 For Project 1999 the launcher checks the ZIP contents except personal
 settings. If two Titanium packs in a category match, choose one yourself.
-Maps and graphics copied directly into a Titanium folder are checked in
-place. To reinstall one of those packs, follow its link back to **Files &
-packs**, select it again and review the changes.
+Both clients check imported graphics in the game folder. On Titanium,
+this also applies to maps. To reinstall a pack on Titanium, select it
+again in **Files & packs** and review the changes. On MA Client, uncheck
+and recheck an imported graphics pack to install a separate copy under
+`graphics/packs`. This leaves your imported files alone.
 
 The launcher checks the signed file list before previewing staging space. After confirmation,
 the tracker, DHT and peers can see your IP and requested torrent identifiers.
@@ -398,9 +398,9 @@ writers. Space checks cannot reserve a drive against other programs. A crash can
 
 ## Installing maps and graphics
 
-Open **More → Files & packs** on Play. The choices follow your selected
+Open **Files & packs** on Play. The choices follow your selected
 game client. Select your expansions, maps, UI skins and graphics together.
-Choose **Review changes** to see the downloads, any repairs and changes to
+Choose **Verify files**, then **Review changes** to see the downloads, any repairs and changes to
 Titanium files. Review free space and expand **Files to install** to see
 the paths. Close the game and choose **Apply changes** once to approve
 the whole plan. If installation stops after files
@@ -431,7 +431,7 @@ the switch. The launcher checks the stock and P99 inventories, preserves
 server-specific replacements and saves the originals first.
 
 To switch back, select **Stock maps** or **Original graphics**. Choose
-**Review changes**, then **Apply changes**. The launcher uses your
+**Verify files**, **Review changes**, then **Apply changes**. The launcher uses your
 saved originals even if you also select a new pack.
 
 Keep the downloaded packs and the `.eq-launcher-maps` and
@@ -447,7 +447,7 @@ Keep `.eq-launcher-graphics/original/` if you want to restore the original
 Titanium files later.
 
 **Launch EQ** does not check texture hashes. To review changes, use
-**Verify files** for the installation or select the packs in **Files & packs**.
+**Files & packs** on Play and select **Verify files**.
 You can keep your edits, ignore specific changes or review a repair.
 
 ## Reviewing local overrides

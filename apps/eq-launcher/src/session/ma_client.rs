@@ -613,7 +613,7 @@ mod tests {
             },
             |ui| {
                 assert_eq!(
-                    s.draw(ui, "Not checked", crate::session::Action::Files, None, None),
+                    s.draw(ui, "Not checked", None, None),
                     crate::session::Action::Stay
                 );
             },

@@ -15,7 +15,70 @@ pub struct Detected {
     /// Primary choice ID to Titanium paths, including missing or changed
     /// members. These are inspection expectations, not download locations.
     pub projected: BTreeMap<String, Vec<Entry>>,
+    /// A named pack and its loose counterpart can both be present on MA.
+    named_copies: BTreeSet<String>,
     pub ambiguous: bool,
+}
+
+impl Detected {
+    /// A managed switch owns the loose files. A separate named installation
+    /// should still be detected on MA if it passed its own threshold.
+    pub fn discard_loose_graphics(&mut self) {
+        for id in self.projected.keys() {
+            if !self.named_copies.contains(id) {
+                self.selected.remove(id);
+            }
+        }
+        self.projected.clear();
+    }
+
+    /// Imported files are read-only projections of signed components. Never
+    /// offer stock replacements for these paths or infer a missing cache.
+    pub fn with_imports(
+        &self,
+        mut selection: Selection,
+        enabled: &BTreeSet<String>,
+        explicit: &BTreeSet<String>,
+        inspect: bool,
+    ) -> Selection {
+        if self.projected.is_empty() {
+            return selection;
+        }
+        let mut paths: BTreeMap<_, _> = self
+            .projected
+            .iter()
+            .flat_map(|(id, files)| {
+                files
+                    .iter()
+                    .map(move |e| (e.path.to_ascii_lowercase(), (id, e)))
+            })
+            .collect();
+        selection.files.retain(|e| {
+            if super::p99_version(&e.component) {
+                paths.remove(&e.path.to_ascii_lowercase());
+                return true;
+            }
+            if paths.contains_key(&e.path.to_ascii_lowercase()) {
+                return false;
+            }
+            !self.projected.contains_key(&e.component)
+                || self.named_copies.contains(&e.component)
+                || explicit.contains(&e.component)
+        });
+        selection
+            .excluded
+            .retain(|p| !paths.contains_key(&p.to_ascii_lowercase()));
+        for (id, file) in paths.into_values() {
+            if inspect && enabled.contains(id) {
+                selection.files.push(file.clone());
+            } else {
+                selection.excluded.push(file.path.clone());
+            }
+        }
+        selection.files.sort_by(|a, b| a.path.cmp(&b.path));
+        selection.excluded.sort();
+        selection
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -48,23 +111,31 @@ fn candidates(doc: &Manifest, profile: &str, ma: bool) -> Result<Vec<Candidate>>
     }
     let mut result = Vec::new();
     for id in &primary.optional {
-        let legacy = format!("legacy-{id}");
-        let original = !ma && graphics.contains(id.as_str());
-        let source = if original { &legacy } else { id };
-        let Some(mut files) = groups.remove(source.as_str()) else {
-            continue;
-        };
-        let location = if original {
-            if !graphics.contains(source.as_str())
-                || !doc
+        if graphics.contains(id.as_str()) {
+            // Both clients can point at a folder modified by a pre-launcher
+            // texture pack. Only MA also checks independent named copies.
+            let legacy = format!("legacy-{id}");
+            if graphics.contains(legacy.as_str())
+                && doc
                     .profiles
                     .iter()
-                    .any(|p| p.executable == "original" && p.optional.contains(source))
+                    .any(|p| p.executable == "original" && p.optional.contains(&legacy))
+                && let Some(files) = groups.remove(legacy.as_str())
             {
+                result.push(Candidate {
+                    id: id.clone(),
+                    location: Location::Graphics,
+                    files,
+                });
+            }
+            if !ma {
                 continue;
             }
-            Location::Graphics
-        } else if !ma && files.iter().all(|f| f.kind == Kind::Map) {
+        }
+        let Some(mut files) = groups.remove(id.as_str()) else {
+            continue;
+        };
+        let location = if !ma && files.iter().all(|f| f.kind == Kind::Map) {
             // Stock maps are implicit on Titanium. Only named packs get
             // projected, never the stock map leaves gated by zone selection.
             let prefix = format!("maps/packs/{id}/");
@@ -246,8 +317,13 @@ pub fn packs(
     ensure!(!control.cancel.load(Ordering::Relaxed), "cancelled");
     let doc = Manifest::parse(json)?;
     let root = Root::open(root)?;
+    let unmanaged = matches!(crate::repair::graphics::active_pack(&root.path), Ok(None))
+        && matches!(crate::repair::graphics::pending(&root.path), Ok(p) if p.is_empty());
     let mut options = Vec::new();
     for option in candidates(&doc, profile, ma)? {
+        if option.location == Location::Graphics && !unmanaged {
+            continue;
+        }
         if plausible(&root, &option.files, control)? {
             options.push(option);
         }
@@ -275,6 +351,9 @@ pub fn packs(
     }
     for option in options.iter().filter(|o| o.location == Location::Direct) {
         if detected(&option.files, matches) {
+            if result.projected.contains_key(&option.id) {
+                result.named_copies.insert(option.id.clone());
+            }
             result.selected.insert(option.id.clone());
         }
     }
@@ -476,7 +555,7 @@ mod tests {
     }
 
     #[test]
-    fn titanium_uses_root_replacements_while_ma_uses_named_directories() -> Result<()> {
+    fn both_clients_recognize_imports_and_ma_also_checks_named_directories() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let root = dir.path();
         fs::create_dir_all(root.join("maps/packs/atlas"))?;
@@ -494,19 +573,98 @@ mod tests {
         assert_eq!(found.projected["other"][0].path, "maps/zone.txt");
         assert_eq!(found.projected["hd"][0].path, "zone.s3d");
         let native = read(root, true)?;
-        assert!(native.projected.is_empty());
+        assert_eq!(native.projected["hd"][0].path, "zone.s3d");
         assert_eq!(
             native.selected,
-            BTreeSet::from(["atlas".into(), "sharp".into()])
+            BTreeSet::from(["atlas".into(), "sharp".into(), "hd".into()])
         );
         fs::write(root.join("classic.s3d"), b"sharp")?;
         let mixed = read(root, false)?;
         assert!(mixed.ambiguous);
         assert_eq!(mixed.selected, BTreeSet::from(["other".into()]));
         assert_eq!(mixed.projected.len(), 1);
+        let native = read(root, true)?;
+        assert!(native.ambiguous && native.projected.is_empty());
+        assert_eq!(
+            native.selected,
+            BTreeSet::from(["atlas".into(), "sharp".into()])
+        );
         fs::write(root.join("maps/zone.txt"), b"orig")?;
         assert!(read(root, true)?.selected.contains("originals"));
         assert_eq!(fs::read(root.join("zone.s3d"))?, b"hd");
+        Ok(())
+    }
+
+    #[test]
+    fn ma_verifies_loose_and_named_copies_separately_and_respects_p99() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let loose = "classic.s3d";
+        let named = "graphics/packs/sharp/classic.s3d";
+        fs::write(root.join(loose), b"sharp")?;
+        let json = fixture()?;
+        let mut stock = super::super::resolve(&json, "primary", &["sharp".into()])?;
+        let enabled = BTreeSet::from(["sharp".into()]);
+        let imports = read(root, true)?;
+        assert_eq!(imports.selected, enabled);
+        let inspect = |detected: &Detected, stock: &Selection, scan| {
+            detected.with_imports(stock.clone(), &enabled, &BTreeSet::new(), scan)
+        };
+        let scanned = inspect(&imports, &stock, true);
+        assert!(
+            scanned
+                .files
+                .iter()
+                .any(|e| e.path == loose && e.component == "legacy-sharp")
+        );
+        assert!(scanned.files.iter().all(|e| e.path != named));
+        let repair = inspect(&imports, &stock, false);
+        assert!(
+            repair
+                .files
+                .iter()
+                .all(|e| e.path != named && e.path != loose)
+        );
+        fs::create_dir_all(root.join("graphics/packs/sharp"))?;
+        fs::write(root.join(named), b"sharp")?;
+        let both = read(root, true)?;
+        let scanned = inspect(&both, &stock, true);
+        assert!(
+            scanned
+                .files
+                .iter()
+                .any(|e| e.path == loose && e.component == "legacy-sharp")
+        );
+        assert!(scanned.files.iter().any(|e| e.path == named));
+        let repair = inspect(&both, &stock, false);
+        assert!(repair.files.iter().any(|e| e.path == named));
+        assert!(repair.files.iter().all(|e| e.path != loose));
+
+        stock
+            .files
+            .iter_mut()
+            .find(|f| f.path == loose)
+            .unwrap()
+            .component = "p99-v62".into();
+        for scan in [false, true] {
+            let selected = inspect(&both, &stock, scan);
+            assert_eq!(selected.files.iter().filter(|e| e.path == loose).count(), 1);
+            assert!(
+                selected
+                    .files
+                    .iter()
+                    .any(|e| e.path == loose && e.component == "p99-v62")
+            );
+        }
+        fs::create_dir(root.join(".eq-launcher-graphics"))?;
+        fs::write(
+            root.join(".eq-launcher-graphics/last-pack.json"),
+            br#"{"version":1,"pack":"sharp"}"#,
+        )?;
+        let managed = read(root, true)?;
+        assert!(managed.projected.is_empty() && managed.selected.contains("sharp"));
+        fs::remove_file(root.join(named))?;
+        assert!(!read(root, true)?.selected.contains("sharp"));
         Ok(())
     }
 

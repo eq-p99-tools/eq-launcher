@@ -1,0 +1,5 @@
+features:
+  - "Open **Files & packs** from Play to check your choices before verifying files or reopening your last scan. **Review changes** now has its own screen with a link back to your scan results."
+  - "The launcher recognizes texture packs copied straight into an existing game folder, even when you use MA Client."
+fixes:
+  - "**Review changes** reuses the last scan for verified files and still checks files that could be replaced."

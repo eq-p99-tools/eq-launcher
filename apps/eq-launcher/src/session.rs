@@ -55,8 +55,6 @@ pub enum Action {
     Stay,
     Seeding,
     Files,
-    Verify,
-    ViewScan,
     Change,
     Install,
 }
@@ -452,7 +450,6 @@ impl Session {
         &mut self,
         ui: &mut Ui,
         health: &str,
-        health_action: Action,
         seeding: Option<&str>,
         release: Option<&eq_install::manifest::P99Release>,
     ) -> Action {
@@ -483,10 +480,6 @@ impl Session {
                 let can_share = seeding.is_some() && (can_navigate || self.active());
                 let previous = self.transfer_editor.take();
                 more_menu(ui, can_navigate || can_share, |ui| {
-                    if can_navigate && ui.button("Files & packs").clicked() {
-                        action = Action::Files;
-                        ui.close();
-                    }
                     if let Some(status) = seeding
                         && ui.button("Seeding").on_hover_text(status).clicked()
                     {
@@ -535,16 +528,11 @@ impl Session {
         form_card(ui, |ui| {
             field(ui, "Installation health", |ui| {
                 ui.horizontal(|ui| {
-                    let label = match health_action {
-                        Action::Verify => "Verify files",
-                        Action::ViewScan => "View last scan",
-                        _ => "Manage files",
-                    };
                     if ui
-                        .add_enabled(can_navigate, egui::Button::new(label))
+                        .add_enabled(can_navigate, egui::Button::new("Files & packs"))
                         .clicked()
                     {
-                        action = health_action;
+                        action = Action::Files;
                     }
                     ui.add(egui::Label::new(egui::RichText::new(health).color(MUTED)).truncate());
                 })

@@ -503,6 +503,7 @@ enum Screen {
     Files,
     Install,
     Results,
+    Changes,
 }
 
 #[derive(Default)]
@@ -558,6 +559,9 @@ struct Launcher {
     session: session::Session,
     install: Option<install::Wizard>,
     catalog: Catalog,
+    // While checking the installation receipt, retain the user's pack choices.
+    saved_packs: Option<Catalog>,
+    managed_install: bool,
     bundle: Option<torrents::Bundle>,
     p99_release: Option<manifest::P99Release>,
     refresh: Option<signed_inventory::Pending>,
@@ -573,6 +577,7 @@ struct Launcher {
     output: Option<Outcome>,
     confirming: bool,
     review: Option<review::Review>,
+    review_return: Option<Box<(Outcome, review::Review)>>,
     error: Option<String>,
     retry_repair: bool,
 }
@@ -592,6 +597,8 @@ impl Launcher {
             session: session::Session::default(),
             install: None,
             catalog: Catalog::demo()?,
+            saved_packs: None,
+            managed_install: false,
             bundle: None,
             p99_release: None,
             refresh: None,
@@ -607,6 +614,7 @@ impl Launcher {
             output: None,
             confirming: false,
             review: None,
+            review_return: None,
             error: None,
             retry_repair: false,
         })
@@ -641,6 +649,14 @@ impl Launcher {
     }
 
     fn start(&mut self, request: Request) {
+        // Keep the exact scan (including ignored edits and the active tab)
+        // through the inventory refresh and review. Never restore it after a write.
+        self.review_return =
+            if matches!(request, Request::PreviewChanges(_)) && self.has_last_scan() {
+                self.output.take().zip(self.review.take()).map(Box::new)
+            } else {
+                None
+            };
         if matches!(request, Request::Scan) {
             // Scan the locally authenticated selection immediately. Reuse an
             // in-flight navigation check rather than queueing behind it.
@@ -665,7 +681,9 @@ impl Launcher {
         self.scan_ma = Some(self.session.is_ma());
         self.scan_open = false;
         self.retry_repair = false;
-        self.versions = None;
+        if self.review_return.is_none() {
+            self.versions = None;
+        }
         self.unfinished.clear();
         self.files = true;
         self.confirming = false;
@@ -724,7 +742,13 @@ impl Launcher {
                     request,
                     target,
                     selection,
-                    self.include_damaged,
+                    job::PreviewOptions {
+                        include_damaged: self.include_damaged,
+                        verified: self
+                            .review_return
+                            .as_ref()
+                            .and_then(|scan| scan.1.verified.clone()),
+                    },
                     self.bundle.clone(),
                     self.catalog.name == torrents::NAME,
                     self.catalog.activation(),
@@ -798,14 +822,24 @@ impl Launcher {
         }
     }
 
+    fn cancel_preview(&mut self) {
+        self.output = None;
+        self.review = None;
+        if let Some(scan) = self.review_return.take() {
+            let (output, review) = *scan;
+            self.output = Some(output);
+            self.review = Some(review);
+            self.scan_open = true;
+        }
+    }
+
     fn review_download(&mut self, ui: &mut Ui) {
         let ready = self.ready_changes().is_some();
         let Some(approved) = download_actions(ui, "Apply changes", ready) else {
             return;
         };
         if !approved {
-            self.output = None;
-            self.review = None;
+            self.cancel_preview();
         } else if ready && let Some(Outcome::Changes(plan)) = self.output.take() {
             self.start(Request::ApplyChanges(plan));
         }
@@ -814,6 +848,16 @@ impl Launcher {
     fn poll(&mut self) {
         self.poll_scan_refresh();
         let Some(job) = self.job.as_ref() else { return };
+        if self.review_return.is_some() && job.cancelled() && !self.closing {
+            // A read-only preview can be cancelled during either the list
+            // refresh or planning, even if completion raced with the click.
+            if !matches!(job.result.try_recv(), Err(TryRecvError::Empty)) {
+                self.job = None;
+                self.refresh = None;
+                self.cancel_preview();
+            }
+            return;
+        }
         if self.refresh.is_some() {
             self.poll_inventory();
             return;
@@ -846,6 +890,7 @@ impl Launcher {
                 });
             }
             failure @ (Ok(Err(_)) | Err(TryRecvError::Disconnected)) => {
+                self.review_return = None;
                 let reason = if let Ok(Err(error)) = failure {
                     format!("{error:#}")
                 } else {
@@ -875,6 +920,62 @@ impl Launcher {
         self.reveal_results = true;
     }
 
+    fn enter_pack_selection(&mut self) {
+        if self.inventory_error.is_some() || self.bundle.is_none() {
+            return;
+        }
+        let Some(root) = &self.target else { return };
+        if self.catalog.name == titanium::INVENTORY
+            && let Some(bundle) = &self.bundle
+        {
+            let packs = self
+                .saved_packs
+                .take()
+                .filter(|catalog| catalog.bytes == bundle.manifest());
+            match packs.map_or_else(|| bundle.inventory(), Ok) {
+                Ok(catalog) => self.catalog = catalog,
+                Err(e) => {
+                    self.error = Some(format!("{e:#}"));
+                    return;
+                }
+            }
+        }
+        self.catalog.bind_client(root, self.session.is_ma());
+        // A first scan detects only. Validation always needs the user's
+        // explicit click after the inferred selection is visible.
+        if self.catalog.needs_detection() && self.catalog.conflict.is_none() {
+            self.start(Request::Scan);
+        }
+    }
+
+    fn use_receipt(&mut self) -> bool {
+        let Some(root) = &self.target else {
+            return false;
+        };
+        match Catalog::installed(root) {
+            Ok(Some(receipt)) => {
+                if self.catalog.name == torrents::NAME {
+                    self.saved_packs = Some(std::mem::replace(&mut self.catalog, receipt));
+                } else {
+                    self.catalog = receipt;
+                }
+                true
+            }
+            _ => {
+                self.error = Some(
+                    "The installation record is unavailable. Verify your selected packs instead."
+                        .into(),
+                );
+                self.output = None;
+                self.review = None;
+                self.managed_install = false;
+                self.scan_open = false;
+                self.enter_pack_selection();
+                false
+            }
+        }
+    }
+
     fn settings(&mut self, ui: &mut Ui) {
         form_card(ui, |ui| {
             let mut selected = self.target.clone();
@@ -894,18 +995,7 @@ impl Launcher {
                     self.set_inventory(&root);
                     self.target = Some(root);
                 }
-            }
-            let mut changed = false;
-            // Play can scan the entire local installation receipt. Files &
-            // packs always offers the signed choices when they are available.
-            if (self.job.is_none() || self.checking_packs())
-                && self.catalog.name == titanium::INVENTORY
-                && let Some(bundle) = &self.bundle
-            {
-                match bundle.inventory() {
-                    Ok(catalog) => self.catalog = catalog,
-                    Err(e) => self.error = Some(format!("{e:#}")),
-                }
+                self.enter_pack_selection();
             }
             if let Some(root) = &self.target {
                 self.catalog.bind_client(root, self.session.is_ma());
@@ -920,28 +1010,17 @@ impl Launcher {
                     )
                 });
             }
-            match self.catalog.controls(ui) {
-                Ok(c) => changed |= c,
+            let changed = match self.catalog.controls(ui) {
+                Ok(c) => c,
                 Err(e) => {
                     self.confirming = false;
                     self.output = None;
                     self.error = Some(format!("Could not load inventory. {e:#}"));
                     return;
                 }
-            }
-            if !self.catalog.profiles.is_empty() {
-                ui.separator();
-                field(ui, "Repairs", |ui| {
-                    if self.bundle.is_none() {
-                        ui.colored_label(MUTED, "File list unavailable. Retry to enable repairs.");
-                    } else {
-                        changed |= ui.checkbox(&mut self.include_damaged, "Include modified files")
-                            .on_hover_text("Preview replacements for changed game and pack files. Review them before approving. The launcher backs up your files first.")
-                            .changed();
-                    }
-                });
-            }
+            };
             if changed {
+                self.include_damaged = false;
                 self.confirming = false;
                 self.output = None;
                 self.review = None;
@@ -955,37 +1034,42 @@ impl Launcher {
                 "Multiple packs match the same files. Choose which one to use.",
             );
         }
-        if matches!(&self.output, Some(Outcome::Changes(plan)) if plan.has_changes()) {
-            return;
-        }
         let original =
             self.catalog.single_graphics && self.catalog.options.iter().any(|item| item.graphics);
         if original {
             ui.label("Install the pack, then preview the switch. Clear the selection to restore originals.");
         }
         ui.horizontal_wrapped(|ui| {
-            let ready = self.target.is_some() && self.catalog.conflict.is_none();
-            if let Some(bundle) = self.bundle.clone()
-                && primary(ui, "Review changes", ready && !self.checking_packs())
-            {
-                self.start(Request::PreviewChanges(bundle));
-            }
-            if ui
-                .add_enabled(
-                    ready,
-                    egui::Button::new(if self.has_last_scan() {
-                        "Scan again"
-                    } else {
-                        "Verify files"
-                    }),
-                )
-                .on_hover_text("Check files without installing or changing anything.")
-                .clicked()
-            {
+            let ready = self.target.is_some()
+                && self.catalog.conflict.is_none()
+                && !self.catalog.profiles.is_empty()
+                && (self.job.is_none() || self.checking_packs());
+            let full_scan = self.managed_install && self.catalog.name == torrents::NAME;
+            let receipt_cached = full_scan && self.has_last_scan() && matches!(self.output, Some(Outcome::Installed(_)));
+            if self.has_last_scan() && !receipt_cached {
+                if primary(ui, "View last scan", ready) {
+                    self.view_last_scan();
+                }
+                if ui
+                    .add_enabled(ready, egui::Button::new("Scan again"))
+                    .clicked()
+                {
+                    self.start(Request::Scan);
+                }
+            } else if primary(ui, "Verify files", ready) {
                 self.start(Request::Scan);
             }
-            if self.has_last_scan() && ui.button("View last scan").clicked() {
-                self.view_last_scan();
+            if full_scan && ui.add_enabled(
+                ready,
+                egui::Button::new(if receipt_cached { "View full scan" } else { "Verify full install" }),
+            ).on_hover_text("Check the files recorded at installation instead of the pack selection above.")
+                .clicked() && self.use_receipt()
+            {
+                if receipt_cached {
+                    self.view_last_scan();
+                } else {
+                    self.start(Request::Scan);
+                }
             }
             if original
                 && ui
@@ -1048,7 +1132,7 @@ impl Launcher {
                     }
                 };
                 ui.add(egui::Label::new(RichText::new(label).strong()).truncate());
-                if total > 0 {
+                if total > 0 && self.review_return.is_none() {
                     let status = if bytes {
                         transfer_amount(done, total)
                     } else {
@@ -1074,13 +1158,13 @@ impl Launcher {
             if self.retry_repair {
                 let (message, reason) = error.split_once('\n').unwrap_or((error, ""));
                 ui.colored_label(GOLD, message);
-                if let Some(bundle) = self.bundle.clone()
+                if self.bundle.is_some()
                     && ui
                         .button("Try again")
                         .on_hover_text("Check the files again and review the remaining changes.")
                         .clicked()
                 {
-                    self.start(Request::PreviewChanges(bundle));
+                    self.start(Request::Scan);
                     return;
                 }
                 ui.collapsing("Details", |ui| ui.label(reason));
@@ -1149,6 +1233,9 @@ impl Launcher {
     }
 
     fn set_inventory(&mut self, root: &Path) {
+        self.review_return = None;
+        self.saved_packs = None;
+        self.managed_install = false;
         self.scan_refresh = None;
         self.versions = None;
         self.retry_repair = false;
@@ -1159,7 +1246,10 @@ impl Launcher {
         self.error = None;
         self.reveal_results = false;
         self.catalog = match Catalog::installed(root) {
-            Ok(Some(catalog)) => catalog,
+            Ok(Some(catalog)) => {
+                self.managed_install = true;
+                catalog
+            }
             Ok(None) if self.bundle.is_some() => {
                 match self.bundle.as_ref().expect("configured").inventory() {
                     Ok(catalog) => catalog,
@@ -1351,7 +1441,11 @@ impl Launcher {
         if self.install.is_some() {
             Screen::Install
         } else if self.files {
-            if self.scan_open
+            if (self.review_return.is_some() && self.job.is_some())
+                || matches!(self.output, Some(Outcome::Changes(_)))
+            {
+                Screen::Changes
+            } else if self.scan_open
                 && self.review.is_some()
                 && self.output.is_some()
                 && self.job.is_none()
@@ -1386,16 +1480,12 @@ impl Launcher {
             .inner;
         if back || (!updating && ui.input(|i| i.key_pressed(egui::Key::Escape))) {
             self.open_files();
+            self.enter_pack_selection();
             return;
         }
         if again {
-            if matches!(self.output, Some(Outcome::Installed(_)))
-                && let Some(root) = self.target.clone()
-            {
-                self.set_inventory(&root);
-                if self.catalog.name != titanium::INVENTORY {
-                    return;
-                }
+            if matches!(self.output, Some(Outcome::Installed(_))) && !self.use_receipt() {
+                return;
             }
             self.start(Request::Scan);
             return;
@@ -1470,6 +1560,7 @@ impl Launcher {
         if !self.unfinished.is_empty() {
             ui.colored_label(GOLD,"An earlier repair or pack change was interrupted. Preview the remaining changes before playing.");
         }
+        let switching = self.catalog.activation().pending();
         let mut can_repair = self.bundle.is_some() && self.target.is_some();
         if let Some(found) = self.catalog.detected().filter(|d| !d.projected.is_empty()) {
             let mut differences: BTreeSet<_> = report
@@ -1494,6 +1585,13 @@ impl Launcher {
                     differences.remove(file.path.as_str());
                 }
                 if differences.len() < before {
+                    if self.session.is_ma() {
+                        ui.colored_label(MUTED, format!(
+                            "Changed or missing {} files are in the game folder. MA packs install separately.",
+                            option.label
+                        ));
+                        continue;
+                    }
                     ui.horizontal_wrapped(|ui| {
                         ui.colored_label(MUTED, "To reinstall these files, select");
                         if ui
@@ -1506,7 +1604,7 @@ impl Launcher {
                     });
                 }
             }
-            can_repair &= !differences.is_empty();
+            can_repair &= switching || !differences.is_empty();
         }
         let mut preview = false;
         ui.add_enabled_ui(
@@ -1520,26 +1618,37 @@ impl Launcher {
                     let Some(review) = &mut self.review else {
                         return;
                     };
-                    preview = review.draw(ui, report, &mut self.include_damaged, can_repair);
+                    preview =
+                        review.draw(ui, report, &mut self.include_damaged, can_repair, switching);
                 });
             },
         );
         if preview && let Some(bundle) = self.bundle.clone() {
             if matches!(self.output, Some(Outcome::Installed(_)))
-                && let Some(root) = self.target.clone()
+                && self.catalog.name != titanium::INVENTORY
+                && !self.use_receipt()
             {
-                let damaged = self.include_damaged;
-                self.set_inventory(&root);
-                self.include_damaged = damaged;
-                if self.catalog.name != titanium::INVENTORY {
-                    return;
-                }
+                return;
             }
             self.start(Request::PreviewChanges(bundle));
         }
     }
 
     fn page(&mut self, ui: &mut Ui) {
+        if self.screen() == Screen::Changes {
+            let idle = self.job.is_none();
+            let back = back_to(ui, "Back to scan results", idle);
+            if back || (idle && ui.input(|i| i.key_pressed(egui::Key::Escape))) {
+                self.cancel_preview();
+                return;
+            }
+            ui.heading("Review changes");
+            if std::mem::take(&mut self.reveal_results) {
+                ui.scroll_to_cursor(Some(egui::Align::Min));
+            }
+            card(ui, |ui| self.results(ui));
+            return;
+        }
         if self.refresh.is_some() && !self.checking_packs() {
             self.results(ui);
             return;
@@ -1582,7 +1691,6 @@ impl Launcher {
             let action = self.session.draw(
                 ui,
                 &health,
-                self.health_action(),
                 self.sharing.as_ref().map(sharing::Sharing::status),
                 self.p99_release.as_ref(),
             );
@@ -1600,32 +1708,14 @@ impl Launcher {
             }
             match action {
                 session::Action::Stay => (),
-                session::Action::ViewScan => {
-                    if self.has_last_scan() {
-                        self.view_last_scan();
-                    } else {
-                        self.open_files();
-                    }
-                }
                 session::Action::Seeding => {
                     if let Some(sharing) = &mut self.sharing {
                         sharing.edit();
                     }
                 }
-                session::Action::Files => self.open_files(),
-                session::Action::Verify => {
-                    // The updater can replace the inventory in this same frame.
-                    let root = self.session.root().to_owned();
-                    if root.join(titanium::INVENTORY).is_file() {
-                        self.set_inventory(&root);
-                    } else {
-                        self.catalog.bind_client(&root, self.session.is_ma());
-                    }
-                    if self.can_verify_game() {
-                        self.start(Request::Scan);
-                    } else {
-                        self.open_files();
-                    }
+                session::Action::Files => {
+                    self.open_files();
+                    self.enter_pack_selection();
                 }
                 session::Action::Change => self.choose_game(),
                 session::Action::Install => {
@@ -1639,17 +1729,12 @@ impl Launcher {
         }
         let idle = self.job.is_none() && !self.confirming;
         let checking = self.checking_packs();
-        let (back, saved) = transfer_limits::files_header(
+        let (back, _) = transfer_limits::files_header(
             ui,
             self.session.visible,
             idle || checking,
             &mut self.file_limits,
         );
-        if saved && matches!(self.output, Some(Outcome::Changes(_))) {
-            self.output = None;
-            self.review = None;
-            self.unfinished.clear();
-        }
         if back {
             self.scan_refresh = None;
             // A navigation check never holds the player on this screen.
@@ -1661,10 +1746,7 @@ impl Launcher {
             self.file_limits = None;
             self.files = false;
             // Never carry a pending repair plan across a game session.
-            if matches!(
-                self.output,
-                Some(Outcome::Changes(_) | Outcome::Graphics(_))
-            ) {
+            if matches!(self.output, Some(Outcome::Graphics(_))) {
                 self.output = None;
                 self.review = None;
             }
@@ -1680,7 +1762,6 @@ impl Launcher {
             if checking {
                 ui.spinner().on_hover_text("Checking for new packs");
             } else if self.job.is_none()
-                && self.output.is_none()
                 && self.error.is_none()
                 && let Some(found) = self.catalog.detected()
             {
@@ -1690,10 +1771,12 @@ impl Launcher {
                     1 => "Detected 1 pack".to_owned(),
                     n => format!("Detected {n} packs"),
                 };
-                ui.colored_label(
-                    MUTED,
-                    format!("{summary}. Review your choices, then select Verify files."),
-                );
+                let hint = if self.has_last_scan() {
+                    summary
+                } else {
+                    format!("{summary}. Review your choices, then select Verify files.")
+                };
+                ui.colored_label(MUTED, hint);
             }
         });
         if self.job.is_some() && !checking {
@@ -1704,11 +1787,7 @@ impl Launcher {
             card(ui, |ui| self.results(ui));
         }
         ui.add_enabled_ui(idle || checking, |ui| self.settings(ui));
-        if !checking
-            && (matches!(
-                self.output,
-                Some(Outcome::Changes(_) | Outcome::Graphics(_))
-            ) || self.error.is_some())
+        if !checking && (matches!(self.output, Some(Outcome::Graphics(_))) || self.error.is_some())
         {
             if std::mem::take(&mut self.reveal_results) {
                 ui.scroll_to_cursor(Some(egui::Align::Min));
@@ -1722,16 +1801,6 @@ impl Launcher {
             && self.output.is_some()
             && self.error.is_none()
             && self.scan_ma == Some(self.session.is_ma())
-    }
-
-    fn health_action(&self) -> session::Action {
-        if !self.can_verify_game() {
-            session::Action::Files
-        } else if self.has_last_scan() {
-            session::Action::ViewScan
-        } else {
-            session::Action::Verify
-        }
     }
 
     fn view_last_scan(&mut self) {
@@ -1796,8 +1865,11 @@ impl Launcher {
         }
         let page = self.screen();
         let home = page == Screen::Home;
-        let footer =
-            self.session.visible && matches!(page, Screen::Play | Screen::Files | Screen::Results);
+        let footer = self.session.visible
+            && matches!(
+                page,
+                Screen::Play | Screen::Files | Screen::Results | Screen::Changes
+            );
         let playing = self.session.active();
         if footer && page != Screen::Play {
             self.session.poll_outside_play(ui);
@@ -1839,6 +1911,7 @@ impl Launcher {
             });
         if !playing && self.session.active() && self.files {
             // A game can change files. Never reuse a write plan across a launch.
+            self.review_return = None;
             if matches!(
                 self.output,
                 Some(Outcome::Changes(_) | Outcome::Graphics(_))

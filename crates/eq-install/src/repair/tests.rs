@@ -1214,6 +1214,71 @@ fn p99_ownership_change_invalidates_stock_repair_before_staging_and_apply() -> R
 }
 
 #[test]
+fn review_reuses_verified_files_only_for_the_same_folder_and_expectations() -> Result<()> {
+    let f = Fixture::new();
+    let selected = selection(&["zone.s3d", "missing.s3d", "edit.s3d"]);
+    let zone = f.target.join("zone.s3d");
+    fs::write(&zone, b"abc")?;
+    fs::write(f.target.join("edit.s3d"), b"old")?;
+    let report = crate::scan::inspect(&f.target, &selected, &control())?;
+    let verified = torrent::VerifiedFiles::from_scan(&f.target, &selected, &report)?;
+    let preview = |root: &Path, selection: &Selection| {
+        torrent::preview_combined(
+            root,
+            &f._tmp.path().join("stage"),
+            selection,
+            torrent::Sources {
+                torrents: &selection.files,
+                publisher: &[],
+                verified: Some(&verified),
+            },
+            &control(),
+            None,
+            torrent::UpdateOptions {
+                signed: None,
+                previous: &[],
+                include_damaged: true,
+            },
+        )
+    };
+    // A same-size edit after the scan stays out of the reviewed writes.
+    // A file previously damaged but now restored is checked again.
+    fs::write(&zone, b"new")?;
+    fs::write(f.target.join("edit.s3d"), b"abc")?;
+    let plan = preview(&f.target, &selected)?;
+    assert_eq!(plan.additions(), &selected.files[1..2]);
+    assert!(plan.replacements().is_empty());
+    fs::write(f.donor.join("zone.s3d"), b"new")?;
+    assert_eq!(
+        preview(&f.donor, &selected)?.replacements(),
+        &selected.files[..1]
+    );
+    let mut changed = selected.clone();
+    changed.files[0].sha256 = "d".repeat(64);
+    assert_eq!(
+        preview(&f.target, &changed)?.replacements(),
+        &changed.files[..1]
+    );
+    let mut revised = selected.clone();
+    revised.revision.push('2');
+    assert_eq!(
+        preview(&f.target, &revised)?.replacements(),
+        &selected.files[..1]
+    );
+    fs::write(&zone, b"different size")?;
+    assert_eq!(
+        preview(&f.target, &selected)?.replacements(),
+        &selected.files[..1]
+    );
+    fs::remove_file(&zone)?;
+    assert_eq!(
+        preview(&f.target, &selected)?.additions(),
+        &selected.files[..2]
+    );
+    Ok(())
+}
+
+#[test]
 fn combined_sources_only_extend_missing_named_packs_and_stage_once() -> Result<()> {
     let f = Fixture::new();
     let selected = selection(&[
@@ -1239,6 +1304,7 @@ fn combined_sources_only_extend_missing_named_packs_and_stage_once() -> Result<(
         torrent::Sources {
             torrents: &selected.files[..2],
             publisher: &publisher,
+            verified: None,
         },
         &control(),
         None,

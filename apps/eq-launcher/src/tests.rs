@@ -11,6 +11,7 @@ fn page_slides_follow_navigation_and_respect_disabled_animation() {
         (Screen::Play, Screen::Install),
         (Screen::Play, Screen::Files),
         (Screen::Files, Screen::Results),
+        (Screen::Results, Screen::Changes),
     ] {
         nav.offset(from, 1., 0.16);
         let start = nav.offset(to, 2., 0.16);
@@ -183,7 +184,7 @@ fn play_health_shows_pack_scope_only_after_verification() -> Result<()> {
 }
 
 #[test]
-fn play_reopens_the_same_report_until_an_explicit_rescan() -> Result<()> {
+fn play_visits_pack_selection_before_reopening_the_same_report() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path().join("game");
     managed_folder(&root)?;
@@ -194,7 +195,7 @@ fn play_reopens_the_same_report_until_an_explicit_rescan() -> Result<()> {
     let first = app.health();
     app.open_files();
     app.files = false;
-    assert_eq!(app.health_action(), session::Action::ViewScan);
+    assert!(app.has_last_scan());
     // Reopening must not hash files again. A fresh scan will notice the edit.
     fs::write(root.join("eqgame.exe"), b"changed")?;
     let ctx = egui::Context::default();
@@ -234,6 +235,9 @@ fn play_reopens_the_same_report_until_an_explicit_rescan() -> Result<()> {
         }));
         frame(app, events);
     };
+    click(&mut app, "Files & packs");
+    assert_eq!(app.screen(), Screen::Files);
+    assert!(app.job.is_none() && app.has_last_scan());
     click(&mut app, "View last scan");
     assert_eq!(app.screen(), Screen::Results);
     assert!(app.job.is_none() && app.scan_refresh.is_none());
@@ -245,7 +249,38 @@ fn play_reopens_the_same_report_until_an_explicit_rescan() -> Result<()> {
     let second = tmp.path().join("other");
     managed_folder(&second)?;
     app.select_game(&second, SelectionSource::Resume)?;
-    assert_eq!(app.health_action(), session::Action::Verify);
+    assert!(!app.has_last_scan());
+    Ok(())
+}
+
+#[test]
+fn full_scan_review_returns_to_receipt_then_preserves_pack_choices() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("game");
+    managed_folder(&root)?;
+    let mut app = Launcher::new()?;
+    app.enable_torrents(Some(repair_bundle()))?;
+    app.select_game(&root, SelectionSource::Resume)?;
+    app.open_files();
+    app.enter_pack_selection();
+    finish_detection(&mut app);
+    app.catalog.extras.insert("luclin".into());
+    let choices = app.catalog.extras.clone();
+    assert!(app.managed_install && app.use_receipt());
+    app.start(Request::Scan);
+    assert!(matches!(finish(&mut app), Outcome::Installed(_)));
+    let health = app.health();
+    app.start(Request::PreviewChanges(repair_bundle()));
+    assert!(app.review_return.is_some());
+    assert!(matches!(finish(&mut app), Outcome::Changes(_)));
+    app.cancel_preview();
+    assert_eq!(app.screen(), Screen::Results);
+    assert_eq!(app.health(), health);
+    app.open_files();
+    app.enter_pack_selection();
+    assert_eq!(app.screen(), Screen::Files);
+    assert!(app.has_last_scan() && app.job.is_none());
+    assert_eq!(app.catalog.extras, choices);
     Ok(())
 }
 
@@ -279,7 +314,7 @@ fn verify_and_detection_never_wait_on_the_navigation_check() -> Result<()> {
 }
 
 #[test]
-fn play_verifies_directly_only_with_a_loaded_inventory() -> Result<()> {
+fn play_always_opens_files_before_validation() -> Result<()> {
     let temp = tempfile::tempdir()?;
     for managed in [true, false] {
         let root = temp.path().join(if managed { "managed" } else { "other" });
@@ -302,11 +337,7 @@ fn play_verifies_directly_only_with_a_loaded_inventory() -> Result<()> {
             output.textures_delta.clear();
             output
         };
-        let label = if managed {
-            "Verify files"
-        } else {
-            "Manage files"
-        };
+        let label = "Files & packs";
         let out = frame(&mut app, vec![]);
         assert!(app.job.is_none() && !app.files);
         let pos = out
@@ -328,11 +359,8 @@ fn play_verifies_directly_only_with_a_loaded_inventory() -> Result<()> {
         }));
         frame(&mut app, events);
         assert!(app.files && !app.confirming);
-        if managed {
-            assert!(matches!(finish(&mut app), Outcome::Scanned(_, 0)));
-        } else {
-            assert!(app.job.is_none() && app.output.is_none());
-        }
+        assert_eq!(app.screen(), Screen::Files);
+        assert!(app.job.is_none() && app.output.is_none());
         assert!(!root.join("test.dat").exists());
     }
     Ok(())
@@ -425,10 +453,10 @@ fn more_link_and_chevron_open_the_same_play_menu() -> Result<()> {
         assert!(!menu.shapes.iter().any(|shape| {
             matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == "Refresh download list")
         }));
-        let files = label(&menu, "Files & packs");
-        assert!(files.top() > more.bottom());
-        frame(Some(files.center()));
-        assert!(app.files);
+        assert!(label(&menu, "Switch game folder").top() > more.bottom());
+        assert_eq!(menu.shapes.iter().filter(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == "Files & packs")
+        }).count(), 1);
     }
     Ok(())
 }
@@ -441,7 +469,8 @@ fn verify_pauses_for_detected_pack_edits_before_scanning() -> Result<()> {
     let mut app = Launcher::new()?;
     app.enable_torrents(Some(torrents::Bundle::test_only()))?;
     app.select_game(root.path(), SelectionSource::Resume)?;
-    app.start(Request::Scan);
+    app.open_files();
+    app.enter_pack_selection();
     finish_detection(&mut app);
     assert!(app.catalog.detected().unwrap().selected.contains("luclin"));
     assert!(app.catalog.extras.contains("luclin"));
@@ -628,12 +657,11 @@ fn compact_home_and_setup_keep_actions_visible() -> Result<()> {
     visible(&out, "Back to launcher");
     visible(&out, "Verify files");
     visible(&out, "Highres 4X HD");
-    assert_single_installation(&out, false);
+    assert_single_installation(&out);
     app.enable_torrents(Some(repair_bundle()))?;
     let out = frame(&mut app, DEFAULT_SIZE);
-    visible(&out, "Review changes");
-    visible(&out, "Include modified files");
-    assert_single_installation(&out, true);
+    visible(&out, "Verify files");
+    assert_single_installation(&out);
     app.files = false;
     app.install = Some(install::Wizard::default());
     for size in [DEFAULT_SIZE, larger] {
@@ -808,7 +836,7 @@ fn finish(app: &mut Launcher) -> &Outcome {
     app.output.as_ref().unwrap()
 }
 
-fn assert_single_installation(out: &egui::FullOutput, bundle: bool) {
+fn assert_single_installation(out: &egui::FullOutput) {
     let labels = out
         .shapes
         .iter()
@@ -819,7 +847,7 @@ fn assert_single_installation(out: &egui::FullOutput, bundle: bool) {
         .collect::<Vec<_>>();
     assert_eq!(labels.iter().filter(|&&label| label == "Browse").count(), 1);
     for action in ["Include modified files", "Review changes"] {
-        assert_eq!(labels.contains(&action), bundle, "{action}");
+        assert!(!labels.contains(&action), "{action}");
     }
     assert!(!labels.contains(&"Install packs") && !labels.contains(&"Preview repair"));
     for label in labels {
@@ -1080,9 +1108,8 @@ fn keyboard_verifies_and_previews_repairs_with_one_folder() -> Result<()> {
         activate(&mut app, "Manage files", 0);
         activate(&mut app, "Browse", 0);
         assert_eq!(app.target.as_ref(), Some(&target));
-        assert_single_installation(&frame(&mut app, &ctx, None), true);
-        activate(&mut app, "Verify files", 0);
         finish_detection(&mut app);
+        assert_single_installation(&frame(&mut app, &ctx, None));
         activate(&mut app, "Verify files", 0);
         assert!(matches!(finish(&mut app), Outcome::Scanned(_, 0)));
         assert_eq!(app.screen(), Screen::Results);
@@ -1121,7 +1148,9 @@ fn keyboard_verifies_and_previews_repairs_with_one_folder() -> Result<()> {
             })
         };
         assert!(shows("Apply changes") && shows("Files to install (1)"));
-        assert!(!shows("Review changes") && !shows("Verify files"));
+        assert_eq!(app.screen(), Screen::Changes);
+        assert!(shows("Review changes") && shows("Back to scan results"));
+        assert!(!shows("Verify files") && !shows("Browse"));
         activate(&mut app, "Files to install (1)", 0);
         for _ in 0..5 {
             frame(&mut app, &ctx, None);
@@ -1143,7 +1172,16 @@ fn keyboard_verifies_and_previews_repairs_with_one_folder() -> Result<()> {
         assert!(!shows("Review repair") && !shows("Max torrent connections"));
         assert!(!app.confirming && app.job.is_none());
         frame(&mut app, &ctx, Some(Key::Escape));
-        assert!(!app.confirming && app.job.is_none() && app.output.is_none());
+        assert!(!app.confirming && app.job.is_none() && app.has_last_scan());
+        assert_eq!(app.screen(), Screen::Results);
+        // Cancel the read-only planning job, including the race where the
+        // background worker has already sent its result before the click.
+        app.start(Request::PreviewChanges(app.bundle.clone().unwrap()));
+        assert_eq!(app.screen(), Screen::Changes);
+        app.job.as_ref().unwrap().cancel();
+        wait_for_job(&mut app);
+        assert!(app.has_last_scan() && app.error.is_none());
+        assert_eq!(app.screen(), Screen::Results);
         if recovery {
             assert_eq!(fs::read(target.join("classic.dat"))?, b"damaged");
         } else {

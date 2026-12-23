@@ -148,6 +148,7 @@ impl Launcher {
             }
         };
         if let Err(e) = result.and_then(|bundle| self.use_inventory(bundle, request)) {
+            self.review_return = None;
             self.output = None;
             self.review = None;
             if let Some(sharing) = &mut self.sharing {
@@ -217,6 +218,7 @@ impl Launcher {
             sharing.set_bundle(bundle.clone());
         }
         if changed {
+            self.review_return = None;
             self.output = None;
             self.review = None;
             if self.install.is_none() {

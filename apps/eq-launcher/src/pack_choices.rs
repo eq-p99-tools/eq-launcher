@@ -108,10 +108,12 @@ impl Catalog {
             || client.protected
             || !matches!(maps::active_pack(&client.root), Ok(None))
             || maps::pending(&client.root).unwrap_or(true);
-        let keep_graphics = !client.ma
-            && (client.requested.graphics.is_some()
-                || !matches!(graphics::active_pack(&client.root), Ok(None))
-                || !matches!(graphics::pending(&client.root), Ok(p) if p.is_empty()));
+        let keep_graphics = client.requested.graphics.is_some()
+            || !matches!(graphics::active_pack(&client.root), Ok(None))
+            || !matches!(graphics::pending(&client.root), Ok(p) if p.is_empty());
+        if client.ma && keep_graphics {
+            found.discard_loose_graphics();
+        }
         // An explicit choice (including "stock") or a managed switch is
         // authoritative. Inferring an existing pack never requests a switch.
         found.selected.retain(|id| {
@@ -119,11 +121,13 @@ impl Catalog {
                 &o.id == id
                     && self.show_choice(o)
                     && !client.touched.contains(id)
-                    && !(o.graphics && keep_graphics)
+                    && !(o.graphics && keep_graphics && !client.ma)
                     && !(o.kind == Kind::Map && !client.ma && keep_maps)
             })
         });
-        found.projected.retain(|id, _| found.selected.contains(id));
+        if !client.ma {
+            found.projected.retain(|id, _| found.selected.contains(id));
+        }
         self.extras.extend(found.selected.iter().cloned());
         self.client.as_mut().unwrap().detected = Some(found);
         self.conflict = self.selection().err().map(|e| e.to_string());
@@ -136,30 +140,14 @@ impl Catalog {
     // Imported Titanium folders can contain only the loose files. Check
     // those files in place. Never offer to repair the missing launcher cache
     // or overwrite an inferred installation with the underlying stock bytes.
-    pub(super) fn with_imports(&self, mut selection: Selection, inspect: bool) -> Selection {
-        let Some(found) = self.detected().filter(|d| !d.projected.is_empty()) else {
+    pub(super) fn with_imports(&self, selection: Selection, inspect: bool) -> Selection {
+        let Some(client) = &self.client else {
             return selection;
         };
-        let paths: BTreeSet<_> = found
-            .projected
-            .values()
-            .flatten()
-            .map(|e| e.path.to_ascii_lowercase())
-            .collect();
-        selection.files.retain(|e| {
-            !found.projected.contains_key(&e.component)
-                && !paths.contains(&e.path.to_ascii_lowercase())
-        });
-        if inspect {
-            selection
-                .excluded
-                .retain(|path| !paths.contains(&path.to_ascii_lowercase()));
-            selection
-                .files
-                .extend(found.projected.values().flatten().cloned());
-            selection.files.sort_by(|a, b| a.path.cmp(&b.path));
-        }
-        selection
+        let Some(found) = &client.detected else {
+            return selection;
+        };
+        found.with_imports(selection, &self.extras, &client.touched, inspect)
     }
 
     pub(super) fn inspection(&self) -> Result<Selection> {

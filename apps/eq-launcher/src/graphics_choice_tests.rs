@@ -186,7 +186,7 @@ fn rustle_skins_toggle_independently_on_both_clients() -> Result<()> {
 }
 
 #[test]
-fn review_changes_requires_a_target_and_accepts_packs_without_archives() -> Result<()> {
+fn verify_requires_a_target_and_accepts_packs_without_archives() -> Result<()> {
     let target = tempfile::tempdir()?;
     let mut app = Launcher::new()?;
     app.enable_torrents(Some(torrents::Bundle::test_only()))?;
@@ -224,7 +224,7 @@ fn review_changes_requires_a_target_and_accepts_packs_without_archives() -> Resu
             }
             let mut out = ctx.run_ui(input, |ui| app.settings(ui));
             out.textures_delta.clear();
-            let pos = label(&out, "Review changes");
+            let pos = label(&out, "Verify files");
             if let Some(button) = ctx
                 .memory(|memory| memory.focused())
                 .and_then(|id| ctx.read_response(id))
@@ -340,6 +340,55 @@ fn detecting_loose_files_never_requests_a_switch_or_repairs_the_cache() -> Resul
     );
     catalog.bind_client(root.path(), true);
     assert!(catalog.needs_detection());
+    Ok(())
+}
+
+#[test]
+fn imported_ma_graphics_do_not_require_a_cache_until_explicitly_requested() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut catalog = signed_choices()?;
+    catalog.bind_client(root.path(), true);
+    let projected = manifest::resolve(&catalog.bytes, "legacy", &["legacy-dark".into()])?;
+    let mut found = manifest::detect::Detected::default();
+    found.selected.insert("dark".into());
+    found.projected.insert("dark".into(), projected.files);
+    catalog.recognize(found);
+    let loose = "example.dds";
+    let named = "graphics/packs/dark/example.dds";
+    assert!(catalog.extras.contains("dark") && !catalog.explicit("dark"));
+    let files = catalog.inspection()?.files;
+    assert!(
+        files
+            .iter()
+            .any(|e| e.path == loose && e.component == "legacy-dark")
+    );
+    assert!(files.iter().all(|e| e.path != named));
+    assert!(
+        catalog
+            .repair_selection()?
+            .files
+            .iter()
+            .all(|e| e.path != named && e.path != loose)
+    );
+
+    let ctx = egui::Context::default();
+    click(&mut catalog, &ctx, "Highres 4X HD (demo)");
+    assert!(!catalog.extras.contains("dark"));
+    for files in [catalog.inspection()?, catalog.repair_selection()?] {
+        assert!(
+            files
+                .files
+                .iter()
+                .all(|e| e.path != loose && e.path != named)
+        );
+        assert!(files.excluded.iter().any(|p| p == loose));
+    }
+    click(&mut catalog, &ctx, "Highres 4X HD (demo)");
+    assert!(catalog.extras.contains("dark") && catalog.explicit("dark"));
+    let repair = catalog.repair_selection()?;
+    assert!(repair.files.iter().any(|e| e.path == named));
+    assert!(repair.files.iter().all(|e| e.path != loose));
+    assert!(!catalog.activation().pending());
     Ok(())
 }
 

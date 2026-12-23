@@ -126,10 +126,7 @@ fn installed_utilities_preserve_play_layout_and_have_no_login_preference() {
         s.utilities.ninja = checked;
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.set_width(545.);
-            assert_eq!(
-                s.draw(ui, "Not checked", Action::Verify, None, None),
-                Action::Stay
-            );
+            assert_eq!(s.draw(ui, "Not checked", None, None), Action::Stay);
             s.launch_ui(ui);
         });
         out.textures_delta.clear();
@@ -156,7 +153,7 @@ fn installed_utilities_preserve_play_layout_and_have_no_login_preference() {
             assert!(find(obsolete).is_none());
         }
         [
-            "Verify files",
+            "Files & packs",
             "Titanium Client",
             "MA Client",
             "P99 Login Proxy",
@@ -190,10 +187,7 @@ fn ma_play_shows_start_modes_and_leaves_pack_selection_to_the_client() {
             ..Default::default()
         };
         let mut out = ctx.run_ui(input, |ui| {
-            assert_eq!(
-                session.draw(ui, "Not checked", Action::Verify, None, None),
-                Action::Stay
-            );
+            assert_eq!(session.draw(ui, "Not checked", None, None), Action::Stay);
             session.launch_ui(ui);
         });
         out.textures_delta.clear();
@@ -259,7 +253,7 @@ fn install_starts_utility_setup_without_a_second_prompt() {
                 ..Default::default()
             },
             |ui| {
-                session.draw(ui, "Not checked", Action::Verify, None, None);
+                session.draw(ui, "Not checked", None, None);
             },
         )
     };
@@ -308,10 +302,7 @@ fn proxy_progress_is_modal_without_changing_play_layout_or_leaking_clicks() {
         };
         let mut height = 0.;
         let mut out = ctx.run_ui(input, |ui| {
-            assert_eq!(
-                s.draw(ui, "Not yet verified", Action::Verify, None, None),
-                Action::Stay
-            );
+            assert_eq!(s.draw(ui, "Not yet verified", None, None), Action::Stay);
             s.launch_ui(ui);
             height = ui.min_rect().height();
         });
@@ -335,15 +326,15 @@ fn proxy_progress_is_modal_without_changing_play_layout_or_leaking_clicks() {
     }
     let (busy_height, busy) = frame(&mut session, vec![]);
     assert_eq!(busy_height, height);
-    for label in ["Verify files", "MA Client", "P99 Login Proxy", "Launch EQ"] {
+    for label in ["Files & packs", "MA Client", "P99 Login Proxy", "Launch EQ"] {
         assert_eq!(rect(&initial, label), rect(&busy, label));
     }
     assert!(ctx.memory(|m| m.top_modal_layer().is_some()));
     for label in ["Installing P99 Login Proxy", "Cancel", "1.0 / 2.0 MiB"] {
         assert!(ctx.content_rect().contains_rect(rect(&busy, label)));
     }
-    // A backdrop click over Verify must cancel setup without navigating.
-    let pos = rect(&busy, "Verify files").center();
+    // A backdrop click over Files & packs must cancel setup without navigating.
+    let pos = rect(&busy, "Files & packs").center();
     let mut events = vec![egui::Event::PointerMoved(pos)];
     events.extend([true, false].map(|pressed| egui::Event::PointerButton {
         pos,
@@ -382,7 +373,7 @@ fn escape_precedes_completed_utility_setup_and_prevents_launch() {
     };
     ctx.run_ui(input, |ui| {
         assert_eq!(
-            session.draw(ui, "Not yet verified", Action::Verify, None, None),
+            session.draw(ui, "Not yet verified", None, None),
             Action::Stay
         );
     })
@@ -418,7 +409,7 @@ fn assert_warning(selection: ClientSelection, action: &str) {
                 ..Default::default()
             },
             |ui| {
-                s.draw(ui, "Not checked", Action::Verify, None, None);
+                s.draw(ui, "Not checked", None, None);
             },
         )
     };
@@ -488,7 +479,7 @@ fn resume_shows_play_without_restoring_readiness_or_starting_a_launch() -> Resul
     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
         ui.set_width(545.);
         assert_eq!(
-            session.draw(ui, "Not checked yet", Action::Files, None, None),
+            session.draw(ui, "Not checked yet", None, None),
             Action::Stay
         );
     });

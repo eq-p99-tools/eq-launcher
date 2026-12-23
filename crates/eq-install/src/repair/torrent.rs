@@ -535,11 +535,43 @@ pub fn preview_current(
     )
 }
 
+/// A completed scan may keep a previously verified file out of a download.
+/// It can never authorize an addition, replacement, or a staged file.
+#[derive(Debug)]
+pub struct VerifiedFiles {
+    root: Root,
+    revision: String,
+    entries: HashMap<String, Entry>,
+}
+
+impl VerifiedFiles {
+    pub fn from_scan(root: &Path, selected: &Selection, report: &crate::Report) -> Result<Self> {
+        ensure!(report.revision == selected.revision, "File list changed");
+        let good: HashSet<_> = report
+            .findings
+            .iter()
+            .filter(|f| f.state == crate::State::Verified)
+            .map(|f| f.path.as_str())
+            .collect();
+        Ok(Self {
+            root: Root::open(root)?,
+            revision: selected.revision.clone(),
+            entries: selected
+                .files
+                .iter()
+                .filter(|e| good.contains(e.path.as_str()))
+                .map(|e| (e.path.clone(), e.clone()))
+                .collect(),
+        })
+    }
+}
+
 /// Independently authenticated inventories. The caller must bind publisher
 /// entries to their verified pack sources before requesting a preview.
 pub struct Sources<'a> {
     pub torrents: &'a [Entry],
     pub publisher: &'a [Entry],
+    pub verified: Option<&'a VerifiedFiles>,
 }
 
 impl<'a> Sources<'a> {
@@ -547,6 +579,7 @@ impl<'a> Sources<'a> {
         Self {
             torrents,
             publisher: &[],
+            verified: None,
         }
     }
 }
@@ -702,6 +735,9 @@ pub(super) fn preview_impl(
     );
     let rules = load_rules(config, &target.path, selected, replace.enabled())?;
     let server = crate::titanium::profile::ServerFiles::load(&target.path)?;
+    let verified = sources
+        .verified
+        .filter(|scan| scan.root.identity == target.identity && scan.revision == selected.revision);
     let protect_maps = selected.files.iter().any(loose_map) && !stock_maps_available(&target.path);
     let mut replacements = Vec::new();
     let mut graphics = HashSet::new();
@@ -723,8 +759,19 @@ pub(super) fn preview_impl(
             !excluded.contains(&file.path.to_ascii_lowercase()),
             "Excluded repair path"
         );
-        let (action, previous) =
-            target_candidate(&target, file, control, rules.as_ref(), replace, &server);
+        // Keep the same scan snapshot for intact files. Missing paths, links,
+        // changed sizes, server overrides and potential writes use the full
+        // planner. The apply path still verifies every destination it touches.
+        let (action, previous) = if verified
+            .is_some_and(|scan| scan.entries.get(&file.path) == Some(file))
+            && !server.disabled(&file.path)
+            && !server.conflicts(file)
+            && matches!(target.size(file, false), Ok(Some(size)) if size == file.size)
+        {
+            (Action::Match, None)
+        } else {
+            target_candidate(&target, file, control, rules.as_ref(), replace, &server)
+        };
         let decision = match action {
             Action::Add if protect_maps && loose_map(file) => {
                 Action::Skip("stock maps reserved for a Titanium map switch")

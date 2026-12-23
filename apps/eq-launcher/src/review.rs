@@ -35,6 +35,7 @@ enum Tab {
 }
 
 pub struct Review {
+    pub verified: Option<std::sync::Arc<eq_install::repair::torrent::VerifiedFiles>>,
     rules: Result<Rules>,
     repairable: BTreeSet<String>,
     replaceable: BTreeSet<String>,
@@ -48,6 +49,7 @@ pub struct Review {
 impl Review {
     pub fn load(config: Result<PathBuf>, root: &Path, selection: Selection) -> Self {
         Self {
+            verified: None,
             repairable: BTreeSet::new(),
             replaceable: BTreeSet::new(),
             previous: BTreeMap::new(),
@@ -63,7 +65,24 @@ impl Review {
         }
     }
 
-    pub fn limit_repairs(
+    pub fn load_with_sources(
+        config: Result<PathBuf>,
+        root: &Path,
+        selection: Selection,
+        bundle: Option<&crate::torrents::Bundle>,
+        control: &eq_install::Control<'_>,
+    ) -> Self {
+        let publisher_paths =
+            bundle.and_then(|b| crate::https_packs::publisher_paths(b, &selection).ok());
+        let mut review = Self::load(config, root, selection);
+        review.limit_repairs(bundle, control);
+        if let Some(paths) = publisher_paths {
+            review.repairable.extend(paths);
+        }
+        review
+    }
+
+    fn limit_repairs(
         &mut self,
         bundle: Option<&crate::torrents::Bundle>,
         control: &eq_install::Control<'_>,
@@ -224,6 +243,7 @@ impl Review {
         report: &Report,
         include_modified: &mut bool,
         repair: bool,
+        switching: bool,
     ) -> bool {
         let mut different = Vec::new();
         let mut ignored = Vec::new();
@@ -289,7 +309,7 @@ impl Review {
             ui.colored_label(
                 MUTED,
                 format!(
-                    "{} can’t be repaired by torrent and will be left alone.",
+                    "{} can’t be repaired and will be left alone.",
                     crate::file_count(unavailable)
                 ),
             );
@@ -310,6 +330,7 @@ impl Review {
                             MUTED
                         },
                         match self.tab {
+                            Tab::Differences if switching => "Files verified. Review your Titanium pack changes before applying them.",
                             Tab::Differences => "No remaining differences.",
                             Tab::Allowed => "No changes ignored.",
                             Tab::Verified => "No matching files found.",
@@ -358,8 +379,9 @@ impl Review {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let count=standard + if *include_modified {changed} else {0};
-                let label=format!("Review changes ({count})");
-                preview = primary(ui, &label, repair && count>0);
+                // A switch can copy a pack from disk without any download.
+                let label = if switching { "Review changes".into() } else { format!("Review changes ({count})") };
+                preview = primary(ui, &label, repair && (count>0 || switching));
                 if changed > 0 && repair {
                     ui.checkbox(include_modified, "Include modified files")
                         .on_hover_text("Preview replacements for edited files too. Ignored changes will be kept.");

@@ -33,7 +33,7 @@ fn scan_status_leaves_room_for_the_expanded_scrollbar() -> Result<()> {
         };
         let mut frame = || {
             ctx.run_ui(input.clone(), |ui| {
-                review.draw(ui, &report, &mut false, false);
+                review.draw(ui, &report, &mut false, false, false);
             })
         };
         frame().textures_delta.clear();
@@ -57,6 +57,61 @@ fn scan_status_leaves_room_for_the_expanded_scrollbar() -> Result<()> {
             "{label} leaves {gap} points before the expanded scrollbar"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn cached_titanium_switch_is_reviewable_without_downloads() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let selection = manifest::resolve(
+        include_bytes!("../../../../fixtures/demo.json"),
+        "classic",
+        &[],
+    )?;
+    let mut review = Review::load(Ok(root.path().join("rules.json")), root.path(), selection);
+    let ctx = egui::Context::default();
+    let report = Report {
+        revision: "test".into(),
+        findings: vec![],
+    };
+    let mut frame = |events| {
+        let mut clicked = false;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    crate::DEFAULT_SIZE,
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                clicked = review.draw(ui, &report, &mut false, true, true);
+            },
+        );
+        out.textures_delta.clear();
+        let pos = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Review changes" => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .unwrap();
+        (clicked, pos)
+    };
+    let (clicked, pos) = frame(vec![]);
+    assert!(!clicked);
+    let mut events = vec![egui::Event::PointerMoved(pos)];
+    events.extend([true, false].map(|pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }));
+    assert!(frame(events).0);
     Ok(())
 }
 

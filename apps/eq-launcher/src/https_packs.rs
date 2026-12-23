@@ -113,6 +113,23 @@ struct Scope {
     files: HashMap<String, String>,
 }
 
+// Count the same missing publisher files in scan results as in the plan.
+// Existing modified files still need torrent replacement eligibility.
+pub(super) fn publisher_paths(bundle: &Bundle, selection: &Selection) -> Result<Vec<String>> {
+    if !selection
+        .files
+        .iter()
+        .any(|file| pack_folder(&file.path).is_some())
+    {
+        return Ok(Vec::new());
+    }
+    Ok(scope(&bundle.inventory()?, selection)?
+        .available
+        .into_iter()
+        .map(|f| f.path)
+        .collect())
+}
+
 fn scope(inventory: &crate::Catalog, selection: &Selection) -> Result<Scope> {
     let options: HashMap<_, _> = inventory
         .options
@@ -358,7 +375,7 @@ pub fn combined_preview(
     selection: &Selection,
     activation: &crate::pack_change::Activation,
     control: &Control<'_>,
-    include_damaged: bool,
+    options: &crate::job::PreviewOptions,
 ) -> Result<Preview> {
     bundle.recheck(control)?;
     // Reconstruct and authenticate publisher choices only for named packs.
@@ -377,7 +394,7 @@ pub fn combined_preview(
         staging,
         selection,
         control,
-        include_damaged,
+        options,
         publisher
             .as_ref()
             .map_or(&[][..], |(scope, _)| scope.available.as_slice()),
@@ -424,7 +441,15 @@ pub fn preview(
     let scope = scope(&bundle.inventory()?, selection)?;
     let mut selected = scope.selected;
     selected.files = scope.available;
-    let preview = combined_preview(bundle, root, staging, &selected, activation, control, false)?;
+    let preview = combined_preview(
+        bundle,
+        root,
+        staging,
+        &selected,
+        activation,
+        control,
+        &Default::default(),
+    )?;
     ensure!(
         preview.torrent_files.is_empty(),
         "Expected only publisher files"
@@ -1032,10 +1057,39 @@ mod tests {
                 &selection,
                 &Default::default(),
                 &ctl,
-                false,
+                &Default::default(),
             )
         };
         let fresh = check()?;
+        // One file is HTTPS-only. All three must be reviewable from results,
+        // with no double count for the file also listed in the torrent.
+        let mut review = crate::review::Review::load_with_sources(
+            Ok(dir.path().join("rules.json")),
+            &game,
+            selection.clone(),
+            Some(&bundle),
+            &ctl,
+        );
+        let report = eq_install::Report {
+            revision: selection.revision.clone(),
+            findings: fresh
+                .plan
+                .additions()
+                .iter()
+                .map(|file| eq_install::Finding {
+                    path: file.path.clone(),
+                    state: eq_install::State::Missing,
+                    actual: None,
+                })
+                .collect(),
+        };
+        let ctx = eframe::egui::Context::default();
+        let mut rendered = ctx.run_ui(Default::default(), |ui| {
+            review.draw(ui, &report, &mut false, true, false);
+        });
+        rendered.textures_delta.clear();
+        assert!(rendered.shapes.iter().any(|s| matches!(&s.shape,
+            eframe::egui::Shape::Text(t) if t.galley.text() == "Review changes (3)")));
         assert_eq!(fresh.plan.additions().len(), 3);
         assert_eq!(fresh.downloads.len(), 1);
         assert_eq!(fresh.batches[0].entries().len(), 2);

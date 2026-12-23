@@ -66,8 +66,27 @@ pub enum Outcome {
     Switched(Report, usize),
 }
 
+impl Outcome {
+    fn report(&self) -> Option<&Report> {
+        match self {
+            Self::Scanned(r, _)
+            | Self::ChangesApplied(r, _)
+            | Self::Installed(r)
+            | Self::GraphicsApplied(r, _)
+            | Self::Switched(r, _) => Some(r),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct PreviewOptions {
+    pub include_damaged: bool,
+    pub verified: Option<Arc<repair::torrent::VerifiedFiles>>,
+}
+
 struct RunOptions<'a> {
-    include_damaged: bool,
+    preview: PreviewOptions,
     approved: Option<&'a crate::torrents::Bundle>,
     activation: Activation,
 }
@@ -76,7 +95,7 @@ impl Request {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Scan => "Checking installation",
-            Self::PreviewChanges(_) => "Checking files and free space",
+            Self::PreviewChanges(_) => "Preparing changes and checking disk space",
             Self::ApplyChanges(_) => "Preparing downloads",
             Self::PreviewGraphics(..) => "Checking textures, saved originals and packs",
             Self::ApplyGraphics(_) => "Switching graphics and checking installation",
@@ -92,7 +111,7 @@ impl Request {
         status: &dyn Fn(Phase),
     ) -> Result<(Outcome, Option<Selection>)> {
         let RunOptions {
-            include_damaged,
+            preview,
             approved,
             activation,
         } = options;
@@ -129,7 +148,7 @@ impl Request {
                     &selection,
                     &activation,
                     control,
-                    include_damaged,
+                    &preview,
                 )?;
                 return Ok((Outcome::Changes(Box::new(preview)), None));
             }
@@ -268,7 +287,7 @@ impl Job {
         request: Request,
         root: PathBuf,
         selection: Selection,
-        include_damaged: bool,
+        preview: PreviewOptions,
         bundle: Option<crate::torrents::Bundle>,
         from_catalog: bool,
         activation: Activation,
@@ -295,7 +314,7 @@ impl Job {
                 selection,
                 control,
                 RunOptions {
-                    include_damaged,
+                    preview,
                     approved,
                     activation,
                 },
@@ -305,9 +324,19 @@ impl Job {
             // Reading local rules, signed pack history and the torrent catalog
             // can involve several megabytes of data. Keep it off the UI thread.
             let review = expected.map(|selection| {
-                let mut review =
-                    crate::review::Review::load(crate::review::config_path(), &root, selection);
-                review.limit_repairs(bundle.as_ref(), control);
+                let verified = outcome.report().and_then(|report| {
+                    repair::torrent::VerifiedFiles::from_scan(&root, &selection, report)
+                        .ok()
+                        .map(Arc::new)
+                });
+                let mut review = crate::review::Review::load_with_sources(
+                    crate::review::config_path(),
+                    &root,
+                    selection,
+                    bundle.as_ref(),
+                    control,
+                );
+                review.verified = verified;
                 review
             });
             Ok((outcome, unfinished, review))

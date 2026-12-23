@@ -156,9 +156,10 @@ impl Bundle {
         staging: &Path,
         selected: &Selection,
         control: &Control<'_>,
-        include_damaged: bool,
+        options: &crate::job::PreviewOptions,
         publisher: &[Entry],
     ) -> Result<(Release, torrent::Plan)> {
+        let include_damaged = options.include_damaged;
         let release = self.release(control)?;
         let catalog = release.catalog();
         let previous = match self {
@@ -172,6 +173,7 @@ impl Bundle {
             torrent::Sources {
                 torrents: catalog.available(),
                 publisher,
+                verified: options.verified.as_deref(),
             },
             control,
             crate::review::repair_config(
@@ -223,7 +225,11 @@ impl Bundle {
         control: &Control<'_>,
         include_damaged: bool,
     ) -> Result<crate::https_packs::Preview> {
-        let (release, plan) = self.plan(root, staging, selected, control, include_damaged, &[])?;
+        let options = crate::job::PreviewOptions {
+            include_damaged,
+            ..Default::default()
+        };
+        let (release, plan) = self.plan(root, staging, selected, control, &options, &[])?;
         crate::https_packs::Preview::torrent_only(self.clone(), &release, root, plan, control)
     }
 }
