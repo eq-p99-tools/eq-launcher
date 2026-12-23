@@ -34,16 +34,6 @@ pub struct Archive {
     pub destination: String,
 }
 
-const PAGES: &[&str] = &[
-    "www.eqmaps.info",
-    "www.eqinterface.com",
-    "www.redguides.com",
-    "www.project1999.com",
-    "wiki.project1999.com",
-    "github.com",
-    "drive.google.com",
-];
-
 fn domain(host: &str) -> bool {
     host.len() <= 253
         && host.split('.').all(|part| {
@@ -74,61 +64,19 @@ fn domain(host: &str) -> bool {
         })
 }
 
-fn https(raw: &str) -> Result<Url> {
-    ensure!(
-        raw.len() <= 2048
-            && raw.bytes().all(|b| b.is_ascii_graphic())
-            && !raw.contains(['\\', '@', '#', '%']),
-        "Unsafe publisher URL"
-    );
+/// The signed manifest determines the publisher, download URL and expected
+/// bytes. File type and destination come from the entry, never the URL.
+pub(crate) fn validate_publisher_url(raw: &str) -> Result<()> {
     let url = Url::parse(raw)?;
     ensure!(
         url.scheme() == "https"
-            && url.port().is_none()
             && url.domain().is_some_and(domain)
-            && url.as_str() == raw
-            && !url.path().contains("//"),
-        "Expected canonical public HTTPS URL"
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.fragment().is_none()
+            && url.as_str() == raw,
+        "Expected a public HTTPS URL without credentials or a fragment"
     );
-    Ok(url)
-}
-
-fn page(raw: &str, domains: &[String]) -> Result<()> {
-    let url = https(raw)?;
-    let host = url.domain().unwrap();
-    ensure!(
-        PAGES.contains(&host) || domains.iter().any(|extra| extra == host),
-        "Unlisted publisher page domain"
-    );
-    if let Some(query) = url.query() {
-        let key = match (host, url.path()) {
-            ("www.eqinterface.com", "/downloads/fileinfo.php") => "id=",
-            ("www.project1999.com", "/forums/showthread.php") => "t=",
-            _ => anyhow::bail!("Unexpected publisher page query"),
-        };
-        ensure!(
-            query
-                .strip_prefix(key)
-                .is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit())),
-            "Expected numeric publisher page ID"
-        );
-    }
-    if let Some((_, ext)) = url
-        .path()
-        .trim_end_matches('/')
-        .rsplit('/')
-        .next()
-        .unwrap_or_default()
-        .rsplit_once('.')
-    {
-        ensure!(
-            matches!(ext, "html" | "htm" | "php" | "aspx" | "wiki")
-                || (host == "www.redguides.com"
-                    && !ext.is_empty()
-                    && ext.bytes().all(|b| b.is_ascii_digit())),
-            "Expected a publisher landing page"
-        );
-    }
     Ok(())
 }
 
@@ -153,61 +101,8 @@ impl Archive {
     }
 }
 
-fn drive_download(query: &str) -> bool {
-    let Some((id, rest)) = query
-        .strip_prefix("id=")
-        .and_then(|q| q.split_once("&export=download&confirm=t"))
-    else {
-        return false;
-    };
-    let token = |v: &str| {
-        v.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-    };
-    // Some older public shares require the publisher's resource key.
-    token(id)
-        && match rest.strip_prefix("&resourcekey=") {
-            Some(key) => {
-                matches!(id.len(), 28 | 33)
-                    && key.starts_with("0-")
-                    && key.len() == 24
-                    && token(key)
-            }
-            None => rest.is_empty() && id.len() == 33,
-        }
-}
-
-pub fn validate_graphics_url(raw: &str) -> Result<()> {
-    let url = https(raw)?;
-    ensure!(
-        url.domain() == Some("drive.usercontent.google.com")
-            && url.path() == "/download"
-            && url.query().is_some_and(drive_download),
-        "Expected a direct public Drive file"
-    );
-    Ok(())
-}
-
 fn archive(a: &Archive) -> Result<()> {
-    let url = https(&a.url)?;
-    let path = url.path();
-    // The signed manifest chooses the host. Only the extensionless endpoints
-    // need special syntax, including the public Drive query format.
-    let direct = match (url.domain().unwrap(), url.query()) {
-        (_, None) if path.to_ascii_lowercase().ends_with(".zip") => true,
-        ("drive.usercontent.google.com", Some(query)) if path == "/download" => {
-            drive_download(query)
-        }
-        ("codeload.github.com", None) => {
-            let parts = path.split('/').collect::<Vec<_>>();
-            matches!(parts.as_slice(), ["", owner, repo, "zip", commit]
-            if hex(commit,40) && [owner, repo].iter().all(|part| {
-                !part.starts_with('.') && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-            }))
-        }
-        _ => false,
-    };
-    ensure!(direct, "Expected a direct HTTPS ZIP source");
+    validate_publisher_url(&a.url)?;
     ensure!(
         hex(&a.sha256, 64) && (1..=8u64 << 30).contains(&a.size),
         "Invalid publisher ZIP pin"
@@ -257,21 +152,12 @@ fn texture_folder<'a>(entry: &'a Entry, root: &str) -> Option<&'a str> {
 }
 
 pub(super) fn validate(doc: &Manifest) -> Result<()> {
-    let mut seen = BTreeSet::new();
-    ensure!(
-        doc.publisher_domains.len() <= 64
-            && doc
-                .publisher_domains
-                .iter()
-                .all(|host| domain(host) && seen.insert(host)),
-        "Invalid or duplicate publisher domain"
-    );
     let mut sources = BTreeMap::new();
     for component in &doc.components {
         let Some(publisher) = &component.publisher else {
             continue;
         };
-        page(&publisher.page, &doc.publisher_domains)?;
+        validate_publisher_url(&publisher.page)?;
         if doc.cursors.contains(&component.id) {
             // The one exact file and its URL were checked in cursors::validate.
             continue;
@@ -290,7 +176,7 @@ pub(super) fn validate(doc: &Manifest) -> Result<()> {
                     .files
                     .get(&file.path)
                     .context("Missing graphics file URL")?;
-                validate_graphics_url(url)?;
+                validate_publisher_url(url)?;
                 ensure!(
                     file.kind == crate::Kind::Skin
                         && file
@@ -412,7 +298,7 @@ mod tests {
         for bad in [
             json!({"other.s3d":url}),
             json!({(path):url, "other.s3d":url}),
-            json!({(path):"https://drive.google.com/other"}),
+            json!({(path):"http://drive.google.com/other"}),
         ] {
             doc["components"][idx]["publisher"]["files"] = bad;
             assert!(parse(&doc).is_err());
@@ -421,54 +307,19 @@ mod tests {
     }
 
     #[test]
-    fn keyed_drive_download_allows_only_a_single_public_key() {
-        let url = "id=0123456789012345678901234567&export=download&confirm=t&resourcekey=0-abcdefghijklmnopqrstuv";
-        assert!(drive_download(url));
-        assert!(!drive_download(url.split("&resourcekey=").next().unwrap()));
-        assert!(!drive_download(&url.replace("0-abc", "0-a&c")));
-        assert!(!drive_download(&format!(
-            "{url}&resourcekey=0-abcdefghijklmnopqrstuv"
-        )));
-        assert!(!drive_download(&format!("{url}&other=data")));
-    }
-
-    #[test]
-    fn rustle_sources_use_only_canonical_drive_downloads() -> Result<()> {
-        for prefix in ["rustle2", "rustle2.4k"] {
-            let mut doc = fixture();
-            let record = publisher(&mut doc);
-            record["archives"][0]["url"] = json!(
-                "https://drive.usercontent.google.com/download?id=123456789012345678901234567890123&export=download&confirm=t"
-            );
-            record["archives"][0]["strip_prefix"] = json!(prefix);
-            record["archives"][0]["destination"] = json!(format!("uifiles/{prefix}"));
-            let publisher: Publisher = serde_json::from_value(record.clone())?;
-            page(&publisher.page, &[])?;
-            assert_eq!(publisher.archives.len(), 1);
-            let a = &publisher.archives[0];
-            archive(a)?;
-            assert_eq!(a.strip_prefix, prefix);
-            assert_eq!(a.destination, format!("uifiles/{prefix}"));
-            assert!(page(&a.url, &[]).is_err());
-            let mut invalid = a.clone();
-            for url in [
-                a.url
-                    .replace("drive.usercontent.google.com", "drive.google.com"),
-                a.url.replace(".com/", ".com.example.org/"),
-                a.url.replace("/download?", "/download/?"),
-                a.url.replace("id=", "id=x"),
-                a.url.replace("id=1", "id=/"),
-                a.url.replace("id=1", "id=%31"),
-                a.url
-                    .replace("&export=download&confirm=t", "&confirm=t&export=download"),
-                a.url.replace("&confirm=t", ""),
-                a.url.replace("confirm=t", "confirm=other"),
-                format!("{}&id=1", a.url),
-                format!("{}&token=secret", a.url),
-            ] {
-                invalid.url = url;
-                assert!(archive(&invalid).is_err(), "Accepted {}", invalid.url);
-            }
+    fn signed_sources_are_independent_of_hosts_and_url_spelling() -> Result<()> {
+        let mut doc = fixture();
+        publisher(&mut doc)["page"] = json!("https://artist.example.org/about?pack=2");
+        for url in [
+            "https://cdn.example.org/files/01%20Normal%20select.cur",
+            "https://cdn.example.org:8443/get?id=42&revision=1",
+            "https://drive.usercontent.google.com/download?id=short&export=download",
+            "https://codeload.github.com/example/art/zip/main",
+        ] {
+            publisher(&mut doc)["archives"][0]["url"] = json!(url);
+            let pack = parse(&doc)?;
+            assert_eq!(pack.archives[0].url, url);
+            pack.archives[0].validate()?;
         }
         Ok(())
     }
@@ -501,8 +352,6 @@ mod tests {
             assert!(parse(&doc)?.archives.is_empty());
         }
         *publisher(&mut doc) = json!({"page":"https://publisher.example.org/skins"});
-        assert!(parse(&doc).is_err());
-        doc["publisher_domains"] = json!(["publisher.example.org"]);
         assert_eq!(parse(&doc)?.page, "https://publisher.example.org/skins");
         Ok(())
     }
@@ -547,7 +396,7 @@ mod tests {
         assert_eq!(archive.url, url);
         archive.validate()?;
         publisher(&mut doc)["page"] = "https://assets.example.org/downloads/".into();
-        assert!(parse(&doc).is_err());
+        parse(&doc)?;
         Ok(())
     }
 
@@ -562,12 +411,9 @@ mod tests {
         for bad in [
             "http://www.eqinterface.com/a.zip",
             "https://user@www.eqinterface.com/a.zip",
-            "https://www.eqinterface.com:8443/a.zip",
             "https://www.eqinterface.com/a.zip#secret",
-            "https://www.eqinterface.com/a.zip?token=abc",
             "https://www.eqinterface.com/a/../b.zip",
             "https://www.eqinterface.com/%2e%2e/a.zip",
-            "https://www.eqinterface.com/update.exe",
             "https://localhost/test.zip",
             "https://files.local/test.zip",
             "https://files.internal/test.zip",
@@ -576,7 +422,6 @@ mod tests {
             "https://127.0.0.1/test.zip",
             "file:///example.zip",
             "javascript:alert(1)",
-            "https://codeload.github.com/org/repo/zip/main",
         ] {
             for field in ["/page", "/archives/0/url"] {
                 let mut doc = original.clone();
@@ -598,18 +443,6 @@ mod tests {
         ] {
             let mut doc = original.clone();
             publisher(&mut doc)["archives"][0][key] = value;
-            rejects(&doc);
-        }
-        for host in [
-            "*.example.org",
-            "localhost",
-            "dev.local",
-            "10.0.0.2",
-            "[::1]",
-            "user@site.org",
-        ] {
-            let mut doc = original.clone();
-            doc["publisher_domains"] = json!([host]);
             rejects(&doc);
         }
         let mut doc = original.clone();

@@ -183,7 +183,8 @@ class ReleaseTests(unittest.TestCase):
                           "size": 123, "sha256": "a" * 64,
                           "strip_prefix": "Demo", "destination": "uifiles/demo-rustle"}],
         }
-        self.doc["publisher_domains"] = ["publisher.example.org"]
+        original["publisher"]["page"] = "https://publisher.example.org/about?pack=1234"
+        original["publisher"]["archives"][0]["url"] = "https://mirror.example.org/download?id=1234"
         self.assertEqual(self.layers(self.base / "with-sources"), first)
 
     def test_independent_layers_exact_catalog_and_infohash(self):

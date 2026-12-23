@@ -127,7 +127,7 @@ impl Resolve for PublisherDns {
 
 // Keep HTTPS connections pooled across all selected pack members. Timeouts
 // remain per request because signed lengths and saved speed limits can differ.
-fn client() -> Result<&'static Client> {
+pub(crate) fn client() -> Result<&'static Client> {
     static CLIENT: OnceLock<Client> = OnceLock::new();
     if let Some(client) = CLIENT.get() {
         return Ok(client);
@@ -334,7 +334,7 @@ fn run_file<R: Read>(
 ) -> Result<()> {
     active(control)?;
     settings.validate()?;
-    crate::manifest::validate_graphics_url(source)?;
+    crate::manifest::validate_publisher_url(source)?;
     validate_path(&entry.path)?;
     crate::packs::validate_pack_id(&entry.component)?;
     let prefix = format!("graphics/packs/{}/", entry.component);

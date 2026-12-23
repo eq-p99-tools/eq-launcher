@@ -5,9 +5,7 @@ use crate::{Control, manifest::P99Release, transfers::Settings};
 use anyhow::{Context, Result, ensure};
 use reqwest::{
     StatusCode,
-    blocking::Client,
     header::{self, HeaderMap},
-    redirect,
 };
 use std::{io::Read, time::Duration};
 
@@ -19,26 +17,11 @@ pub(super) fn fetch(
     active(control)?;
     settings.validate()?;
     release.validate()?;
-    #[allow(
-        deprecated,
-        reason = "Use the same TLS provider as other launcher downloads"
-    )]
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let client = Client::builder()
-        .https_only(true)
-        .no_proxy()
-        .referer(false)
-        .redirect(redirect::Policy::none())
-        .no_gzip()
-        .no_brotli()
-        .no_deflate()
-        .no_zstd()
-        .connect_timeout(Duration::from_secs(12))
-        .timeout(Duration::from_secs(25))
-        .build()?;
+    let client = crate::pack_download::client()?;
     active(control)?;
     let response = client
         .get(release.url.as_str())
+        .timeout(Duration::from_secs(25))
         .header(header::ACCEPT_ENCODING, "identity")
         .send()
         .map_err(|e| e.without_url())

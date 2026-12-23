@@ -5,9 +5,6 @@ use anyhow::{Result, ensure};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 
-const DRIVE: &str = "https://drive.usercontent.google.com/download?id=";
-const QUERY: &str = "&export=download&confirm=t";
-
 fn default_enabled() -> bool {
     true
 }
@@ -65,28 +62,7 @@ impl P99Release {
                     .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
             "Invalid P99 ZIP SHA-256"
         );
-        // Compare the original spelling. Reject URLs that only match after
-        // normalization, duplicate query parameters, fragments or credentials.
-        let drive = self
-            .url
-            .strip_prefix(DRIVE)
-            .and_then(|rest| rest.strip_suffix(QUERY))
-            .is_some_and(|id| {
-                (1..=128).contains(&id.len())
-                    && id
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-            });
-        ensure!(
-            drive
-                || self.url
-                    == format!(
-                        "https://www.project1999.com/files/P99FilesV{}.zip",
-                        self.version
-                    ),
-            "Unsupported P99 ZIP URL"
-        );
-        Ok(())
+        crate::manifest::validate_publisher_url(&self.url)
     }
 }
 
@@ -105,7 +81,7 @@ mod tests {
     fn example() -> Value {
         json!({
             "version":62,"size":123,"sha256":"a".repeat(64), "disable":["Zone1.eqg", "zone1_EnvironmentEmitters.txt"],
-            "url":format!("{DRIVE}synthetic{QUERY}")
+            "url":"https://drive.usercontent.google.com/download?id=synthetic&export=download&confirm=t"
         })
     }
 
@@ -199,20 +175,20 @@ mod tests {
     }
 
     #[test]
-    fn only_canonical_versioned_or_drive_download_urls() -> Result<()> {
+    fn p99_uses_the_shared_publisher_url_policy() -> Result<()> {
         let mut release: P99Release = serde_json::from_value(example())?;
         for url in [
-            "http://www.project1999.com/files/P99FilesV62.zip",
-            "https://www.project1999.com/files/P99FilesV63.zip",
-            "https://www.project1999.com/files/P99FilesV062.zip",
-            "https://www.project1999.com/files/../files/P99FilesV62.zip",
+            "https://downloads.example.org/patches/current.zip",
             "https://www.project1999.com/files/P99FilesV62.zip?mirror=1",
-            "https://www.project1999.com@other.example/files/P99FilesV62.zip",
-            "https://drive.usercontent.google.com.other.example/download?id=abc&export=download&confirm=t",
-            "https://drive.usercontent.google.com/download?id=&export=download&confirm=t",
-            "https://drive.usercontent.google.com/download?id=abc%26&export=download&confirm=t",
-            "https://drive.usercontent.google.com/download?id=abc&id=xyz&export=download&confirm=t",
             "https://drive.usercontent.google.com/download?id=abc&export=download",
+        ] {
+            release.url = url.into();
+            release.validate()?;
+        }
+        for url in [
+            "http://www.project1999.com/files/P99FilesV62.zip",
+            "https://www.project1999.com@other.example.org/files/P99FilesV62.zip",
+            "https://127.0.0.1/files/P99FilesV62.zip",
             "https://drive.usercontent.google.com/download?id=abc&export=download&confirm=t#other",
         ] {
             release.url = url.into();

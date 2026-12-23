@@ -1,6 +1,6 @@
 //! A named cursor is an optional cached source. No manifest path here
 //! authorizes writes to individual installed UI skins.
-use super::{Entry, Kind, Manifest, p99_version, validate_graphics_url, validate_path};
+use super::{Entry, Kind, Manifest, p99_version, validate_path, validate_publisher_url};
 use anyhow::{Context, Result, ensure};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -77,7 +77,7 @@ pub(super) fn validate(doc: &Manifest) -> Result<BTreeSet<String>> {
             publisher.archives.is_empty() && publisher.files.len() == 1,
             "Expected a single cursor download"
         );
-        validate_graphics_url(
+        validate_publisher_url(
             publisher
                 .files
                 .get(&file.path)
@@ -147,6 +147,33 @@ mod tests {
     }
 
     #[test]
+    fn cursor_links_can_switch_between_direct_and_drive_sources() -> Result<()> {
+        let mut doc = fixture();
+        let direct = "https://cursors.example.org/files/01%20Normal%20select.cur";
+        let set = |doc: &mut Value, url: &str| {
+            doc["components"][1]["publisher"]["files"]["cursors/first/arrow.cur"] = json!(url);
+        };
+        doc["components"][1]["publisher"]["page"] = json!("https://artist.example.org/art/1");
+        for url in [direct, URL] {
+            set(&mut doc, url);
+            Manifest::parse(&serde_json::to_vec(&doc)?)?;
+        }
+        for url in [
+            "http://cursors.example.org/arrow.cur",
+            "https://user@cursors.example.org/arrow.cur",
+            "https://cursors.example.org/../arrow.cur",
+            "https://127.0.0.1/arrow.cur",
+        ] {
+            set(&mut doc, url);
+            assert!(
+                Manifest::parse(&serde_json::to_vec(&doc)?).is_err(),
+                "{url}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn cursor_rejects_ambiguous_sources_unsafe_paths_and_implicit_enabling() {
         let parse = |doc: &Value| Manifest::parse(&serde_json::to_vec(doc).unwrap());
         for (ptr, value) in [
@@ -162,7 +189,7 @@ mod tests {
             ),
             (
                 "/components/1/publisher/files",
-                json!({"cursors/first/arrow.cur":"https://example.com/arrow.cur"}),
+                json!({"cursors/first/arrow.cur":"file:///arrow.cur"}),
             ),
             ("/files/1/size", json!(0)),
             ("/files/1/size", json!(1048577)),

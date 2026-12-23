@@ -1,0 +1,5 @@
+features:
+  - |
+    Cursors, graphics packs and other game files can now come directly
+    from publishers or mirrors. The launcher verifies the same file size
+    and checksum whichever site provides the download.

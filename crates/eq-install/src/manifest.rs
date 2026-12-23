@@ -19,7 +19,8 @@ mod p99;
 mod p99_precedence_tests;
 mod publisher;
 pub use p99::{P99Release, p99_release};
-pub use publisher::{Archive, Publisher, validate_graphics_url};
+pub(crate) use publisher::validate_publisher_url;
+pub use publisher::{Archive, Publisher};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,8 +30,6 @@ struct Manifest {
     generation: String,
     profiles: Vec<Profile>,
     components: Vec<Component>,
-    #[serde(default)]
-    publisher_domains: Vec<String>,
     #[serde(default)]
     p99: Option<P99Release>,
     #[serde(default)]

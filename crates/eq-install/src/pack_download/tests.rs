@@ -27,6 +27,27 @@ fn graphics_local(root: &Path, data: &[u8], control: &Control<'_>) -> Result<()>
 }
 
 #[test]
+fn direct_cursor_checks_pinned_bytes_before_install() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let url = "https://cursors.example.org/files/Normal%20Select.cur";
+    let arrow = Entry {
+        path: "cursors/classic/arrow.cur".into(),
+        ..graphics()
+    };
+    let stage = |bytes: &'static [u8]| {
+        run_file(url, &arrow, &root, Settings::default(), &control(), || {
+            Ok(bytes)
+        })
+    };
+    assert!(stage(b"bad bytes!").is_err());
+    assert!(!root.join(&arrow.path).exists());
+    stage(DATA)?;
+    assert_eq!(fs::read(root.join(&arrow.path))?, DATA);
+    Ok(())
+}
+
+#[test]
 fn direct_graphics_stages_the_single_signed_member_and_refuses_changes() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path().canonicalize()?;
@@ -65,10 +86,10 @@ fn direct_graphics_checks_url_selection_settings_and_space_before_download() -> 
     let tmp = tempfile::tempdir()?;
     let root = tmp.path().canonicalize()?;
     for url in [
-        "https://drive.google.com/other",
-        "https://www.eqinterface.com/test.zip",
+        "https://localhost/demo.s3d",
+        "https://user:password@example.org/file",
         &DRIVE.replace("https:", "http:"),
-        &format!("{DRIVE}&redirect=1"),
+        &format!("{DRIVE}#fragment"),
     ] {
         refuse_graphics(&root, url, &graphics(), &control());
     }

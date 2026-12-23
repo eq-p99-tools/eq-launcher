@@ -8,8 +8,8 @@ A data release cannot authorize MA Client updates.
 ## Versioned file lists
 
 Publish the index, signature, manifest, catalog and all listed torrent
-descriptors together under `stable/v1/`. Keep the previous files directly
-under `stable/` intact for older builds. The launcher reads only its own
+descriptors together under `stable/v1/`. RC15 retires the unversioned
+files directly under `stable/`. The launcher reads only its own
 directory. Its cache, rollback checkpoint and history live together under
 `data-releases/stable/v1/` in the user configuration directory.
 

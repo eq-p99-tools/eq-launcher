@@ -214,9 +214,8 @@ for the current platform and download options.
 
 Edit the top-level `p99` object in the signed release manifest. Supply a
 numeric `version` of at least 62, `size` in bytes from 1 through 64 MiB,
-lowercase hexadecimal `sha256` and the exact `url`. Supported forms are
-`https://www.project1999.com/files/P99FilesV{version}.zip` or
-`https://drive.usercontent.google.com/download?id=FILE_ID&export=download&confirm=t`.
+lowercase hexadecimal `sha256` and the direct public HTTPS `url` of the ZIP.
+The version comes from the signed entry and may be absent from the URL.
 Without this object the signed file list offers no P99 package.
 
 Include a `disable` array in the object. Use an empty array when every
@@ -254,31 +253,20 @@ The launcher uses approved archives to install missing optional pack files
 over HTTPS. The torrent builder ignores these references, so existing repair
 layers retain their metadata.
 
-* Use canonical HTTPS URLs without credentials, fragments, explicit ports
-  or percent encoding. The only landing page query forms are numeric EQInterface
-  /downloads/fileinfo.php?id=N and Project 1999 /forums/showthread.php?t=N.
-  Built-in page domains include the EQ Maps, EQInterface, RedGuides and
-  Project 1999 www hosts, wiki.project1999.com, github.com and drive.google.com.
-  A reviewed top-level *publisher_domains* array may add up to 64 exact
-  lowercase public DNS names for landing pages only. Wildcards, IP
-  addresses and local hostnames are invalid.
-* Each component allows up to 16 distinct archive URLs. The signed manifest
-  may point to a direct .zip URL without a query on any public HTTPS host.
-  GitHub archives can also use
-  https://codeload.github.com/OWNER/REPO/zip/FULL_COMMIT with 40 lowercase
-  hex digits. Google Drive ZIPs use the exact download form
-  `https://drive.usercontent.google.com/download?id=FILE_ID&export=download&confirm=t`.
-  Use a 33-character Drive file ID. For public shares that require a
-  resource key, append `&resourcekey=0-KEY` with a 22-character URL-safe
-  key. This form also accepts older 28-character IDs. Require a byte size
-  from 1 through 8 GiB and a lowercase
-  SHA-256 digest for each complete ZIP. Redirects and authentication
-  parameters are rejected.
-* A graphics publisher can use `files` instead of `archives`. This object
-  maps each full `graphics/packs/ID/NAME.s3d` path to a distinct direct
-  Drive URL in the same form. Include exactly the pack's signed entries,
-  up to 2,048 files of at most 512 MiB each. The signed file inventory
-  supplies the expected size and SHA-256 for each download.
+* The signed manifest supplies the public HTTPS URL for each publisher
+  page, ZIP, loose graphics file, cursor or P99 download. The page and
+  file can use different domains. Encoded spaces, queries and
+  extensionless download endpoints work. Use a direct link without
+  credentials or a fragment. Automatic downloads do not follow redirects.
+  Keep secrets out of the public manifest.
+* Pin each download's exact byte size and SHA-256. The launcher checks
+  the file contents independently of its URL. A mirror serving identical
+  bytes needs only a new URL and an updated signed index.
+* A cursor publisher maps one `cursors/ID/arrow.cur` entry in `files` to
+  its download. Keep the original page for attribution when using a mirror.
+* A graphics publisher can use `files` instead of `archives`. Map each
+  full `graphics/packs/ID/NAME.s3d` path to its direct URL.
+
 * Strip the exact *strip_prefix* folder, using an empty string for the ZIP
   root. Use relative paths with forward slashes and no trailing slash.
   Each *destination* must be an owned `maps/packs/ID`, `graphics/packs/ID`
