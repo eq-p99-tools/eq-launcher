@@ -12,6 +12,7 @@ use std::path::Path;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Activation {
+    pub cursor: Option<String>,
     // None leaves the installation alone. Some(None) restores originals.
     pub maps: Option<Option<String>>,
     pub graphics: Option<Option<String>>,
@@ -21,11 +22,11 @@ pub struct Activation {
 
 impl Activation {
     pub fn pending(&self) -> bool {
-        self.maps.is_some() || self.graphics.is_some()
+        self.maps.is_some() || self.graphics.is_some() || self.cursor.is_some()
     }
 
     pub fn restoring(&self) -> bool {
-        self.pending()
+        (self.maps.is_some() || self.graphics.is_some())
             && self.maps.as_ref().is_none_or(Option::is_none)
             && self.graphics.as_ref().is_none_or(Option::is_none)
             && self.overlays.is_empty()
@@ -61,9 +62,25 @@ impl Activation {
         control: &Control<'_>,
     ) -> Result<Box<Plan>> {
         let Some(Bundle::Signed(data)) = bundle else {
-            anyhow::bail!("Reopen Files & packs before switching Titanium packs.");
+            anyhow::bail!("Reopen Files & packs before applying pack changes.");
         };
-        ensure!(self.pending(), "Choose a Titanium pack first.");
+        ensure!(self.pending(), "Choose a pack first.");
+        let cursor = self
+            .cursor
+            .as_ref()
+            .map(|id| -> Result<_> {
+                let bytes = data.manifest();
+                let profiles = eq_install::manifest::profiles(bytes)?;
+                let profile = profiles.first().context("No pack list available")?;
+                let file = eq_install::manifest::resolve(bytes, profile, std::slice::from_ref(id))?
+                    .files
+                    .into_iter()
+                    .find(|e| &e.component == id && eq_install::manifest::is_cursor(e))
+                    .context("This cursor is no longer available")?;
+                let plan = eq_install::cursors::preview(root, &file, downloads)?;
+                Ok((file.path, plan))
+            })
+            .transpose()?;
         let graphics = self
             .graphics
             .as_ref()
@@ -96,7 +113,22 @@ impl Activation {
             .transpose()?;
         // Both switches write under the same installation. Reserve both
         // costs before either one starts, even if the margins overlap.
-        let mut budget: Option<VolumeBudget> = None;
+        let mut budget: Option<VolumeBudget> = if let Some((_, plan)) = &cursor
+            && plan.required_bytes() > 0
+        {
+            eq_install::space::check(&eq_install::space::Plan {
+                additions: vec![eq_install::space::Allocation {
+                    directory: root.to_owned(),
+                    bytes: plan.required_bytes(),
+                    present: 0,
+                }],
+                ..Default::default()
+            })?
+            .into_iter()
+            .next()
+        } else {
+            None
+        };
         for volume in graphics
             .iter()
             .flat_map(|p| p.budgets())
@@ -110,7 +142,7 @@ impl Activation {
                 total.available = total.available.min(volume.available);
                 ensure!(
                     total.required <= total.available,
-                    "Free more disk space before switching both packs."
+                    "Free more disk space before applying the pack changes."
                 );
             } else {
                 budget = Some(volume.clone());
@@ -131,6 +163,7 @@ impl Activation {
             }
         }
         Ok(Box::new(Plan {
+            cursor,
             map_name: name(&self.maps, "Original maps"),
             graphics_name,
             restoring: self.restoring(),
@@ -143,6 +176,7 @@ impl Activation {
 
 #[derive(Debug)]
 pub struct Plan {
+    cursor: Option<(String, eq_install::cursors::Plan)>,
     maps: Option<maps::Plan>,
     graphics: Option<graphics::Plan>,
     pub budget: Option<VolumeBudget>,
@@ -187,15 +221,42 @@ impl Plan {
                 "Could not switch maps"
             })?;
         }
+        if let Some((path, plan)) = &self.cursor {
+            ensure!(
+                !control.cancel.load(std::sync::atomic::Ordering::Relaxed),
+                "cancelled"
+            );
+            status(crate::job::Phase::Installing("UI cursor".into()));
+            count += plan.apply(&target, &target.join(path))?;
+        }
         Ok(count)
     }
 
     pub fn details(&self, ui: &mut Ui) -> bool {
+        if let Some((_, plan)) = &self.cursor {
+            let paths: Vec<_> = plan.paths().collect();
+            if paths.is_empty() {
+                ui.colored_label(MINT, "All installed skins already use this cursor.");
+            } else {
+                ui.label(review_title("UI cursor"));
+                ui.label(format!(
+                    "Close EQ first. Existing cursors to back up: {}",
+                    plan.backup_count()
+                ));
+                egui::CollapsingHeader::new(file_group(format!("UI skins ({})", paths.len())))
+                    .show(ui, |ui| {
+                        review_files(ui, "UI cursor", paths.len(), |i| paths[i].to_owned())
+                    });
+            }
+            if self.maps.is_none() && self.graphics.is_none() {
+                return !paths.is_empty();
+            }
+        }
         let maps = self.maps.as_ref().map_or(&[][..], |p| p.changes());
         let graphics = self.graphics.as_ref().map_or(&[][..], |p| p.changes());
         if maps.is_empty() && graphics.is_empty() {
             ui.colored_label(MINT, "Titanium already uses these files.");
-            return false;
+            return self.has_changes();
         }
         ui.label(review_title("Titanium files"));
         ui.label(if self.restoring { "Close EQ first. Your saved originals will be copied back." } else {
@@ -219,7 +280,10 @@ impl Plan {
     }
 
     pub fn has_changes(&self) -> bool {
-        self.maps.as_ref().is_some_and(|p| !p.changes().is_empty())
+        self.cursor
+            .as_ref()
+            .is_some_and(|(_, p)| p.paths().next().is_some())
+            || self.maps.as_ref().is_some_and(|p| !p.changes().is_empty())
             || self
                 .graphics
                 .as_ref()

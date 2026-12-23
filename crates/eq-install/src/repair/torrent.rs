@@ -508,6 +508,7 @@ pub(crate) fn eligible(file: &Entry) -> bool {
             matches!(ext, "dds" | "png" | "bmp" | "s3d")
                 && crate::packs::validate_pack_id(id).is_ok()
         }
+        (["cursors", ..], _) => crate::manifest::is_cursor(file),
         (["maps" | "uifiles" | "graphics", ..], _) => false,
         (_, Kind::Required) => ext != "xml" && (ext != "txt" || parts.len() == 1),
         _ => false,
@@ -902,7 +903,8 @@ pub(super) fn preview_impl(
         .filter(|file| match file.kind {
             Kind::Map => file.path.starts_with("maps/packs/"),
             Kind::Skin => {
-                file.path.starts_with("graphics/packs/")
+                crate::manifest::is_cursor(file)
+                    || file.path.starts_with("graphics/packs/")
                     || file
                         .path
                         .strip_prefix("uifiles/")

@@ -123,7 +123,7 @@ impl Batch {
 // Only separately installed packs. Stock maps, loose graphics and original
 // UI files stay in the ordinary repair workflow.
 fn pack_folder(path: &str) -> Option<&str> {
-    for prefix in ["maps/packs/", "graphics/packs/", "uifiles/"] {
+    for prefix in ["maps/packs/", "graphics/packs/", "cursors/", "uifiles/"] {
         if let Some(rest) = path.strip_prefix(prefix) {
             let (folder, _) = rest.split_once('/')?;
             if prefix == "uifiles/" && folder.eq_ignore_ascii_case("default") {
@@ -243,7 +243,7 @@ fn scope(inventory: &crate::Catalog, selection: &Selection) -> Result<Scope> {
             let source = publisher
                 .files
                 .get(&file.path)
-                .context("Missing signed graphics URL")?;
+                .context("Missing signed download URL")?;
             files.insert(file.path.clone(), source.clone());
             available.push(file.clone());
             continue;
@@ -933,6 +933,66 @@ mod tests {
         }
         cancel.store(true, Ordering::Relaxed);
         assert!(alternatives.use_alternative(0, offline(), &ctl).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn selected_cursor_uses_its_publisher_without_a_torrent() -> Result<()> {
+        let mut doc: Value = serde_json::from_slice(&fixture(false)?.bytes)?;
+        let path = "cursors/custom/arrow.cur";
+        let url = "https://drive.usercontent.google.com/download?id=123456789012345678901234567890123&export=download&confirm=t";
+        doc["profiles"][0]["optional"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("custom"));
+        doc["components"].as_array_mut().unwrap().push(json!({
+            "id":"custom", "label":"Arrow",
+            "publisher":{"page":"https://www.project1999.com/forums/", "files":{(path):url}}
+        }));
+        doc["files"].as_array_mut().unwrap().push(json!({
+            "path":path,"component":"custom","kind":"skin","size":42,"sha256":"a".repeat(64)
+        }));
+        for ma in [true, false] {
+            let mut catalog =
+                crate::Catalog::load(serde_json::to_vec(&doc)?, crate::torrents::NAME.into())?;
+            let game = tempfile::tempdir()?;
+            let stage = tempfile::tempdir()?;
+            catalog.bind_client(game.path(), ma);
+            catalog.extras.clear();
+            let i = catalog.options.iter().position(|o| o.cursor).unwrap();
+            catalog.set_extra(i, true);
+            assert_eq!(catalog.activation().cursor.as_deref(), Some("custom"));
+            let scope = scope(&catalog, &catalog.selection()?)?;
+            let mut selected = scope.selected.clone();
+            selected.files = scope.available.clone();
+            let plan = torrent::preview_combined(
+                game.path(),
+                stage.path(),
+                &selected,
+                torrent::Sources {
+                    torrents: &[],
+                    publisher: &scope.available,
+                    verified: None,
+                },
+                &Control {
+                    cancel: &false.into(),
+                    progress: &|_, _| {},
+                },
+                None,
+                torrent::UpdateOptions {
+                    signed: None,
+                    previous: &[],
+                    include_damaged: false,
+                },
+            )?;
+            assert!(plan.unresolved().is_empty());
+            let batches = publisher_batches(&scope, &plan, &[])?;
+            assert!(
+                matches!(batches.as_slice(),[Batch::File(src,entry)] if src==url && entry.path==path)
+            );
+            catalog.activation_done();
+            assert!(!catalog.activation().pending());
+        }
         Ok(())
     }
 

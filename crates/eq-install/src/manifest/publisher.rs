@@ -13,7 +13,7 @@ pub struct Publisher {
     pub page: String,
     #[serde(default)]
     pub archives: Vec<Archive>,
-    /// Exact signed pack path to public download URL for individual S3D assets.
+    /// Exact signed pack path to public download URL for loose S3D or cursor files.
     #[serde(default)]
     pub files: BTreeMap<String, String>,
 }
@@ -272,6 +272,10 @@ pub(super) fn validate(doc: &Manifest) -> Result<()> {
             continue;
         };
         page(&publisher.page, &doc.publisher_domains)?;
+        if doc.cursors.contains(&component.id) {
+            // The one exact file and its URL were checked in cursors::validate.
+            continue;
+        }
         if !publisher.files.is_empty() {
             ensure!(
                 component.graphics

@@ -306,6 +306,11 @@ impl Catalog {
             return false;
         }
         let mut replaced = false;
+        if item.cursor {
+            for other in self.options.iter().filter(|o| o.cursor && o.id != item.id) {
+                replaced |= self.extras.remove(&other.id);
+            }
+        }
         if self.single_graphics && item.graphics && !item.overlay {
             for other in &self.options {
                 if other.graphics && !other.overlay && other.id != item.id {
@@ -348,7 +353,7 @@ impl Catalog {
                 .iter()
                 .enumerate()
                 .filter(|(_, item)| {
-                    if !self.show_choice(item) {
+                    if item.cursor || !self.show_choice(item) {
                         return false;
                     }
                     if item.graphics {
@@ -450,6 +455,7 @@ impl Catalog {
                 changed = true;
             }
         }
+        changed |= self.cursor_controls(ui);
         if show_detection_hint {
             field(ui, "", |ui| {
                 ui.colored_label(

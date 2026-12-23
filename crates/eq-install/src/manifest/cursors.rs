@@ -1,0 +1,202 @@
+//! A named cursor is an optional cached source. No manifest path here
+//! authorizes writes to individual installed UI skins.
+use super::{Entry, Kind, Manifest, p99_version, validate_graphics_url, validate_path};
+use anyhow::{Context, Result, ensure};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Check the cursor cache path, kind and size only. The caller still needs
+/// to authenticate the manifest and verify the exact published bytes.
+pub fn is_cursor(file: &Entry) -> bool {
+    let Some((id, leaf)) = file
+        .path
+        .strip_prefix("cursors/")
+        .and_then(|s| s.split_once('/'))
+    else {
+        return false;
+    };
+    file.kind == Kind::Skin
+        && (1..=1 << 20).contains(&file.size)
+        && id == file.component
+        && crate::packs::validate_pack_id(id).is_ok()
+        && validate_path(leaf).is_ok()
+        && leaf.strip_suffix(".cur").is_some_and(|stem| {
+            stem.starts_with(|c: char| c.is_ascii_alphanumeric())
+                && stem
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        })
+}
+
+pub(super) fn validate(doc: &Manifest) -> Result<BTreeSet<String>> {
+    let mut files = BTreeMap::new();
+    for file in &doc.files {
+        if file
+            .path
+            .split('/')
+            .next()
+            .is_some_and(|dir| dir.eq_ignore_ascii_case("cursors"))
+        {
+            ensure!(
+                is_cursor(file) && files.insert(file.component.as_str(), file).is_none(),
+                "Expected one cursor per pack at cursors/<pack>/<name>.cur"
+            );
+        }
+    }
+    if files.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    ensure!(
+        doc.files
+            .iter()
+            .all(|f| !files.contains_key(f.component.as_str()) || is_cursor(f)),
+        "Cursor packs may only contain their cursor file"
+    );
+    for c in &doc.components {
+        ensure!(
+            !c.requires.iter().any(|id| files.contains_key(id.as_str())),
+            "A cursor cannot be selected as a dependency"
+        );
+        let Some(file) = files.get(c.id.as_str()) else {
+            continue;
+        };
+        ensure!(
+            !c.graphics
+                && !c.overlay
+                && !c.default
+                && !p99_version(&c.id)
+                && c.requires.is_empty()
+                && c.overrides.is_empty()
+                && c.map_for.is_none()
+                && doc.profiles.iter().all(|p| !p.components.contains(&c.id))
+                && doc.profiles.iter().any(|p| p.optional.contains(&c.id)),
+            "Cursor {} must be a separate optional pack",
+            c.id
+        );
+        let publisher = c.publisher.as_ref().context("Missing cursor download")?;
+        ensure!(
+            publisher.archives.is_empty() && publisher.files.len() == 1,
+            "Expected a single cursor download"
+        );
+        validate_graphics_url(
+            publisher
+                .files
+                .get(&file.path)
+                .context("Missing cursor file URL")?,
+        )?;
+    }
+    Ok(files.into_keys().map(str::to_owned).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Control, manifest};
+    use serde_json::{Value, json};
+
+    const URL: &str = "https://drive.usercontent.google.com/download?id=123456789012345678901234567890123&export=download&confirm=t";
+
+    fn fixture() -> Value {
+        let mut doc = json!({
+            "schema":1, "generation":"titanium","revision":"test",
+            "profiles":[{"id":"native","server":"eqemu","executable":"native",
+                "components":["base"],"optional":["first","second"]}],
+            "components":[{"id":"base"}],
+            "files":[{"path":"zone.s3d","component":"base","kind":"required","size":1,"sha256":"a".repeat(64)}]
+        });
+        for id in ["first", "second"] {
+            let path = format!("cursors/{id}/arrow.cur");
+            doc["components"].as_array_mut().unwrap().push(json!({
+                "id":id,"publisher":{"page":"https://drive.google.com/file/d/example/view","files":{(path.clone()):URL}}
+            }));
+            doc["files"].as_array_mut().unwrap().push(json!({
+                "path":path,"component":id,"kind":"skin","size":3,
+                "sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+            }));
+        }
+        doc
+    }
+
+    #[test]
+    fn cursor_choice_is_explicit_and_exclusive_even_with_both_downloads_cached() -> Result<()> {
+        let data = serde_json::to_vec(&fixture())?;
+        let options = manifest::choices(&data, "native")?;
+        assert_eq!(options.len(), 2);
+        assert!(
+            options
+                .iter()
+                .all(|o| o.cursor && !o.graphics && !o.default)
+        );
+        assert!(manifest::resolve(&data, "native", &["first".into(), "second".into()]).is_err());
+        let root = tempfile::tempdir()?;
+        for option in options {
+            let selected = manifest::resolve(&data, "native", &[option.id])?;
+            let entry = selected.files.iter().find(|e| is_cursor(e)).unwrap();
+            let path = root.path().join(&entry.path);
+            std::fs::create_dir_all(path.parent().unwrap())?;
+            std::fs::write(path, b"abc")?;
+        }
+        let control = Control {
+            cancel: &false.into(),
+            progress: &|_, _| {},
+        };
+        for ma in [false, true] {
+            let detected = manifest::detect::packs(root.path(), &data, "native", ma, &control)?;
+            assert!(detected.selected.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cursor_rejects_ambiguous_sources_unsafe_paths_and_implicit_enabling() {
+        let parse = |doc: &Value| Manifest::parse(&serde_json::to_vec(doc).unwrap());
+        for (ptr, value) in [
+            ("/components/1/default", json!(true)),
+            ("/components/1/graphics", json!(true)),
+            ("/components/1/overlay", json!(true)),
+            ("/components/1/requires", json!(["base"])),
+            ("/components/0/requires", json!(["first"])),
+            ("/components/1/publisher", Value::Null),
+            (
+                "/components/1/publisher/files",
+                json!({"cursors/first/other.cur":URL}),
+            ),
+            (
+                "/components/1/publisher/files",
+                json!({"cursors/first/arrow.cur":"https://example.com/arrow.cur"}),
+            ),
+            ("/files/1/size", json!(0)),
+            ("/files/1/size", json!(1048577)),
+            ("/files/1/kind", json!("required")),
+        ] {
+            let mut doc = fixture();
+            let (parent, key) = ptr.rsplit_once('/').unwrap();
+            doc.pointer_mut(parent).unwrap()[key] = value;
+            assert!(parse(&doc).is_err(), "accepted {ptr}");
+        }
+        let mut doc = fixture();
+        doc["files"][1]["size"] = json!(1048576);
+        assert!(parse(&doc).is_ok());
+        for path in ["cursors/first/other.cur", "uifiles/custom/arrow.cur"] {
+            let mut more = doc.clone();
+            let mut other = more["files"][1].clone();
+            other["path"] = json!(path);
+            more["files"].as_array_mut().unwrap().push(other);
+            assert!(parse(&more).is_err(), "accepted {path}");
+        }
+        for leaf in [
+            "sub/icon.cur",
+            "icon.exe",
+            "../icon.cur",
+            "con.cur",
+            ".cur",
+            "x:bad.cur",
+            "trailing.cur.",
+        ] {
+            let mut bad = doc.clone();
+            let path = format!("cursors/first/{leaf}");
+            bad["files"][1]["path"] = json!(path);
+            bad["components"][1]["publisher"]["files"] = json!({(path):URL});
+            assert!(parse(&bad).is_err(), "accepted {leaf}");
+        }
+    }
+}

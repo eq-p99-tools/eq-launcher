@@ -34,7 +34,7 @@ use std::{
 
 pub mod graphics;
 pub mod maps;
-mod recovery;
+pub(crate) mod recovery;
 pub use recovery::{pending, pending_with_control};
 pub mod torrent;
 
@@ -287,6 +287,11 @@ pub(crate) fn protected(path: &str) -> bool {
     {
         return true;
     }
+    // A downloaded cursor has its own cache. Only the separately reviewed
+    // cursor plan may replace a skin's installed cursor.
+    if let ["cursors", id, name] = path.split('/').collect::<Vec<_>>().as_slice() {
+        return crate::packs::validate_pack_id(id).is_err() || !name.ends_with(".cur");
+    }
     // Only recognized data assets are eligible for unsigned local repair.
     // Installing executable programs is outside this provider's authority.
     !matches!(
@@ -453,6 +458,9 @@ fn target_candidate(
         Err(_) => return skip("installation path contains a link or conflicting file type"),
     };
     if let Some(size) = installed {
+        if crate::scan::preserve_existing(&entry.path) {
+            return (Action::Keep, None);
+        }
         const SIZE: &str = "installed size differs, file preserved";
         if size != entry.size && rules.is_none() && !replace.enabled() {
             return (Action::KeepModified(SIZE), None);

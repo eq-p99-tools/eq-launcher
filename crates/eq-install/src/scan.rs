@@ -258,6 +258,28 @@ pub fn local_setting(path: &str) -> bool {
     })
 }
 
+/// Existing player settings and UI preferences are never replacement targets.
+/// Unlike root settings, the UI defaults are installed when missing.
+pub fn preserve_existing(path: &str) -> bool {
+    if local_setting(path) {
+        return true;
+    }
+    let mut parts = path.split('/');
+    let (Some(dir), Some(skin), Some(file), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    dir.eq_ignore_ascii_case("uifiles")
+        && !matches!(skin, "" | "." | "..")
+        && (file
+            .rsplit_once('.')
+            .is_some_and(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case("cur"))
+            || ["defaults.ini", "TargetIndicator.ini", "desktop.ini"]
+                .iter()
+                .any(|name| file.eq_ignore_ascii_case(name)))
+}
+
 /// Inspect an existing directory without following links or opening unselected files.
 /// Only paths present on disk appear as excluded or unexpected. A selected file
 /// below an inaccessible directory is unreadable, never a repairable absence.
@@ -432,6 +454,16 @@ fn inspect_tree(
 
     let workers = thread::available_parallelism().map_or(1, usize::from);
     inspect_matched(&matched, &mut findings, control, total, workers)?;
+    if !staged {
+        // Preserve exact matches as verified and leave unreadable paths visible.
+        // Only a readable mismatch carries an actual fingerprint.
+        for finding in &mut findings {
+            if finding.actual.is_some() && preserve_existing(&finding.path) {
+                finding.state = State::Excluded;
+                finding.actual = None;
+            }
+        }
+    }
     for (i, (name, entry)) in pending.iter().enumerate() {
         check(control)?;
         let inaccessible = name
@@ -635,6 +667,72 @@ mod tests {
                 .count(),
             settings.len()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn ui_defaults_are_installable_but_existing_customizations_are_preserved() -> Result<()> {
+        let tmp = tempdir()?;
+        let root = tmp.path();
+        fs::create_dir_all(root.join("uifiles/Theme"))?;
+        let paths = [
+            "uifiles/Theme/Arrow.CUR",
+            "uifiles/Theme/defaults.ini",
+            "uifiles/Theme/TargetIndicator.ini",
+            "uifiles/Theme/Desktop.INI",
+            "uifiles/Theme/other.cur",
+            "uifiles/Theme/original.cur",
+            "uifiles/Theme/EQUI.xml",
+        ];
+        for path in &paths[..4] {
+            fs::write(root.join(path), b"edited")?;
+        }
+        fs::write(root.join(paths[5]), b"abc")?;
+        fs::write(root.join(paths[6]), b"xyz")?;
+        let mut selected = fixture(&paths);
+        for entry in &mut selected.files {
+            entry.kind = Kind::Skin;
+        }
+        let control = Control {
+            cancel: &AtomicBool::new(false),
+            progress: &|_, _| {},
+        };
+        let local = inspect(root, &selected, &control)?;
+        let staged = inspect_staged(root, &selected, &control)?;
+        let state = |report: &Report, path: &str| {
+            report
+                .findings
+                .iter()
+                .find(|f| f.path == path)
+                .unwrap()
+                .state
+        };
+        for path in &paths[..4] {
+            assert_eq!(state(&local, path), State::Excluded);
+            assert_eq!(state(&staged, path), State::Customized);
+        }
+        assert!(
+            local
+                .findings
+                .iter()
+                .filter(|f| f.state == State::Excluded)
+                .all(|f| f.actual.is_none())
+        );
+        assert_eq!(state(&local, paths[4]), State::Missing);
+        assert_eq!(state(&local, paths[5]), State::Verified);
+        assert_eq!(state(&local, paths[6]), State::Customized);
+        assert!(preserve_existing("EQHOST.txt"));
+        assert!(preserve_existing("UIFILES/other/file.cur"));
+        for path in [
+            "defaults.ini",
+            "Resources/Sky/defaults.ini",
+            "uifiles/skin/other.ini",
+            "uifiles/skin/sub/file.cur",
+            "uifiles/skin/file.cur.bak",
+            "uifiles/file.cur",
+        ] {
+            assert!(!preserve_existing(path));
+        }
         Ok(())
     }
 

@@ -25,7 +25,8 @@ const MANAGED: &str = "Expected a launcher-managed Titanium P99 installation";
 
 #[derive(Clone, Debug)]
 struct Replacement {
-    before: Entry,
+    // A missing UI or login default is a create-only operation.
+    before: Option<Entry>,
     after: Entry,
 }
 
@@ -35,6 +36,7 @@ pub struct Plan {
     package: Package,
     previous: u32,
     unchanged: Vec<Entry>,
+    preserved: Vec<Entry>,
     replacements: Vec<Replacement>,
     document: Vec<u8>,
     changes: Vec<String>,
@@ -72,8 +74,8 @@ impl Plan {
             }
             costs.additions.push(alloc(self.document.len() as u64));
         }
-        for change in &self.replacements {
-            costs.backups.push(alloc(change.before.size));
+        for file in self.replacements.iter().filter_map(|r| r.before.as_ref()) {
+            costs.backups.push(alloc(file.size));
         }
         // Two temporary trees, lock and all reviewed archive subdirectories.
         costs.scratch.extend(std::iter::repeat_n(alloc(0), 128));
@@ -82,11 +84,29 @@ impl Plan {
 
     fn recheck(&self, updated: bool, control: &Control<'_>) -> Result<()> {
         self.root.check()?;
-        let changed = self
-            .replacements
-            .iter()
-            .map(|r| if updated { &r.after } else { &r.before });
-        for file in changed.chain(&self.unchanged) {
+        for change in &self.replacements {
+            if updated {
+                verify(&self.root, &change.after, control)?;
+            } else if let Some(before) = &change.before {
+                verify(&self.root, before, control)?;
+            } else {
+                active(control)?;
+                ensure!(
+                    size(&self.root, &change.after)?.is_none(),
+                    "A reviewed file appeared: {}",
+                    change.after.path
+                );
+            }
+        }
+        for file in &self.preserved {
+            active(control)?;
+            ensure!(
+                size(&self.root, file)?.is_some(),
+                "A preserved file disappeared: {}",
+                file.path
+            );
+        }
+        for file in &self.unchanged {
             verify(&self.root, file, control)?;
         }
         active(control)
@@ -178,6 +198,7 @@ pub fn preview(root: &Path, package: Package, control: &Control<'_>) -> Result<P
     let old = format!("p99-v{previous}");
     let new = format!("p99-v{version}");
     let mut unchanged = vec![];
+    let mut defaults = vec![];
     let mut replacements = vec![];
     let mut changes = vec![format!(
         "Back up replaced files and {INVENTORY} in .eq-launcher-p99-v{previous}-backup-*"
@@ -199,10 +220,8 @@ pub fn preview(root: &Path, package: Package, control: &Control<'_>) -> Result<P
         ensure!(file.size <= 32 << 20, "Oversized installed P99 entry");
         let original = file.clone();
         file.component.clone_from(&new);
-        if key == "eqhost.txt" {
-            // Preserve both SSO routing and the prior expected bytes. Never
-            // record the user's current configuration as a trusted baseline.
-            changes.push("Keep existing eqhost.txt for login routing".into());
+        if crate::scan::preserve_existing(&file.path) {
+            defaults.push((file, item));
             continue;
         }
         if file.size == item.size && file.sha256 == item.sha256 {
@@ -215,13 +234,33 @@ pub fn preview(root: &Path, package: Package, control: &Control<'_>) -> Result<P
                 file.path, original.size, file.size
             ));
             replacements.push(Replacement {
-                before: original,
+                before: Some(original),
                 after: file.clone(),
             });
         }
     }
     ensure!(expected.is_empty(), LAYOUT);
-    // Upgrades only replace existing package members. Changing which
+    // Keep user settings out of the inventory and backup. Preserve the prior
+    // expected bytes when present, or install only the reviewed ZIP default.
+    let mut preserved = vec![];
+    for (file, item) in defaults {
+        active(control)?;
+        if size(&root, file)?.is_some() {
+            if file.path.eq_ignore_ascii_case("eqhost.txt") {
+                changes.push("Keep existing eqhost.txt for login routing".into());
+            }
+            preserved.push(file.clone());
+        } else {
+            file.size = item.size;
+            file.sha256.clone_from(&item.sha256);
+            changes.push(format!("Install missing {}", file.path));
+            replacements.push(Replacement {
+                before: None,
+                after: file.clone(),
+            });
+        }
+    }
+    // Upgrades only apply to the same package members. Changing which
     // original assets are disabled requires a fresh installation.
     let backups = super::disabled_backups(&files);
     ensure!(backups.keys().eq(package.disable.iter()), LAYOUT);
@@ -237,7 +276,7 @@ pub fn preview(root: &Path, package: Package, control: &Control<'_>) -> Result<P
         MANAGED
     );
     replacements.push(Replacement {
-        before,
+        before: Some(before),
         after: entry(INVENTORY, &document),
     });
     changes.push(format!(
@@ -248,6 +287,7 @@ pub fn preview(root: &Path, package: Package, control: &Control<'_>) -> Result<P
         package,
         previous,
         unchanged,
+        preserved,
         replacements,
         document,
         changes,
@@ -343,7 +383,9 @@ pub fn apply(plan: &Plan, control: &Control<'_>) -> Result<()> {
     let backups = Root::open(saved.path())?;
     for change in &plan.replacements {
         verify(&staged, &change.after, control)?;
-        backup(root, &backups, &change.before, control)?;
+        if let Some(before) = &change.before {
+            backup(root, &backups, before, control)?;
+        }
     }
     crate::play::check_idle(&root.path)?;
     plan.recheck(false, control)?;
@@ -353,8 +395,24 @@ pub fn apply(plan: &Plan, control: &Control<'_>) -> Result<()> {
     let mut committed = 0;
     let result = (|| -> Result<()> {
         for change in &plan.replacements {
-            verify(&backups, &backup_entry(&change.before), control)?;
-            replace(root, &change.before, &staged, &change.after, control)?;
+            if let Some(before) = &change.before {
+                verify(&backups, &backup_entry(before), control)?;
+                replace(root, before, &staged, &change.after, control)?;
+            } else {
+                let file = &change.after;
+                root.check()?;
+                staged.check()?;
+                verify(&staged, file, control)?;
+                check_mounts(root, file)?;
+                ensure!(
+                    root.size(file, true)?.is_none(),
+                    "File appeared during update"
+                );
+                active(control)?;
+                tempfile::TempPath::try_from_path(staged.path.join(&file.path))?
+                    .persist_noclobber(root.path.join(&file.path))
+                    .map_err(|e| e.error)?;
+            }
             committed += 1;
             (control.progress)(committed, plan.replacements.len());
             active(control)?;
@@ -368,16 +426,24 @@ pub fn apply(plan: &Plan, control: &Control<'_>) -> Result<()> {
         };
         let mut failed = vec![];
         for change in plan.replacements[..committed].iter().rev() {
-            if replace(
-                root,
-                &change.after,
-                &backups,
-                &backup_entry(&change.before),
-                &rollback,
-            )
-            .is_err()
-            {
-                failed.push(change.before.path.as_str());
+            let restored = if let Some(before) = &change.before {
+                replace(
+                    root,
+                    &change.after,
+                    &backups,
+                    &backup_entry(before),
+                    &rollback,
+                )
+            } else {
+                // Leave any concurrent customization in place.
+                root.check()
+                    .and_then(|()| verify(root, &change.after, &rollback))
+                    .and_then(|()| {
+                        fs::remove_file(root.path.join(&change.after.path)).map_err(Into::into)
+                    })
+            };
+            if restored.is_err() {
+                failed.push(change.after.path.as_str());
             }
         }
         if !failed.is_empty() {
@@ -434,6 +500,10 @@ mod tests {
     }
 
     fn install() -> Result<TempDir> {
+        install_with(&PATCH)
+    }
+
+    fn install_with(paths: &[&str]) -> Result<TempDir> {
         let root = tempfile::tempdir()?;
         let mut files = vec![];
         for name in DISABLED {
@@ -442,9 +512,12 @@ mod tests {
                 b"old",
             ));
         }
-        for name in PATCH {
+        for &name in paths {
             let mut file = entry(name, b"old");
             file.component = "p99-v62".into();
+            if name.starts_with("uifiles/") {
+                file.kind = Kind::Skin;
+            }
             files.push(file);
         }
         for file in &files {
@@ -546,6 +619,111 @@ mod tests {
         let next = preview(root, package(64, &PATCH)?, &control())?;
         apply(&next, &control())?;
         assert!(preview(root, package(63, &PATCH)?, &control()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn update_keeps_customized_defaults_and_restores_only_missing_files() -> Result<()> {
+        let ui = [
+            "uifiles/default/Arrow.cur",
+            "uifiles/velious/defaults.ini",
+            "uifiles/default/TargetIndicator.ini",
+            "uifiles/velious/desktop.ini",
+        ];
+        let names = [PATCH.as_slice(), ui.as_slice()].concat();
+        let dir = install_with(&names)?;
+        let root = dir.path();
+        for path in ui {
+            fs::write(root.join(path), b"personal")?;
+        }
+        let plan = preview(root, package(63, &names)?, &control())?;
+        fs::write(root.join(PATCH[2]), b"new routing")?;
+        apply(&plan, &control())?;
+        let backups = backup_dirs(root);
+        assert_eq!(backups.len(), 1);
+        let (_, version, files) = managed(&Root::open(root)?)?;
+        assert_eq!(version, 63);
+        assert_eq!(fs::read(root.join(PATCH[2]))?, b"new routing");
+        for path in ui {
+            assert_eq!(fs::read(root.join(path))?, b"personal");
+            assert!(!backups[0].join(format!("{path}.original")).exists());
+            let record = files.iter().find(|e| e.path == path).unwrap();
+            assert_eq!(record.sha256, entry(path, b"old").sha256);
+            fs::remove_file(root.join(path))?;
+        }
+        fs::remove_file(root.join(PATCH[2]))?;
+        let next = preview(root, package(64, &names)?, &control())?;
+        apply(&next, &control())?;
+        let (_, version, files) = managed(&Root::open(root)?)?;
+        assert_eq!(version, 64);
+        for path in ui.into_iter().chain([PATCH[2]]) {
+            assert_eq!(fs::read(root.join(path))?, b"new");
+            let record = files.iter().find(|e| e.path == path).unwrap();
+            assert_eq!(record.sha256, entry(path, b"new").sha256);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn update_never_overwrites_settings_that_appear_after_review() -> Result<()> {
+        let dir = install()?;
+        let root = dir.path();
+        let route = root.join(PATCH[2]);
+        let preserve = preview(root, package(63, &PATCH)?, &control())?;
+        fs::remove_file(&route)?;
+        assert!(apply(&preserve, &control()).is_err());
+        let install = preview(root, package(63, &PATCH)?, &control())?;
+        fs::write(&route, b"custom")?;
+        assert!(apply(&install, &control()).is_err());
+        assert_eq!(fs::read(&route)?, b"custom");
+        fs::remove_file(&route)?;
+        let control = Control {
+            cancel: &AtomicBool::new(false),
+            progress: &|n, total| {
+                if n == 1
+                    && total == install.replacements.len()
+                    && fs::read(root.join(PATCH[0])).unwrap() == b"new"
+                {
+                    fs::write(&route, b"custom").unwrap();
+                }
+            },
+        };
+        assert!(apply(&install, &control).is_err());
+        assert_eq!(fs::read(&route)?, b"custom");
+        assert_eq!(fs::read(root.join(PATCH[0]))?, b"old");
+        assert!(backup_dirs(root).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn rollback_removes_only_unchanged_new_defaults() -> Result<()> {
+        for customize in [false, true] {
+            let dir = install()?;
+            let root = dir.path();
+            let route = root.join(PATCH[2]);
+            fs::remove_file(&route)?;
+            let plan = preview(root, package(63, &PATCH)?, &control())?;
+            let cancel = AtomicBool::new(false);
+            let control = Control {
+                cancel: &cancel,
+                progress: &|_, _| {
+                    if route.exists() {
+                        if customize {
+                            fs::write(&route, b"custom").unwrap();
+                        }
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                },
+            };
+            assert!(apply(&plan, &control).is_err());
+            assert!(cancel.load(Ordering::Relaxed));
+            if customize {
+                assert_eq!(fs::read(&route)?, b"custom");
+            } else {
+                assert!(!route.exists());
+            }
+            assert_eq!(fs::read(root.join(PATCH[0]))?, b"old");
+        }
         Ok(())
     }
 

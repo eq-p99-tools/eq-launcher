@@ -309,7 +309,7 @@ pub fn stage(
     })
 }
 
-/// Stage one approved raw graphics file. The caller must authenticate the
+/// Stage one approved raw pack file. The caller must authenticate the
 /// URL/entry pair against the selected release and own the private stage.
 /// Unlike ZIP staging, the download itself becomes the staged file.
 pub fn stage_file(
@@ -341,14 +341,15 @@ fn run_file<R: Read>(
     ensure!(
         entry.kind == crate::Kind::Skin
             && torrent::eligible(entry)
-            && entry.path.strip_prefix(&prefix).is_some_and(|file| {
-                !file.starts_with('.')
-                    && !file.contains('/')
-                    && file.to_ascii_lowercase().ends_with(".s3d")
-            })
+            && (crate::manifest::is_cursor(entry)
+                || entry.path.strip_prefix(&prefix).is_some_and(|file| {
+                    !file.starts_with('.')
+                        && !file.contains('/')
+                        && file.to_ascii_lowercase().ends_with(".s3d")
+                }))
             && (1..=512 << 20).contains(&entry.size)
             && valid_pin(&entry.sha256),
-        "Expected a pinned S3D in the selected graphics pack"
+        "Expected a pinned graphics or cursor file in the selected pack"
     );
     let root = Root::open(stage)?;
     let allocation = |bytes| Allocation {

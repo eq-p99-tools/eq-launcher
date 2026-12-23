@@ -113,6 +113,10 @@ fn candidates(doc: &Manifest, profile: &str, ma: bool) -> Result<Vec<Candidate>>
     }
     let mut result = Vec::new();
     for id in &primary.optional {
+        // The cache records a download, never consent to change a UI skin.
+        if doc.cursors.contains(id) {
+            continue;
+        }
         if graphics.contains(id.as_str()) {
             // Both clients can point at a folder modified by a pre-launcher
             // texture pack. Only MA also checks independent named copies.

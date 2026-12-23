@@ -92,7 +92,7 @@ pub(super) fn budget(plan: &Plan) -> Result<Vec<VolumeBudget>> {
     space::check(&cost)
 }
 
-pub(super) fn sync_dir(path: &Path) -> Result<()> {
+pub(crate) fn sync_dir(path: &Path) -> Result<()> {
     #[cfg(all(unix, not(target_os = "macos")))]
     File::open(path)?.sync_all()?;
     // std::fs::File::sync_all uses Apple's F_FULLFSYNC even on directories.

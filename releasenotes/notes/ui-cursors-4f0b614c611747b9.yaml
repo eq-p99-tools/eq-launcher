@@ -1,0 +1,10 @@
+features:
+  - |
+    Pick a cursor in Files & packs to apply it to all installed UI skins
+    at once. Review the affected skins before replacing any cursors.
+    The launcher backs up different originals and skips matching files.
+fixes:
+  - |
+    Verification leaves customized cursors and skin preferences alone.
+    P99 updates restore missing UI and login defaults while keeping
+    your existing settings.

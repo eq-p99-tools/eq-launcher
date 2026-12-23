@@ -1412,6 +1412,7 @@ fn a_full_map_row_wraps_options_as_complete_checkboxes() -> Result<()> {
         default: false,
         kind: Kind::Map,
         graphics: false,
+        cursor: false,
         overlay: false,
         requires: vec![],
         publisher: None,

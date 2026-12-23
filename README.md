@@ -432,6 +432,27 @@ in the game. The signed list provides the EQ Classic HD ZIP and individual
 Highres 4X HD assets from Google Drive. Only the listed graphics files are
 installed.
 
+### Custom cursors
+
+In **Files & packs**, choose a cursor to apply it once to every installed
+UI skin. This includes the default skin, manually installed skins and any
+skins being installed at the same time. Review the destinations and backup
+count before applying. Choosing an arrow changes only `arrow.cur`.
+Identical files stay in place. The launcher saves a different original in
+`.eq-launcher-cursors/original/uifiles/<skin>/<checksum>/` before replacing it.
+Choose the cursor again to include skins added later.
+
+### Settings and verification
+
+* The launcher leaves `eqclient.ini`, `eqlsClient.ini`, `LoginSettings.ini`,
+  `eqhost.txt` and character and UI settings alone during verification.
+  A fresh P99 installation includes its login address even without the proxy.
+* P99 updates supply missing login and UI defaults and preserve existing
+  copies. Custom cursors, `defaults.ini`, `TargetIndicator.ini` and `desktop.ini`
+  directly in a skin folder can differ without counting as damaged.
+* Other INIs, such as weather and water data, are still checked when
+  included in the selected inventory.
+
 ### MA Client
 
 In **Files & packs**, select any combination of named maps and graphics.

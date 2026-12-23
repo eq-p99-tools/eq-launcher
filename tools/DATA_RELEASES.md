@@ -14,7 +14,7 @@ directory. Its cache, rollback checkpoint and history live together under
 `data-releases/stable/v1/` in the user configuration directory.
 
 The directory identifies a compatible file format. Keep schema 1 and signed
-channel `stable`. The first `stable/v1/` index uses version 10, continuing
+channel `stable`. The minimum `stable/v1/` index version is 10, continuing
 the existing signed sequence. Increment the index version on every update.
 The signature does not cover the URL. Never reuse a signed channel and key
 for conflicting index versions in different directories. Independent app

@@ -453,7 +453,9 @@ impl Review {
                             MUTED
                         },
                         match self.tab {
-                            Tab::Differences if switching => "Files verified. Review your Titanium pack changes before applying them.",
+                            Tab::Differences if switching => {
+                                "Files verified. Review your pack changes before applying them."
+                            }
                             Tab::Differences => "No remaining differences.",
                             Tab::Allowed => "No changes ignored.",
                             Tab::Verified => "No matching files found.",
@@ -483,7 +485,8 @@ impl Review {
                             match row {
                                 Row::File(index) => {
                                     let finding = &report.findings[index];
-                                    let child = self.membership.get(index).is_some_and(Option::is_some);
+                                    let child =
+                                        self.membership.get(index).is_some_and(Option::is_some);
                                     ui.push_id(index, |ui| {
                                         if child {
                                             ui.horizontal(|ui| {
@@ -496,7 +499,9 @@ impl Review {
                                     });
                                 }
                                 Row::Group(index) => {
-                                    ui.push_id(("group", self.tab, index), |ui| self.groups[index].draw(ui, can_select, &mut self.indices));
+                                    ui.push_id(("group", self.tab, index), |ui| {
+                                        self.groups[index].draw(ui, can_select, &mut self.indices)
+                                    });
                                 }
                             }
                         }

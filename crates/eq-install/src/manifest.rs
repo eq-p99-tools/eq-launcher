@@ -6,6 +6,8 @@ use crate::{Entry, Kind, Selection};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 
+mod cursors;
+pub use cursors::is_cursor;
 pub mod detect;
 pub(crate) mod overlays;
 use overlays::Composition;
@@ -34,6 +36,9 @@ struct Manifest {
     #[serde(default)]
     compositions: Vec<Composition>,
     files: Vec<Entry>,
+    /// Derived from inventory paths. A manifest cannot declare this directly.
+    #[serde(skip)]
+    cursors: BTreeSet<String>,
 }
 
 #[derive(Deserialize)]
@@ -123,6 +128,7 @@ pub struct Choice {
     pub kind: Kind,
     pub graphics: bool,
     pub overlay: bool,
+    pub cursor: bool,
     /// Direct prerequisites that always apply when this option is checked.
     pub requires: Vec<String>,
 }
@@ -157,6 +163,7 @@ pub fn choices(json: &[u8], profile: &str) -> Result<Vec<Choice>> {
             }),
             graphics: index[id].graphics,
             overlay: index[id].overlay,
+            cursor: doc.cursors.contains(id),
             requires: index[id]
                 .requires
                 .iter()
@@ -381,6 +388,14 @@ pub fn resolve(json: &[u8], profile: &str, extras: &[String]) -> Result<Selectio
             pending.extend(index[id].requires.iter().map(String::as_str));
         }
     }
+    ensure!(
+        selected
+            .iter()
+            .filter(|&&id| manifest.cursors.contains(id))
+            .count()
+            <= 1,
+        "Choose one cursor at a time"
+    );
     let server = preset.selected_server(extras);
     if let Some(id) = server {
         ensure!(
@@ -713,6 +728,7 @@ impl Manifest {
         // only for exact root destinations with a declared stock owner.
         project_archives(&doc.components, &mut doc.files)?;
         doc.validate_files(&ids)?;
+        doc.cursors = cursors::validate(&doc)?;
         doc.validate_map_layers()?;
         overlays::validate(&doc)?;
         publisher::validate(&doc)?;

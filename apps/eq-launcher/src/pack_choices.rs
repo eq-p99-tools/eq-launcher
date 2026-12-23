@@ -68,6 +68,10 @@ impl Catalog {
             graphics::active_overlays(root).unwrap_or_default()
         };
         for option in &self.options {
+            if option.cursor {
+                self.extras.remove(&option.id);
+                continue;
+            }
             if !option.graphics && option.kind != Kind::Map {
                 continue;
             }
@@ -166,14 +170,50 @@ impl Catalog {
         Ok(self.with_imports(self.selection()?, true))
     }
 
+    pub(super) fn cursor_controls(&mut self, ui: &mut egui::Ui) -> bool {
+        if self.client.is_none() || !self.options.iter().any(|o| o.cursor) {
+            return false;
+        }
+        let mut change = None;
+        field(ui, "Cursor", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (i, option) in self.options.iter().enumerate().filter(|(_, o)| o.cursor) {
+                    let mut selected = self.extras.contains(&option.id);
+                    if ui.checkbox(&mut selected, &option.label).changed() {
+                        change = Some((i, selected));
+                    }
+                }
+                ui.colored_label(MUTED, "Apply to all installed UI skins");
+            });
+        });
+        if let Some((index, checked)) = change {
+            if self.set_extra(index, checked) {
+                ui.ctx().request_discard("Refresh cursor selection");
+            }
+            return true;
+        }
+        false
+    }
+
     pub(super) fn activation(&self) -> Activation {
-        self.client
+        let mut request = self
+            .client
             .as_ref()
             .map(|c| c.requested.clone())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        request.cursor = self
+            .options
+            .iter()
+            .find(|o| o.cursor && self.extras.contains(&o.id))
+            .map(|o| o.id.clone());
+        request
     }
 
     pub(super) fn activation_done(&mut self) {
+        // A cursor is a one-time copy to the skins reviewed for this install.
+        for option in self.options.iter().filter(|o| o.cursor) {
+            self.extras.remove(&option.id);
+        }
         if let Some(client) = &mut self.client {
             if let Some(maps) = client.requested.maps.take() {
                 client.protected = maps.is_some();

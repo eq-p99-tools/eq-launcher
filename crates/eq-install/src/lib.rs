@@ -6,6 +6,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 pub mod allow;
+pub mod cursors;
 mod github;
 pub mod installation;
 pub mod launcher_update;
