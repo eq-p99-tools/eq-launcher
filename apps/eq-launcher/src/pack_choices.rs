@@ -183,7 +183,7 @@ impl Catalog {
                         change = Some((i, selected));
                     }
                 }
-                ui.colored_label(MUTED, "Apply to all installed UI skins");
+                ui.colored_label(MUTED, "All installed skins");
             });
         });
         if let Some((index, checked)) = change {
