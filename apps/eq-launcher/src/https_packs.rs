@@ -17,6 +17,7 @@ use std::{
 #[derive(Debug)]
 pub struct Preview {
     pub plan: torrent::Plan,
+    pub file_groups: Vec<FileGroup>,
     pub titanium: Option<Box<crate::pack_change::Plan>>,
     pub downloads: Vec<(String, u64)>,
     pub torrent_downloads: Vec<(String, u64)>,
@@ -29,6 +30,30 @@ pub struct Preview {
     base: PathBuf,
     budgets: Vec<VolumeBudget>,
     space_error: Option<String>,
+}
+
+/// Index the approved destinations once, across both download methods.
+/// Keep the plan's order within each component and leave the plan untouched.
+#[derive(Debug)]
+pub struct FileGroup {
+    pub label: String,
+    pub indices: Vec<usize>,
+}
+
+fn file_groups(files: &[Entry], labels: &BTreeMap<String, String>) -> Vec<FileGroup> {
+    let mut groups = BTreeMap::<&str, Vec<usize>>::new();
+    for (index, file) in files.iter().enumerate() {
+        groups.entry(&file.component).or_default().push(index);
+    }
+    let mut groups: Vec<_> = groups
+        .into_iter()
+        .map(|(id, indices)| FileGroup {
+            label: labels.get(id).map_or_else(|| id.to_owned(), Clone::clone),
+            indices,
+        })
+        .collect();
+    groups.sort_by(|a, b| a.label.cmp(&b.label));
+    groups
 }
 
 #[derive(Debug)]
@@ -454,7 +479,9 @@ impl Preview {
             .filter(|e| !publisher.contains(&e.path))
             .cloned()
             .collect();
-        let torrent_downloads = bundle.summary(release, &torrent_files)?;
+        let labels = manifest::component_labels(bundle.manifest())?;
+        let file_groups = file_groups(plan.additions(), &labels);
+        let torrent_downloads = Bundle::summary(release, &torrent_files, &labels)?;
         let download_bytes = downloads
             .iter()
             .chain(&torrent_downloads)
@@ -486,6 +513,7 @@ impl Preview {
         };
         Ok(Preview {
             plan,
+            file_groups,
             titanium,
             downloads,
             torrent_downloads,
@@ -570,7 +598,12 @@ impl Preview {
             };
             let release = self.bundle.release(&quiet)?;
             ensure!(
-                self.torrent_downloads == self.bundle.summary(&release, &self.torrent_files)?,
+                self.torrent_downloads
+                    == Bundle::summary(
+                        &release,
+                        &self.torrent_files,
+                        &manifest::component_labels(self.bundle.manifest())?
+                    )?,
                 "Reviewed torrent list changed"
             );
             // A saved HTTP limit can exceed the torrent engine's 32-bit byte rate.
@@ -869,6 +902,99 @@ mod tests {
     }
 
     #[test]
+    fn group_large_interleaved_packs_by_id_even_when_names_match() {
+        let labels = BTreeMap::from([
+            ("maps".into(), "Example".into()),
+            ("skin".into(), "Example".into()),
+        ]);
+        let files: Vec<_> = (0..2000)
+            .map(|i| {
+                let (component, path, kind) = if i % 2 == 0 {
+                    (
+                        "maps",
+                        format!("maps/packs/example/zone{i}.txt"),
+                        eq_install::Kind::Map,
+                    )
+                } else {
+                    (
+                        "skin",
+                        format!("uifiles/example/item{i}.xml"),
+                        eq_install::Kind::Skin,
+                    )
+                };
+                Entry {
+                    path,
+                    component: component.into(),
+                    kind,
+                    size: 1,
+                    sha256: "a".repeat(64),
+                }
+            })
+            .collect();
+        let groups = file_groups(&files, &labels);
+        assert_eq!(groups.len(), 2);
+        for (start, group) in groups.iter().enumerate() {
+            assert_eq!(group.label, "Example");
+            assert_eq!(group.indices, (start..2000).step_by(2).collect::<Vec<_>>());
+        }
+    }
+
+    fn check_pack_disclosure(preview: &Preview) {
+        use eframe::egui::{self, Event, PointerButton};
+        let ctx = egui::Context::default();
+        crate::view::theme(&ctx);
+        ctx.all_styles_mut(|style| style.animation_time = 0.);
+        let frame = |events| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| crate::view::change_summary(ui, preview));
+            output.textures_delta.clear();
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    egui::Shape::Text(t) if s.clip_rect.intersects(t.visual_bounding_rect()) => {
+                        Some((
+                            t.galley.text().to_owned(),
+                            t.visual_bounding_rect().center(),
+                        ))
+                    }
+                    _ => None,
+                })
+                .collect::<HashMap<_, _>>()
+        };
+        let click = |name: &str| {
+            let pos = frame(vec![])[name];
+            for pressed in [true, false] {
+                frame(vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ]);
+            }
+            frame(vec![]);
+            frame(vec![])
+        };
+        let pack = "Rustle (demo) (2 files)";
+        let collapsed = click("Files to install (3)");
+        assert!(collapsed.contains_key(pack) && collapsed.contains_key("classic.dat"));
+        assert!(!collapsed.keys().any(|name| name.starts_with("uifiles/")));
+        let expanded = click(pack);
+        for file in preview.plan.additions() {
+            assert!(expanded.contains_key(&file.path), "{}", file.path);
+        }
+        let closed = click(pack);
+        assert!(closed.contains_key("classic.dat"));
+        assert!(!closed.keys().any(|name| name.starts_with("uifiles/")));
+    }
+
+    #[test]
     fn one_review_routes_new_packs_and_repairs_without_duplicate_files() -> Result<()> {
         // Both transports offer demo.xml. Only the publisher has second.xml.
         // The bundled catalog deliberately omits metainfo so applying a mixed
@@ -917,6 +1043,7 @@ mod tests {
         assert_eq!(fresh.torrent_files[0].path, "classic.dat");
         assert_eq!(fresh.download_bytes(), 123 + 11);
         assert!(fresh.budgets().len() == 1 && fresh.space_error().is_none());
+        check_pack_disclosure(&fresh);
         let err = fresh.apply(&game, &ctl, &|_| {}).unwrap_err();
         assert!(
             err.to_string().contains("Missing bundled metadata"),

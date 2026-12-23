@@ -191,12 +191,15 @@ impl Bundle {
         Ok((release, plan))
     }
 
-    pub(super) fn summary(&self, release: &Release, files: &[Entry]) -> Result<Vec<(String, u64)>> {
+    pub(super) fn summary(
+        release: &Release,
+        files: &[Entry],
+        labels: &std::collections::BTreeMap<String, String>,
+    ) -> Result<Vec<(String, u64)>> {
         if files.is_empty() {
             return Ok(Vec::new());
         }
         let groups = release.catalog().group(files)?;
-        let labels = eq_install::manifest::component_labels(self.manifest())?;
         let downloads = groups
             .iter()
             .map(|group| {

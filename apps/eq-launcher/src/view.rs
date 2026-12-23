@@ -298,14 +298,11 @@ fn each_download_shows_its_source_before_the_size() {
     assert!(text("Total download").top() > text("Rustle").bottom());
 }
 
-fn download_details(
-    ui: &mut Ui,
-    plan: &eq_install::repair::torrent::Plan,
-    budgets: &[eq_install::space::VolumeBudget],
-    error: Option<&str>,
-) {
+fn download_details(ui: &mut Ui, preview: &crate::https_packs::Preview) {
+    let plan = &preview.plan;
+    let budgets = preview.budgets();
     ui.separator();
-    if let Some(message) = error {
+    if let Some(message) = preview.space_error() {
         ui.colored_label(GOLD, message);
     }
     for volume in budgets {
@@ -346,14 +343,27 @@ fn download_details(
             let replacing: std::collections::HashSet<_> =
                 modified.iter().map(|f| &f.path).collect();
             let files = plan.additions();
-            review_files(ui, "planned files", files.len(), |index| {
+            let path = |index: usize| {
                 let file = &files[index];
                 if replacing.contains(&file.path) {
                     format!("Replace  ·  {}", file.path)
                 } else {
                     file.path.clone()
                 }
-            });
+            };
+            for group in &preview.file_groups {
+                let first = &files[group.indices[0]];
+                if group.indices.len() == 1 {
+                    ui.add(egui::Label::new(path(group.indices[0])).truncate());
+                    continue;
+                }
+                let count = group.indices.len();
+                egui::CollapsingHeader::new(file_group(format!("{} ({count} files)", group.label)))
+                    .id_salt(("planned files", &first.component))
+                    .show(ui, |ui| {
+                        review_files(ui, &first.component, count, |i| path(group.indices[i]));
+                    });
+            }
         },
     );
 }
@@ -423,7 +433,7 @@ pub fn change_summary(ui: &mut Ui, preview: &crate::https_packs::Preview) {
             )
             .collect::<Vec<_>>();
         download_rows(ui, sources.into_iter(), preview.download_bytes());
-        download_details(ui, &preview.plan, preview.budgets(), preview.space_error());
+        download_details(ui, preview);
     } else if let Some(plan) = &preview.titanium {
         if let Some(budget) = &plan.budget {
             storage(ui, std::slice::from_ref(budget), preview.space_error());
