@@ -28,9 +28,10 @@ trap 'rm -rf -- "$work"' EXIT
 [[ $work/ != "$notices/"* ]] || die "Keep build outputs outside the notices directory"
 cd "$work"
 expected=$(timeout 15 "$binary" --version)
-version_pattern='^eq-launcher [0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)? '
+version_pattern='^eq-launcher ([0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?) '
 [[ $expected =~ $version_pattern && $expected == *" (git $EQ_LAUNCHER_COMMIT, x86_64-unknown-linux-gnu)" ]] ||
     die "Unexpected launcher version or target: $expected"
+window_title="EQ Launcher v${BASH_REMATCH[1]}"
 
 # Fetch immutable upstream releases. Supply the runtime explicitly so
 # appimagetool cannot silently retrieve the moving continuous build.
@@ -106,7 +107,7 @@ if command -v xvfb-run >/dev/null && command -v xwininfo >/dev/null; then
     unset WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
     export LIBGL_ALWAYS_SOFTWARE=1 GDK_BACKEND=x11
     timeout --kill-after=5s 30s xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
-        bash "$assets/check_window.sh" "$work/squashfs-root/AppRun"
+        bash "$assets/check_window.sh" "$work/squashfs-root/AppRun" "$window_title"
 else
     echo 'GUI smoke skipped. Install xvfb, xauth and x11-utils to enable it.' >&2
 fi
