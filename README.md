@@ -347,10 +347,12 @@ NinjaLooter lives in `NinjaLooter/NinjaLooter.exe` on Windows or
    checks cached files against the newly approved list and downloads
    incomplete or outdated files again.
 
-When an MA Client update is available, it appears at the top of **Differences**.
-Close MA Client and choose **Update** for a launcher-managed copy. Update
-local copies manually. If the check fails, choose **Check again**. Neither
-**Ignore all** nor **Review changes** applies to MA Client updates.
+Available MA Client updates appear at the top of **Differences**. For a
+launcher-managed copy, choose **Update** to update it alone, or use **Review
+changes** to include it with file repairs. Clear **Update MA Client** to skip
+it this time. Close MA Client before updating. File repairs run first. A
+failed or canceled repair skips the update. Update local copies manually.
+If the version check fails, choose **Check again**.
 
 **Pack detection** includes a pack when at least 90% of its own files match
 by path, size and checksum. Shared Titanium files are checked separately.

@@ -1,0 +1,5 @@
+features:
+  - |
+    Review changes includes available MA Client updates for launcher-managed
+    copies. Uncheck the update to skip it, or choose Update in Differences
+    to install it separately.

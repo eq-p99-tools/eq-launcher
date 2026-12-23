@@ -203,6 +203,8 @@ impl Request {
 type Completion = (Outcome, Vec<String>, Option<crate::review::Review>);
 
 pub struct Job {
+    /// Exact managed offer accepted alongside this file job. Dropped on failure or cancellation.
+    pub after_repair: Option<crate::versions::Check>,
     pub scanning: bool,
     pub label: &'static str,
     pub download_bytes: Option<usize>,
@@ -391,6 +393,7 @@ impl Job {
         });
         Self {
             label,
+            after_repair: None,
             download_bytes,
             repairing: false,
             scanning: false,

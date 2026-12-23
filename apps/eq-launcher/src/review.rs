@@ -410,6 +410,9 @@ impl Review {
                 }
             }
         });
+        let managed_update = updates.as_ref().is_some_and(|(check, session)| {
+            session.downloads.ma && check.managed_offer().is_some()
+        });
         if self.tab == Tab::Differences
             && let Some((check, session)) = updates
         {
@@ -537,10 +540,10 @@ impl Review {
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let count=standard + if *include_modified {changed} else {0};
+                let count = standard + usize::from(managed_update) + if *include_modified {changed} else {0};
                 // A switch can copy a pack from disk without any download.
                 let label = if switching { "Review changes".into() } else { format!("Review changes ({count})") };
-                preview = primary(ui, &label, repair && (count>0 || switching));
+                preview = primary(ui, &label, managed_update || (repair && (count>0 || switching)));
                 if changed > 0 && repair {
                     ui.checkbox(include_modified, "Include modified files")
                         .on_hover_text("Preview replacements for edited files too. Ignored changes will be kept.");

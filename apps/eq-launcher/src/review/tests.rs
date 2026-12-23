@@ -3,7 +3,7 @@ use eq_install::{Control, manifest, repair, scan};
 use std::fs;
 
 #[test]
-fn client_update_is_a_difference_but_never_a_file_action() -> Result<()> {
+fn managed_update_is_reviewable_but_never_ignorable_as_a_file() -> Result<()> {
     let root = tempfile::tempdir()?;
     let selection = manifest::resolve(
         include_bytes!("../../../../fixtures/demo.json"),
@@ -25,7 +25,7 @@ fn client_update_is_a_difference_but_never_a_file_action() -> Result<()> {
     assert!(rows["Differences  1"].bottom() < rows["MA Client"].top());
     assert!(rows["MA Client"].right() < rows["0.1.1 to 0.1.2"].left());
     assert!(rows["0.1.1 to 0.1.2"].right() < rows["Update"].left());
-    assert!(rows.contains_key("Review changes (0)"));
+    assert!(rows.contains_key("Review changes (1)"));
     assert!(!rows.keys().any(|s| s.starts_with("Ignore all")));
     frame(click(rows["Verified  0"].center()));
     let verified = frame(vec![]);
@@ -136,6 +136,7 @@ fn frames_with_updates<'a>(
     mut updates: Option<crate::versions::Check>,
 ) -> impl FnMut(Vec<egui::Event>) -> BTreeMap<String, egui::Rect> + 'a {
     let mut session = crate::session::Session::default();
+    session.downloads.ma = true;
     let ctx = egui::Context::default();
     crate::view::theme(&ctx);
     move |events| {

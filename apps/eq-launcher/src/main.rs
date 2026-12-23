@@ -711,6 +711,13 @@ impl Launcher {
     }
 
     fn start_checked(&mut self, request: Request) {
+        let after_repair = if matches!(&request, Request::ApplyChanges(p) if p.include_ma)
+            && self.managed_offer().is_some()
+        {
+            self.versions.take()
+        } else {
+            None
+        };
         self.scan_ma = Some(self.session.is_ma());
         self.scan_open = false;
         self.retry_repair = false;
@@ -759,7 +766,8 @@ impl Launcher {
                 {
                     sharing.refresh();
                 }
-                if self.preferences.is_some()
+                if after_repair.is_none()
+                    && self.preferences.is_some()
                     && matches!(
                         &request,
                         Request::Scan | Request::ApplyChanges(_) | Request::ApplyGraphics(_)
@@ -771,7 +779,7 @@ impl Launcher {
                         self.session.downloads,
                     ));
                 }
-                self.job = Some(Job::start(
+                let mut job = Job::start(
                     request,
                     target,
                     selection,
@@ -785,11 +793,20 @@ impl Launcher {
                     self.bundle.clone(),
                     self.catalog.name == torrents::NAME,
                     self.catalog.activation(),
-                ));
+                );
+                job.after_repair = after_repair;
+                self.job = Some(job);
                 self.reveal_results = true;
             }
             Err(e) => self.error = Some(format!("{e:#}")),
         }
+    }
+
+    fn managed_offer(&self) -> Option<(&str, &str)> {
+        if !self.session.downloads.ma {
+            return None;
+        }
+        self.versions.as_ref()?.managed_offer()
     }
 
     fn ready_changes(&self) -> Option<&https_packs::Preview> {
@@ -800,8 +817,11 @@ impl Launcher {
             && self.bundle.is_some()
             && self.job.is_none()
             && self.error.is_none()
-            && preview.has_changes()
-            && !preview.budgets().is_empty()
+            && if preview.has_changes() {
+                !preview.budgets().is_empty()
+            } else {
+                preview.include_ma && self.managed_offer().is_some() && self.review_return.is_some()
+            }
             && preview.space_error().is_none())
         .then_some(preview)
     }
@@ -873,8 +893,25 @@ impl Launcher {
         };
         if !approved {
             self.cancel_preview();
-        } else if ready && let Some(Outcome::Changes(plan)) = self.output.take() {
-            self.start(Request::ApplyChanges(plan));
+        } else if ready {
+            self.apply_reviewed();
+        }
+    }
+
+    fn apply_reviewed(&mut self) {
+        if self.ready_changes().is_none() {
+            return;
+        }
+        if let Some(Outcome::Changes(plan)) = self.output.take() {
+            if plan.has_changes() {
+                self.start(Request::ApplyChanges(plan));
+            } else {
+                // No writes to the EQ folder. Keep the exact scan and its allowances.
+                self.cancel_preview();
+                if let Some(check) = &mut self.versions {
+                    check.apply_managed();
+                }
+            }
         }
     }
 
@@ -906,7 +943,19 @@ impl Launcher {
                 }
                 return;
             }
-            Ok(Ok((result, pending, review))) => {
+            Ok(Ok((mut result, pending, review))) => {
+                if let Outcome::Changes(plan) = &mut result {
+                    plan.include_ma = self.managed_offer().is_some();
+                }
+                if job.repairing
+                    && !job.cancelled()
+                    && !self.closing
+                    && let Some(mut check) =
+                        self.job.as_mut().and_then(|job| job.after_repair.take())
+                {
+                    check.apply_managed();
+                    self.versions = Some(check);
+                }
                 self.review = review;
                 self.scan_open = self.review.is_some();
                 self.unfinished = pending;
@@ -1246,7 +1295,20 @@ impl Launcher {
                 }
                 Some(Outcome::Changes(plan)) => {
                     change_summary(ui, plan);
-                    if plan.has_changes() {
+                    let offer = self
+                        .versions
+                        .as_ref()
+                        .and_then(versions::Check::managed_offer)
+                        .filter(|_| self.session.downloads.ma);
+                    if let Some((from, to)) = offer {
+                        ui.separator();
+                        ui.checkbox(
+                            &mut plan.include_ma,
+                            format!("Update MA Client from {from} to {to}"),
+                        );
+                        ui.colored_label(MUTED, "Close MA Client before updating it.");
+                    }
+                    if plan.has_changes() || offer.is_some() {
                         self.review_download(ui);
                     }
                 }

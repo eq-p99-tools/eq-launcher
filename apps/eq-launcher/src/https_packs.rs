@@ -17,6 +17,7 @@ use std::{
 
 #[derive(Debug)]
 pub struct Preview {
+    pub include_ma: bool,
     pub plan: torrent::Plan,
     pub file_groups: Vec<FileGroup>,
     pub titanium: Option<Box<crate::pack_change::Plan>>,
@@ -586,6 +587,7 @@ impl Preview {
             transfers::load(&eq_install::transfer_settings_path()?)?
         };
         Ok(Preview {
+            include_ma: false,
             plan,
             file_groups,
             titanium,

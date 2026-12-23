@@ -878,6 +878,169 @@ fn repair_bundle() -> torrents::Bundle {
     }
 }
 
+fn review_with_ma(target: &Path, missing_file: bool) -> Result<Launcher> {
+    fs::write(target.join("core.dat"), "core.dat")?;
+    if !missing_file {
+        fs::write(target.join("classic.dat"), "classic.dat")?;
+    }
+    let mut app = Launcher::new()?;
+    let bundle = repair_bundle();
+    app.enable_torrents(Some(bundle.clone()))?;
+    app.target = Some(target.to_owned());
+    app.start(Request::Scan);
+    wait_for_job(&mut app);
+    if app.screen() == Screen::Files {
+        // On first use, detection stops at Files & packs before the user verifies.
+        assert!(app.catalog.detected().is_some());
+        app.start(Request::Scan);
+        wait_for_job(&mut app);
+    }
+    assert!(app.has_last_scan());
+    app.session.downloads.ma = true;
+    app.versions = Some(versions::Check::mock_update());
+    app.start(Request::PreviewChanges(bundle));
+    wait_for_job(&mut app);
+    let plan = app
+        .ready_changes()
+        .expect("A managed update is reviewable on its own");
+    assert!(plan.include_ma);
+    assert_eq!(plan.has_changes(), missing_file);
+    Ok(app)
+}
+
+#[test]
+fn only_ma_update_can_be_skipped_and_applied_without_a_file_job() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = review_with_ma(temp.path(), false)?;
+    let ctx = egui::Context::default();
+    theme(&ctx);
+    ctx.all_styles_mut(|s| s.animation_time = 0.);
+    let frame = |app: &mut Launcher, events| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, DEFAULT_SIZE)),
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        );
+        out.textures_delta.clear();
+        out
+    };
+    for _ in 0..3 {
+        frame(&mut app, vec![]);
+    }
+    for selected in [false, true] {
+        let out = frame(&mut app, vec![]);
+        let pos = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t)
+                    if t.galley.text() == "Update MA Client from 0.1.1 to 0.1.2" =>
+                {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .expect("MA update checkbox");
+        for pressed in [true, false] {
+            frame(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ],
+            );
+        }
+        assert_eq!(app.ready_changes().is_some(), selected);
+        if !selected {
+            app.apply_reviewed();
+            assert_eq!(app.screen(), Screen::Changes);
+            assert!(!app.versions.as_ref().unwrap().updating());
+        }
+    }
+    app.apply_reviewed();
+    assert!(app.has_last_scan() && app.job.is_none());
+    assert!(app.versions.as_ref().unwrap().updating());
+    for _ in 0..100 {
+        frame(&mut app, vec![]);
+        if !app.versions.as_ref().unwrap().updating() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(app.managed_offer().is_none());
+    assert_eq!(fs::read_dir(temp.path())?.count(), 2);
+    Ok(())
+}
+
+#[test]
+fn ma_update_follows_only_the_approved_successful_repair() -> Result<()> {
+    for (include, cancel, fail) in [
+        (true, false, false),
+        (false, false, false),
+        (true, true, false),
+        (true, false, true),
+    ] {
+        let temp = tempfile::tempdir()?;
+        let mut app = review_with_ma(temp.path(), true)?;
+        let Some(Outcome::Changes(plan)) = &mut app.output else {
+            unreachable!()
+        };
+        plan.include_ma = include;
+        app.apply_reviewed();
+        let job = app.job.as_mut().unwrap();
+        assert_eq!(job.after_repair.is_some(), include);
+        assert!(
+            !job.after_repair
+                .as_ref()
+                .is_some_and(versions::Check::updating)
+        );
+        if fail {
+            // The fixture deliberately has no torrent metadata, so the file job fails offline.
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while app.job.is_some() {
+                app.poll();
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(app.error.is_some());
+        } else {
+            // Deliver a successful final check, including a cancellation racing its delivery.
+            let (tx, rx) = std::sync::mpsc::channel();
+            job.result = rx;
+            tx.send(Ok((
+                Outcome::ChangesApplied(
+                    eq_install::Report {
+                        revision: "demo".into(),
+                        findings: vec![],
+                    },
+                    1,
+                ),
+                vec![],
+                None,
+            )))
+            .ok()
+            .unwrap();
+            if cancel {
+                job.cancel();
+            }
+            app.poll();
+        }
+        assert_eq!(
+            app.versions.as_ref().is_some_and(versions::Check::updating),
+            include && !cancel && !fail
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn desktop_scan_preserves_customizations_and_rescans_without_repair_source() -> Result<()> {
     let temp = tempfile::tempdir()?;

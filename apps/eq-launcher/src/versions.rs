@@ -80,6 +80,7 @@ struct Transfer {
 }
 
 pub struct Check {
+    install: fn(&Version, &Control<'_>) -> Result<PathBuf>,
     root: PathBuf,
     stop: Arc<AtomicBool>,
     pending: Option<thread::JoinHandle<Vec<Version>>>,
@@ -119,6 +120,7 @@ impl Check {
             .is_none()
             .then(|| "Couldn’t check for MA Client updates.".into());
         Self {
+            install: Version::install,
             root,
             stop,
             pending,
@@ -138,13 +140,17 @@ impl Check {
         let progress = Arc::new(Mutex::new((0, 0)));
         let state = progress.clone();
         let app = version.app;
+        let install = self.install;
         let task = thread::Builder::new()
             .name("application-update".into())
             .spawn(move || {
-                version.install(&Control {
-                    cancel: &cancel,
-                    progress: &|done, total| *state.lock().unwrap() = (done, total),
-                })
+                install(
+                    &version,
+                    &Control {
+                        cancel: &cancel,
+                        progress: &|done, total| *state.lock().unwrap() = (done, total),
+                    },
+                )
             })?;
         self.transfer = Some(Transfer {
             app,
@@ -194,8 +200,21 @@ impl Check {
             .count()
     }
 
+    pub fn managed_offer(&self) -> Option<(&str, &str)> {
+        self.versions.iter().find_map(Version::offer)
+    }
+
+    pub fn apply_managed(&mut self) {
+        if let Some(version) = self.versions.iter().find(|v| v.offer().is_some()).cloned()
+            && !self.updating()
+            && self.start_update(version).is_err()
+        {
+            self.message = Some("Couldn’t start the update. Try again.".into());
+        }
+    }
+
     pub fn draw_rows(&mut self, ui: &mut Ui, session: &mut session::Session) {
-        let mut request = None;
+        let mut request = false;
         let mut retry = false;
         for version in &self.versions {
             let name = version.app.name();
@@ -206,7 +225,7 @@ impl Check {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if version.offer().is_some() {
                             if ui.button("Update").clicked() {
-                                request = Some(version.clone());
+                                request = true;
                             }
                         } else {
                             ui.colored_label(MUTED, "Update manually");
@@ -238,10 +257,8 @@ impl Check {
                 session.downloads,
             );
             ui.ctx().request_repaint();
-        } else if let Some(version) = request {
-            if self.start_update(version).is_err() {
-                self.message = Some("Couldn’t start the update. Try again.".into());
-            }
+        } else if request {
+            self.apply_managed();
             ui.ctx().request_repaint();
         }
     }
@@ -263,6 +280,10 @@ impl Check {
     #[cfg(test)]
     pub fn mock_update() -> Self {
         Self {
+            install: |version, _| {
+                assert_eq!(version.offer(), Some(("0.1.1", "0.1.2")));
+                Ok("updated.exe".into())
+            },
             root: PathBuf::new(),
             stop: Arc::new(AtomicBool::new(false)),
             pending: None,
@@ -348,6 +369,7 @@ mod tests {
     fn manual_updates_and_failed_checks_do_not_offer_installation() {
         let mut check = Check::mock_update();
         check.versions[0].app = App::Local;
+        assert!(check.managed_offer().is_none());
         assert_eq!(check.difference_count(), 1);
         let labels = row_text(&mut check);
         assert!(labels.iter().any(|s| s == "Update manually"));
