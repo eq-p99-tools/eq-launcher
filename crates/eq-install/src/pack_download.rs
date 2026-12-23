@@ -1,8 +1,11 @@
-//! Stage authenticated publisher ZIPs or individual graphics files privately.
+//! Stage authenticated publisher ZIPs or individual pack files privately.
 //! No archive-supplied name, mode, command or link is applied to disk.
+mod cursor_cache;
 mod layout;
 #[cfg(test)]
 mod tests;
+
+pub use cursor_cache::{cache_cursor, cursor_cached, stage_cached_cursor};
 
 use crate::{
     Control, Entry,
@@ -311,7 +314,7 @@ pub fn stage(
 
 /// Stage one approved raw pack file. The caller must authenticate the
 /// URL/entry pair against the selected release and own the private stage.
-/// Unlike ZIP staging, the download itself becomes the staged file.
+/// Use [stage_cached_cursor] instead if no download was approved.
 pub fn stage_file(
     source: &str,
     entry: &Entry,
@@ -319,6 +322,13 @@ pub fn stage_file(
     settings: Settings,
     control: &Control<'_>,
 ) -> Result<()> {
+    if crate::manifest::is_cursor(entry) {
+        settings.validate()?;
+        crate::manifest::validate_publisher_url(source)?;
+        if cursor_cache::stage_if_cached(&crate::config_dir()?, entry, stage, control)? {
+            return Ok(());
+        }
+    }
     run_file(source, entry, stage, settings, control, || {
         request(source, entry.size, settings, control)
     })
@@ -335,6 +345,17 @@ fn run_file<R: Read>(
     active(control)?;
     settings.validate()?;
     crate::manifest::validate_publisher_url(source)?;
+    stage_raw_file(entry, stage, settings, control, open)
+}
+
+fn stage_raw_file<R: Read>(
+    entry: &Entry,
+    stage: &Path,
+    settings: Settings,
+    control: &Control<'_>,
+    open: impl FnOnce() -> Result<R>,
+) -> Result<()> {
+    active(control)?;
     validate_path(&entry.path)?;
     crate::packs::validate_pack_id(&entry.component)?;
     let prefix = format!("graphics/packs/{}/", entry.component);

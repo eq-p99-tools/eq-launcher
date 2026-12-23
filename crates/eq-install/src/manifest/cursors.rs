@@ -27,6 +27,25 @@ pub fn is_cursor(file: &Entry) -> bool {
         })
 }
 
+/// Return cursor entries and publisher URLs from a validated manifest.
+pub fn cursor_sources(json: &[u8]) -> Result<Vec<(Entry, String)>> {
+    let doc = Manifest::parse(json)?;
+    doc.files
+        .into_iter()
+        .filter(is_cursor)
+        .map(|file| {
+            let url = doc
+                .components
+                .iter()
+                .find(|c| c.id == file.component)
+                .and_then(|c| c.publisher.as_ref())
+                .and_then(|p| p.files.get(&file.path))
+                .context("Missing cursor download")?;
+            Ok((file, url.clone()))
+        })
+        .collect()
+}
+
 pub(super) fn validate(doc: &Manifest) -> Result<BTreeSet<String>> {
     let mut files = BTreeMap::new();
     for file in &doc.files {

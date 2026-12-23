@@ -432,7 +432,9 @@ pub fn change_summary(ui: &mut Ui, preview: &crate::https_packs::Preview) {
                     .map(|(label, bytes)| (label.as_str(), *bytes, "BitTorrent")),
             )
             .collect::<Vec<_>>();
-        download_rows(ui, sources.into_iter(), preview.download_bytes());
+        if !sources.is_empty() {
+            download_rows(ui, sources.into_iter(), preview.download_bytes());
+        }
         if let Some(bytes) = preview.fallback_bytes() {
             ui.colored_label(
                 MUTED,

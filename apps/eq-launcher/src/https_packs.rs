@@ -38,6 +38,7 @@ pub struct Preview {
 enum Batch {
     Zip(Archive, Vec<Entry>),
     File(String, Entry),
+    CachedCursor(Entry),
 }
 
 /// A ZIP is all-or-nothing. Only offer the alternative when the same
@@ -54,6 +55,9 @@ impl Fallback {
         if signed && !batches.is_empty() {
             let exact: HashMap<_, _> = catalog.iter().map(|e| (&e.path, e)).collect();
             for (i, batch) in batches.iter().enumerate() {
+                if matches!(batch, Batch::CachedCursor(_)) {
+                    continue;
+                }
                 if batch
                     .entries()
                     .iter()
@@ -96,7 +100,7 @@ impl Batch {
     fn entries(&self) -> &[Entry] {
         match self {
             Self::Zip(_, entries) => entries,
-            Self::File(_, entry) => std::slice::from_ref(entry),
+            Self::File(_, entry) | Self::CachedCursor(entry) => std::slice::from_ref(entry),
         }
     }
 
@@ -104,6 +108,7 @@ impl Batch {
         match self {
             Self::Zip(archive, _) => archive.size,
             Self::File(_, entry) => entry.size,
+            Self::CachedCursor(_) => 0,
         }
     }
 
@@ -111,6 +116,9 @@ impl Batch {
         match self {
             Self::Zip(archive, entries) => {
                 eq_install::pack_download::stage(archive, entries, stage, settings, control)
+            }
+            Self::CachedCursor(entry) => {
+                eq_install::pack_download::stage_cached_cursor(entry, stage, control)
             }
             Self::File(url, entry) => {
                 eq_install::pack_download::stage_file(url, entry, stage, settings, control)
@@ -281,7 +289,13 @@ fn batches(scope: &Scope, additions: &[Entry]) -> Result<Vec<Batch>> {
             "Unapproved publisher file"
         );
         if let Some(url) = scope.files.get(&file.path) {
-            batches.push(Batch::File(url.clone(), file.clone()));
+            batches.push(
+                if manifest::is_cursor(file) && eq_install::pack_download::cursor_cached(file) {
+                    Batch::CachedCursor(file.clone())
+                } else {
+                    Batch::File(url.clone(), file.clone())
+                },
+            );
             continue;
         }
         let archive = scope
@@ -311,6 +325,9 @@ fn batches(scope: &Scope, additions: &[Entry]) -> Result<Vec<Batch>> {
 fn summary(inventory: &crate::Catalog, batches: &[Batch]) -> Result<Vec<(String, u64)>> {
     let mut grouped = BTreeMap::new();
     for batch in batches {
+        if matches!(batch, Batch::CachedCursor(_)) {
+            continue;
+        }
         let bytes = grouped
             .entry(batch.entries()[0].component.as_str())
             .or_insert(0u64);
@@ -387,7 +404,7 @@ fn budget(
         .iter()
         .filter_map(|batch| match batch {
             Batch::Zip(archive, _) => Some(archive.size),
-            Batch::File(..) => None,
+            Batch::File(..) | Batch::CachedCursor(..) => None,
         })
         .max()
     {
@@ -781,11 +798,18 @@ impl Preview {
                 .iter()
                 .find(|o| &o.id == component)
                 .context("Unknown pack")?;
-            status(crate::job::Phase::Downloading(label.label.clone()));
+            status(if matches!(batch, Batch::CachedCursor(_)) {
+                crate::job::Phase::Verifying
+            } else {
+                crate::job::Phase::Downloading(label.label.clone())
+            });
             let received = std::sync::atomic::AtomicUsize::new(0);
             let transfer = Control {
                 cancel: control.cancel,
                 progress: &|n, _| {
+                    if matches!(batch, Batch::CachedCursor(_)) {
+                        return;
+                    }
                     received.store(n, Ordering::Relaxed);
                     (control.progress)(downloaded + n, total)
                 },
@@ -989,6 +1013,18 @@ mod tests {
             let batches = publisher_batches(&scope, &plan, &[])?;
             assert!(
                 matches!(batches.as_slice(),[Batch::File(src,entry)] if src==url && entry.path==path)
+            );
+            let sources = manifest::cursor_sources(&catalog.bytes)?;
+            assert_eq!(sources.len(), 1);
+            assert_eq!(sources[0].1, url);
+            let cached = [Batch::CachedCursor(sources[0].0.clone())];
+            assert_eq!(cached[0].entries(), batches[0].entries());
+            assert_eq!(cached[0].size(), 0);
+            assert!(summary(&catalog, &cached)?.is_empty());
+            assert!(
+                Fallback::new(&cached, cached[0].entries(), true)?
+                    .batches
+                    .is_empty()
             );
             catalog.activation_done();
             assert!(!catalog.activation().pending());

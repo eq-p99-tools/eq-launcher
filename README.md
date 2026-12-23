@@ -434,6 +434,10 @@ installed.
 
 ### Custom cursors
 
+The launcher fetches cursor previews in the background after loading the
+signed catalog. Hover over a preview for its name. If the image is unavailable,
+the name appears in its place. Installation reuses the verified cached file.
+
 In **Files & packs**, choose a cursor to apply it once to every installed
 UI skin. This includes the default skin, manually installed skins and any
 skins being installed at the same time. Review the destinations and backup

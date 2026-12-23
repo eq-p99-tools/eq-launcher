@@ -1,0 +1,4 @@
+features:
+  - |
+    Choose a cursor by its picture in Files & packs. Hover for the name,
+    which also appears while the preview loads or if it's unavailable.

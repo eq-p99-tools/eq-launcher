@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 
 mod cursors;
-pub use cursors::is_cursor;
+pub use cursors::{cursor_sources, is_cursor};
 pub mod detect;
 pub(crate) mod overlays;
 use overlays::Composition;

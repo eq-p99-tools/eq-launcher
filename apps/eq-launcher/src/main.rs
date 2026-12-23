@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod brand;
+mod cursor_preview;
 mod file_groups;
 mod https_packs;
 mod install;
@@ -561,6 +562,7 @@ impl Navigation {
 
 struct Launcher {
     navigation: Navigation,
+    cursor_previews: cursor_preview::Previews,
     scan_open: bool,
     updates: self_update::Updates,
     preferences: Option<PathBuf>,
@@ -599,6 +601,7 @@ impl Launcher {
     fn new() -> Result<Self> {
         Ok(Self {
             navigation: Navigation::default(),
+            cursor_previews: Default::default(),
             scan_open: false,
             updates: Default::default(),
             preferences: None,
@@ -1853,6 +1856,7 @@ impl Launcher {
 
     fn draw(&mut self, ui: &mut Ui) {
         self.poll();
+        self.cursor_previews.poll(ui.ctx(), self.bundle.as_ref());
         if self.scan_refresh.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }

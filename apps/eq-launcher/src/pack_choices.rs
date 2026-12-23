@@ -20,6 +20,68 @@ fn loose_map(path: &str) -> bool {
         .is_some_and(|(dir, name)| dir.eq_ignore_ascii_case("maps") && !name.contains('/'))
 }
 
+fn cursor_swatch(
+    ui: &mut Ui,
+    label: &str,
+    texture: Option<egui::TextureId>,
+    selected: &mut bool,
+) -> egui::Response {
+    // Leave the image at its native size, independent of button text metrics.
+    let fallback = texture.is_none().then(|| {
+        egui::WidgetText::from(label).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            (ui.max_rect().width().min(160.) - 20.).max(0.),
+            egui::TextStyle::Button,
+        )
+    });
+    let width = fallback
+        .as_ref()
+        .map_or(44., |g| (g.size().x + 20.).max(44.));
+    let (rect, mut response) = ui.allocate_exact_size(egui::vec2(width, 44.), egui::Sense::click());
+    if response.clicked() {
+        *selected = !*selected;
+        response.mark_changed();
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::Checkbox,
+            ui.is_enabled(),
+            *selected,
+            label,
+        )
+    });
+    if ui.is_rect_visible(rect) {
+        let style = ui.style().interact_selectable(&response, *selected);
+        let hover = response.hovered() || response.has_focus();
+        let fill = if *selected || hover {
+            style.bg_fill
+        } else {
+            INK
+        };
+        let stroke = if *selected {
+            egui::Stroke::new(if hover { 3. } else { 2. }, MINT)
+        } else {
+            style.bg_stroke
+        };
+        let painter = ui.painter();
+        painter.rect(rect, 6., fill, stroke, egui::StrokeKind::Inside);
+        if let Some(id) = texture {
+            painter.image(
+                id,
+                egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(32.)),
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                egui::Color32::WHITE,
+            );
+        } else if let Some(text) = fallback {
+            painter.galley(rect.center() - text.size() / 2., text, style.text_color());
+        }
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(format!("{label}\nApplies to all installed UI skins."))
+}
+
 impl Catalog {
     pub(super) fn bind_client(&mut self, root: &Path, ma: bool) {
         if self.name != torrents::NAME
@@ -179,7 +241,9 @@ impl Catalog {
             ui.horizontal_wrapped(|ui| {
                 for (i, option) in self.options.iter().enumerate().filter(|(_, o)| o.cursor) {
                     let mut selected = self.extras.contains(&option.id);
-                    if ui.checkbox(&mut selected, &option.label).changed() {
+                    let preview = crate::cursor_preview::texture(ui.ctx(), &option.id);
+                    let texture = preview.as_ref().map(|image| image.id());
+                    if cursor_swatch(ui, &option.label, texture, &mut selected).changed() {
                         change = Some((i, selected));
                     }
                 }
@@ -325,4 +389,58 @@ impl Catalog {
             selection.excluded.sort();
         }
     }
+}
+
+#[test]
+fn cursor_preview_shows_native_image_and_toggles_in_one_click() {
+    let ctx = egui::Context::default();
+    theme(&ctx);
+    let texture = egui::TextureId::User(7);
+    let mut selected = false;
+    let mut tile = egui::Rect::NOTHING;
+    for (click, expected) in [(false, false), (true, true), (true, false)] {
+        let mut input = egui::RawInput::default();
+        if click {
+            let pos = tile.center();
+            input.events.push(egui::Event::PointerMoved(pos));
+            input
+                .events
+                .extend([true, false].map(|pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }));
+        }
+        let mut out = ctx.run_ui(input, |ui| {
+            tile = cursor_swatch(ui, "Arrow", Some(texture), &mut selected).rect;
+        });
+        out.textures_delta.clear();
+        assert_eq!(selected, expected);
+        assert!(out.shapes.iter().any(|s| {
+            matches!(&s.shape, egui::Shape::Mesh(mesh) if mesh.texture_id == texture
+                && mesh.calc_bounds().size() == egui::Vec2::splat(32.))
+        }));
+    }
+}
+
+#[test]
+fn cursor_without_preview_has_a_visible_name_and_wraps_to_fit() {
+    let ctx = egui::Context::default();
+    theme(&ctx);
+    let mut out = ctx.run_ui(Default::default(), |ui| {
+        ui.set_width(180.);
+        ui.horizontal_wrapped(|ui| {
+            let first = cursor_swatch(ui, "Arrow", None, &mut false).rect;
+            let next = cursor_swatch(ui, &"long name ".repeat(10), None, &mut false).rect;
+            assert!(next.top() > first.bottom());
+            assert!(next.right() <= first.left() + 180.);
+        });
+    });
+    out.textures_delta.clear();
+    assert!(
+        out.shapes.iter().any(|s| {
+            matches!(&s.shape, egui::Shape::Text(text) if text.galley.text() == "Arrow")
+        })
+    );
 }
