@@ -486,59 +486,109 @@ pub fn review_footer<R>(ui: &mut Ui, action: &str, buttons: impl FnOnce(&mut Ui)
 pub fn transfer_fields(
     ui: &mut Ui,
     limits: &mut eq_install::transfers::Settings,
-    show_connections: bool,
+    popup: bool,
 ) -> bool {
-    // Menu styling normally removes button frames, including the text/drag fields.
-    ui.visuals_mut().button_frame = true;
-    let inactive = &mut ui.visuals_mut().widgets.inactive;
-    inactive.weak_bg_fill = INK;
-    inactive.bg_fill = INK;
-    inactive.bg_stroke = egui::Stroke::new(1., MUTED);
-    let speed = ui.label("Download");
-    let rate = ui
-        .add_sized(
-            [104., BUTTON_HEIGHT],
-            egui::DragValue::new(&mut limits.max_download_mb_per_sec)
-                .range(0..=eq_install::transfers::MAX_MB_PER_SEC)
-                .update_while_editing(false)
-                .custom_formatter(|value, _| {
-                    if value == 0. {
-                        "Unlimited".into()
-                    } else {
-                        format!("{value:.0} MB/s")
-                    }
+    use eq_install::transfers::{
+        MAX_CONNECTIONS, MAX_MB_PER_SEC, MAX_UPLOAD_KB_PER_SEC, MIN_UPLOAD_KB_PER_SEC,
+    };
+    let field = |ui: &mut Ui, name: &str, input: egui::DragValue<'_>, hint: &str| {
+        ui.horizontal(|ui| {
+            // Menus normally omit button frames, including the text/drag fields.
+            ui.visuals_mut().button_frame = true;
+            let inactive = &mut ui.visuals_mut().widgets.inactive;
+            inactive.weak_bg_fill = INK;
+            inactive.bg_fill = INK;
+            inactive.bg_stroke = egui::Stroke::new(1., MUTED);
+            let width = if popup { 128. } else { 104. };
+            let label = if popup {
+                let available = ui.available_width() - ui.spacing().item_spacing.x - width;
+                ui.allocate_ui_with_layout(
+                    egui::vec2(available, BUTTON_HEIGHT),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        ui.set_min_width(available);
+                        ui.label(name)
+                    },
+                )
+                .inner
+            } else {
+                ui.label(name)
+            };
+            let response = ui
+                .add_sized([width, BUTTON_HEIGHT], input.update_while_editing(false))
+                .labelled_by(label.id)
+                .on_hover_text(hint);
+            response.drag_stopped() || response.changed() && !response.dragged()
+        })
+        .inner
+    };
+    let speed = |ui: &mut Ui,
+                 name: &str,
+                 limit: &mut u32,
+                 unit: &'static str,
+                 range: std::ops::RangeInclusive<u32>,
+                 hint: &str| {
+        // Put Unlimited immediately beside the lowest supported speed, so
+        // one drag step in either direction crosses the upload minimum.
+        let minimum = *range.start();
+        let offset = minimum - 1;
+        let mut step = limit.saturating_sub(offset);
+        let input = egui::DragValue::new(&mut step)
+            .range(0..=*range.end() - offset)
+            .custom_formatter(move |n, _| {
+                if n == 0. {
+                    "Unlimited".into()
+                } else if offset > 0 && n == 1. {
+                    "Min".into()
+                } else {
+                    format!("{} {unit}", n as u32 + offset)
+                }
+            })
+            .custom_parser(move |s| {
+                let text = s.trim();
+                if text.eq_ignore_ascii_case("unlimited") {
+                    return Some(0.);
+                }
+                if offset > 0 && text.eq_ignore_ascii_case("min") {
+                    return Some(1.);
+                }
+                let n = text.trim_end_matches(unit).trim().parse::<u32>().ok()?;
+                Some(if n == 0 {
+                    0.
+                } else {
+                    f64::from(n.max(minimum) - offset)
                 })
-                .custom_parser(|s| {
-                    let s = s.trim();
-                    if s.eq_ignore_ascii_case("unlimited") {
-                        Some(0.)
-                    } else {
-                        s.trim_end_matches("MB/s")
-                            .trim()
-                            .parse::<u32>()
-                            .ok()
-                            .map(f64::from)
-                    }
-                }),
-        )
-        .labelled_by(speed.id)
-        .on_hover_text("Download speed in MB/s. Enter 0 for unlimited. Press Enter or finish dragging to save.");
-    let committed = |r: egui::Response| r.drag_stopped() || r.changed() && !r.dragged();
-    if !show_connections {
-        return committed(rate);
+            });
+        let saved = field(ui, name, input, hint);
+        *limit = if step == 0 { 0 } else { step + offset };
+        saved
+    };
+    let download = speed(
+        ui,
+        "Download",
+        &mut limits.max_download_mb_per_sec,
+        "MB/s",
+        1..=MAX_MB_PER_SEC,
+        "Download speed in MB/s. Enter 0 for unlimited. Press Enter or finish dragging to save.",
+    );
+    if !popup {
+        return download;
     }
-    ui.add_space(8.);
-    let label = ui.label("Max torrent connections");
-    let peers = ui
-        .add_sized(
-            [56., BUTTON_HEIGHT],
-            egui::DragValue::new(&mut limits.max_torrent_connections)
-                .range(1..=eq_install::transfers::MAX_CONNECTIONS)
-                .update_while_editing(false),
-        )
-        .labelled_by(label.id)
-        .on_hover_text("Press Enter or finish dragging to save. Changes apply to new transfers.");
-    committed(rate) || committed(peers)
+    let upload = speed(
+        ui,
+        "Upload",
+        &mut limits.max_upload_kb_per_sec,
+        "kB/s",
+        MIN_UPLOAD_KB_PER_SEC..=MAX_UPLOAD_KB_PER_SEC,
+        "Upload speed in kB/s across all packs. Changes apply while seeding. Enter 0 for unlimited.",
+    );
+    let peers = field(
+        ui,
+        "Max torrent connections",
+        egui::DragValue::new(&mut limits.max_torrent_connections).range(1..=MAX_CONNECTIONS),
+        "Press Enter or finish dragging to save. Changes apply to new transfers.",
+    );
+    download || upload || peers
 }
 
 pub fn texture_list(ui: &mut Ui, plan: &graphics::Plan) {

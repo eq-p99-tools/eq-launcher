@@ -9,7 +9,11 @@ use eq_install::{
     trust::data,
 };
 use eq_torrent::layers::Release;
-use std::{net::SocketAddr, path::Path, sync::Arc};
+use std::{
+    net::SocketAddr,
+    path::Path,
+    sync::{Arc, atomic::AtomicU32},
+};
 
 pub const NAME: &str = "Zones & packs";
 
@@ -78,6 +82,7 @@ impl Bundle {
         &self,
         root: &Path,
         settings: Settings,
+        upload_bps: &AtomicU32,
         control: &Control<'_>,
         ready: impl Fn(usize),
     ) -> Result<()> {
@@ -86,6 +91,7 @@ impl Bundle {
         release.seed_public(
             root,
             settings,
+            upload_bps,
             control,
             |layer| source.metainfo(layer, settings, control),
             ready,
@@ -255,9 +261,13 @@ mod tests {
             progress: &|_, _| {},
         };
         let error = bundle
-            .seed(dir.path(), Settings::default(), &control, |_| {
-                panic!("Invalid metadata cannot start a swarm")
-            })
+            .seed(
+                dir.path(),
+                Settings::default(),
+                &AtomicU32::new(500_000),
+                &control,
+                |_| panic!("Invalid metadata cannot start a swarm"),
+            )
             .unwrap_err();
         assert!(error.to_string().contains("SHA-256 mismatch"));
         assert!(dir.path().read_dir()?.next().is_none());

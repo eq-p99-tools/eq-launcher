@@ -5,6 +5,7 @@ use crate::preferences;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
+    num::NonZeroU32,
     path::Path,
     sync::Mutex,
     time::{Duration, Instant},
@@ -66,6 +67,12 @@ impl DownloadBudget {
 }
 
 pub const MAX_MB_PER_SEC: u32 = 10_000;
+// The torrent limiter's one-second budget must fit a full 16 KiB request.
+pub const MIN_UPLOAD_KB_PER_SEC: u32 = 17;
+pub const MAX_UPLOAD_KB_PER_SEC: u32 = 100_000;
+const fn default_upload_kb_per_sec() -> u32 {
+    500
+}
 pub const MAX_CONNECTIONS: u16 = 1_000;
 const MAX_JSON_BYTES: u64 = 4096;
 
@@ -74,6 +81,9 @@ const MAX_JSON_BYTES: u64 = 4096;
 pub struct Settings {
     /// Decimal megabytes per second. Zero means unlimited.
     pub max_download_mb_per_sec: u32,
+    /// Decimal kilobytes per second across all seeded layers. Zero means unlimited.
+    #[serde(default = "default_upload_kb_per_sec")]
+    pub max_upload_kb_per_sec: u32,
     /// Maximum simultaneous torrent peer connections.
     pub max_torrent_connections: u16,
 }
@@ -82,6 +92,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             max_download_mb_per_sec: 0,
+            max_upload_kb_per_sec: default_upload_kb_per_sec(),
             max_torrent_connections: 50,
         }
     }
@@ -94,7 +105,17 @@ impl Settings {
             .then(|| u64::from(self.max_download_mb_per_sec) * 1_000_000)
     }
 
+    pub fn upload_bytes_per_second(&self) -> Result<Option<NonZeroU32>> {
+        let rate = self.max_upload_kb_per_sec;
+        ensure!(
+            rate == 0 || (MIN_UPLOAD_KB_PER_SEC..=MAX_UPLOAD_KB_PER_SEC).contains(&rate),
+            "Upload limit must be 0 or between {MIN_UPLOAD_KB_PER_SEC} and {MAX_UPLOAD_KB_PER_SEC} kB/s"
+        );
+        Ok(NonZeroU32::new(rate * 1_000))
+    }
+
     pub fn validate(&self) -> Result<()> {
+        self.upload_bytes_per_second()?;
         ensure!(
             self.max_download_mb_per_sec <= MAX_MB_PER_SEC,
             "Download limit must be between 0 and {MAX_MB_PER_SEC} MB/s"
@@ -152,6 +173,54 @@ mod tests {
     }
 
     #[test]
+    fn seeding_budget_is_independent_of_download_speed() -> Result<()> {
+        let mut settings = Settings::default();
+        assert_eq!(
+            settings.upload_bytes_per_second()?,
+            NonZeroU32::new(500_000)
+        );
+        for rate in [0, MIN_UPLOAD_KB_PER_SEC, MAX_UPLOAD_KB_PER_SEC] {
+            settings.max_upload_kb_per_sec = rate;
+            assert_eq!(
+                settings.upload_bytes_per_second()?,
+                NonZeroU32::new(rate * 1_000)
+            );
+            assert_eq!(settings.bytes_per_second(), None);
+            settings.validate()?;
+        }
+        for rate in [
+            1,
+            MIN_UPLOAD_KB_PER_SEC - 1,
+            MAX_UPLOAD_KB_PER_SEC + 1,
+            u32::MAX,
+        ] {
+            settings.max_upload_kb_per_sec = rate;
+            assert!(settings.upload_bytes_per_second().is_err());
+            assert!(settings.validate().is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn existing_transfer_preferences_get_a_capped_upload_until_changed() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("transfers.json");
+        let original = r#"{"max_download_mb_per_sec":60,"max_torrent_connections":35}"#;
+        fs::write(&path, original)?;
+        let mut settings = load(&path)?;
+        assert_eq!(settings.max_download_mb_per_sec, 60);
+        assert_eq!(settings.max_torrent_connections, 35);
+        assert_eq!(settings.max_upload_kb_per_sec, 500);
+        assert_eq!(fs::read_to_string(&path)?, original);
+        for rate in [0, 250] {
+            settings.max_upload_kb_per_sec = rate;
+            save(&path, settings)?;
+            assert_eq!(load(&path)?, settings);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn missing_is_read_only_and_saves_round_trip() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("prefs/transfers.json");
@@ -193,6 +262,7 @@ mod tests {
             "{}",
             &oversized,
             r#"{"max_download_mb_per_sec":1,"max_torrent_connections":0}"#,
+            r#"{"max_download_mb_per_sec":1,"max_upload_kb_per_sec":16,"max_torrent_connections":50}"#,
             r#"{"max_download_mb_per_sec":10001,"max_torrent_connections":1}"#,
             r#"{"max_download_mb_per_sec":1,"max_torrent_connections":50,"other":1}"#,
         ] {

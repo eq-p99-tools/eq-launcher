@@ -162,6 +162,10 @@ fn public_catalog_needs_separate_opt_in_and_matching_infohash() -> Result<()> {
     Ok(())
 }
 
+// These timers include time queued behind other tests on the process-wide
+// peer session, including the live two-pack upload test.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
+
 fn accept(listener: &TcpListener) -> Result<TcpStream> {
     listener.set_nonblocking(true)?;
     let start = Instant::now();
@@ -173,7 +177,7 @@ fn accept(listener: &TcpListener) -> Result<TcpStream> {
             }
             Err(e)
                 if e.kind() == std::io::ErrorKind::WouldBlock
-                    && start.elapsed() < Duration::from_secs(12) =>
+                    && start.elapsed() < CONNECT_TIMEOUT =>
             {
                 thread::sleep(Duration::from_millis(15))
             }
@@ -551,7 +555,7 @@ fn one_connection_limit_holds_while_peer_is_busy() -> Result<()> {
         });
         let start = Instant::now();
         let mut held = Vec::new();
-        while start.elapsed() < Duration::from_secs(5) && held.is_empty() {
+        while start.elapsed() < CONNECT_TIMEOUT && held.is_empty() {
             for listener in [&first, &second] {
                 if let Ok((socket, _)) = listener.accept() {
                     held.push(socket);

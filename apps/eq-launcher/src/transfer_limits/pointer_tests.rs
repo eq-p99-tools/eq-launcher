@@ -20,7 +20,7 @@ fn button(pos: Pos2, pressed: bool) -> Event {
 #[test]
 fn play_transfer_limits_stay_open_across_gap_until_outside_click() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
-    for field in ["Download", "Max torrent connections"] {
+    for field in ["Download", "Upload", "Max torrent connections"] {
         let mut app = Launcher::new()?;
         app.select_game(root.path(), SelectionSource::Resume)?;
         let ctx = egui::Context::default();
@@ -57,7 +57,10 @@ fn play_transfer_limits_stay_open_across_gap_until_outside_click() -> anyhow::Re
         let parent = popup(row);
         let child = popup(target);
         assert!(child.right() <= parent.left());
-        let gap = pos2((child.right() + parent.left()) / 2., row.y + 12.);
+        // Take the direct route to the field, including the steeper angle
+        // to the connection count now that it sits below both speeds.
+        let gap_x = (child.right() + parent.left()) / 2.;
+        let gap = row.lerp(target, (row.x - gap_x) / (row.x - target.x));
 
         // Approach the field diagonally and stop between the two popups
         // long enough for egui to forget the previous pointer velocity.

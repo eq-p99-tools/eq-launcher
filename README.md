@@ -120,19 +120,25 @@ review, choose **Review saved ZIP**, check the cache location, then choose
 ### Transfer limits
 
 Open **More → Transfer limits** on Play or **Transfer limits** in
-**Files & packs**. **New Titanium installation** also includes the download
-speed control. Torrent connections apply to repairs.
-Enter a download speed in decimal megabytes per second or zero for unlimited,
-the default. Press Enter or finish dragging to save. Changes apply to new
-transfers for this user on this computer.
-The limit paces the application’s data reads. Short
-bursts, protocol overhead and traffic from other apps can still affect
-the speed measured at your router. Local media extraction is unaffected.
+**Files & packs**. Press Enter or finish dragging to save. Enter 0 in
+either speed field for unlimited speed.
 
-**Max torrent connections** defaults to 50 simultaneous peers. If you
-change the limits, preview pending downloads again. The torrent
-engine supports up to 4,294 MB/s and caps larger saved HTTP limits at that
-value. Saving transfer limits never enables uploads.
+| Setting | Default | Applies to |
+| --- | --- | --- |
+| Download | Unlimited | New downloads, including Titanium setup, in MB/s |
+| Upload | 500 kB/s (4 Mbps) | All packs sharing one seeding budget, including active uploads |
+| Max torrent connections | 50 | New torrent repair and seeding sessions |
+
+**Upload** shows **Min** at 17 kB/s and rounds smaller positive entries
+up to that speed. The highest setting is 100,000 kB/s. Changes take
+effect within a few seconds while seeding. Saving a limit never enables
+seeding. **New Titanium installation** shows only the download control.
+
+Speeds use decimal units. Short bursts, protocol overhead and traffic from
+other apps can affect the speed measured at your router. Local media
+extraction is unaffected. Review pending downloads again after changing
+limits. Torrent downloads use at most 4,294 MB/s when a larger HTTP limit
+is set.
 
 ### Help other players
 
@@ -150,7 +156,7 @@ incomplete or modified layers and rechecks each block it reads for upload.
 While sharing, the launcher requests a temporary port mapping on routers
 that support UPnP. Closing the launcher stops seeding and lets the mapping
 expire. These settings are independent of any external
-torrent client. The download speed setting does not limit upload speed.
+torrent client. Use **Upload** in **Transfer limits** to adjust sharing speed.
 
 Setup leaves prerequisites, registry configuration, login and game launch
 to separate steps. Server acceptance and compatibility with every client

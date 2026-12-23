@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -28,11 +28,23 @@ fn save_label(enabled: bool, choice: bool) -> &'static str {
 struct Worker {
     stop: Arc<AtomicBool>,
     layers: Arc<AtomicUsize>,
+    limits_file: PathBuf,
+    upload_bps: Arc<AtomicU32>,
     task: JoinHandle<Result<()>>,
+}
+
+fn upload_bps(settings: &transfers::Settings) -> Result<u32> {
+    Ok(settings
+        .upload_bytes_per_second()?
+        .map_or(0, |rate| rate.get()))
 }
 
 impl Worker {
     fn start(file: PathBuf, root: PathBuf, bundle: Bundle) -> Result<Self> {
+        let limits_file = eq_install::transfer_settings_path()?;
+        let settings = transfers::load(&limits_file)?;
+        let upload_bps = Arc::new(AtomicU32::new(upload_bps(&settings)?));
+        let rate = upload_bps.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let layers = Arc::new(AtomicUsize::new(CHECKING));
         let cancel = stop.clone();
@@ -44,16 +56,28 @@ impl Worker {
                     seeding::load(&file, &root)? == Some(true),
                     "Seeding permission changed"
                 );
-                let settings = transfers::load(&eq_install::transfer_settings_path()?)?;
                 let control = Control {
                     cancel: &cancel,
                     progress: &|_, _| {},
                 };
-                bundle.seed(&root, settings, &control, |n| {
+                bundle.seed(&root, settings, &rate, &control, |n| {
                     count.store(n, Ordering::Release)
                 })
             })?;
-        Ok(Self { stop, layers, task })
+        Ok(Self {
+            stop,
+            layers,
+            limits_file,
+            upload_bps,
+            task,
+        })
+    }
+
+    // Keep existing peers and verified layers when the player edits the cap.
+    fn reload_upload_limit(&self) -> Result<()> {
+        let rate = upload_bps(&transfers::load(&self.limits_file)?)?;
+        self.upload_bps.store(rate, Ordering::Relaxed);
+        Ok(())
     }
 }
 
@@ -197,6 +221,11 @@ impl Sharing {
                         self.stop();
                         self.status = "Seeding is off".into();
                         self.draft = None;
+                    } else if let Err(error) = worker.reload_upload_limit() {
+                        self.stop();
+                        self.error = Some(format!(
+                            "Seeding stopped. Could not read transfer limits. {error:#}"
+                        ));
                     }
                 }
             }
@@ -301,6 +330,8 @@ mod tests {
         sharing.worker = Some(Worker {
             stop: stop.clone(),
             layers: Arc::new(AtomicUsize::new(1)),
+            limits_file: file.with_file_name("transfers.json"),
+            upload_bps: Arc::new(AtomicU32::new(500_000)),
             task: thread::spawn(|| Ok(())),
         });
         sharing.set_bundle(Bundle::test_only());
@@ -311,6 +342,55 @@ mod tests {
         sharing.set_bundle(Bundle::test_only());
         assert!(!sharing.enabled && !sharing.pending);
         assert_eq!(seeding::load(&sharing.file, &root)?, Some(false));
+        Ok(())
+    }
+
+    #[test]
+    fn live_upload_changes_keep_the_same_worker_and_fail_closed_on_invalid_settings() -> Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("preferences/installation.json");
+        let root = dir.path().join("EverQuest");
+        fs::create_dir(&root)?;
+        let mut sharing = Sharing::open(&file, &root, Bundle::test_only(), true);
+        sharing.answer(true);
+        sharing.pending = false;
+        let limits_file = file.with_file_name("transfers.json");
+        let stop = Arc::new(AtomicBool::new(false));
+        let rate = Arc::new(AtomicU32::new(500_000));
+        let (done, hold) = std::sync::mpsc::channel::<()>();
+        sharing.worker = Some(Worker {
+            stop: stop.clone(),
+            layers: Arc::new(AtomicUsize::new(2)),
+            limits_file: limits_file.clone(),
+            upload_bps: rate.clone(),
+            task: thread::spawn(move || {
+                let _ = hold.recv();
+                Ok(())
+            }),
+        });
+        let ctx = egui::Context::default();
+        for cap in [250, 0, 1000] {
+            transfers::save(
+                &limits_file,
+                transfers::Settings {
+                    max_upload_kb_per_sec: cap,
+                    ..Default::default()
+                },
+            )?;
+            sharing.checked = Instant::now() - Duration::from_secs(3);
+            sharing.tick(&ctx, false);
+            assert_eq!(rate.load(Ordering::Relaxed), cap * 1000);
+            assert!(!stop.load(Ordering::Acquire) && !sharing.pending);
+        }
+        fs::write(&limits_file, b"invalid")?;
+        sharing.checked = Instant::now() - Duration::from_secs(3);
+        sharing.tick(&ctx, false);
+        assert!(stop.load(Ordering::Acquire) && !sharing.pending);
+        assert_eq!(rate.load(Ordering::Relaxed), 1_000_000);
+        assert!(sharing.status().contains("transfer limits"));
+        drop(done);
+        sharing.worker.take().unwrap().task.join().unwrap()?;
         Ok(())
     }
 

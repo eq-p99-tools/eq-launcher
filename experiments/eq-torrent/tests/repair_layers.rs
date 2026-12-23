@@ -175,6 +175,7 @@ fn two_layers_from_release_to_verified_install() -> Result<()> {
     let settings = Settings {
         max_torrent_connections: 1,
         max_download_mb_per_sec: 60,
+        ..Settings::default()
     };
     let base = fs::read(release.join(groups[0].layer.torrent()))?;
     let luclin = fs::read(release.join(groups[1].layer.torrent()))?;

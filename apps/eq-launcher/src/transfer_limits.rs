@@ -57,10 +57,8 @@ impl Editor {
         }
     }
 
-    fn draw(&mut self, ui: &mut Ui, show_connections: bool) -> bool {
-        let mut commit = ui
-            .horizontal_wrapped(|ui| transfer_fields(ui, &mut self.values, show_connections))
-            .inner;
+    fn draw(&mut self, ui: &mut Ui, popup: bool) -> bool {
+        let mut commit = transfer_fields(ui, &mut self.values, popup);
         if let Some(error) = &self.error {
             ui.colored_label(GOLD, error);
             commit |= ui.button("Retry save").clicked();
@@ -73,10 +71,13 @@ impl Editor {
     }
 
     fn popup(&mut self, ui: &mut Ui) -> bool {
-        ui.set_width(448.);
+        ui.set_width(326.);
         ui.spacing_mut().interact_size.y = crate::view::BUTTON_HEIGHT;
         let saved = self.draw(ui, true);
-        ui.colored_label(MUTED, "Press Enter or finish dragging to save. Changes apply to new transfers. Enter 0 for unlimited speed.");
+        ui.colored_label(
+            MUTED,
+            "Press Enter or finish dragging to save. Enter 0 for unlimited speed.",
+        );
         saved
     }
 }
@@ -157,9 +158,10 @@ mod tests {
         });
         out.textures_delta.clear();
         for label in [
+            "Upload",
+            "500 kB/s",
             "Max torrent connections",
             "Press Enter",
-            "new transfers",
             "0 for unlimited",
         ] {
             assert!(

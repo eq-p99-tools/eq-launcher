@@ -478,7 +478,10 @@ fn compact_install_shows_the_whole_review_button_for_each_medium() -> Result<()>
         render_compact(&mut app, &ctx, vec![]);
         let out = render_compact(&mut app, &ctx, vec![]);
         crate::tests::assert_button_visible(&out, crate::DEFAULT_SIZE, "Review installation");
-        for label in hints.into_iter().chain(["Max torrent connections"]) {
+        for label in hints
+            .into_iter()
+            .chain(["Upload", "Max torrent connections"])
+        {
             let shown = out.shapes.iter().any(|shape| {
                 matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text().contains(label))
             });
@@ -569,6 +572,7 @@ fn compact_limits_open_on_play_and_files_and_share_setup_settings() -> Result<()
     click(&mut app, &ctx, "Transfer limits");
     let menu = render_compact(&mut app, &ctx, vec![]);
     button(&menu, "Download");
+    button(&menu, "Upload");
     button(&menu, "Max torrent connections");
 
     // Keep all edits under the synthetic preference directory.
@@ -585,24 +589,41 @@ fn compact_limits_open_on_play_and_files_and_share_setup_settings() -> Result<()
     app.file_limits = Some(Editor::load(Ok(path.clone())));
     let open = render_compact(&mut app, &ctx, vec![]);
     button(&open, "Download");
+    button(&open, "Upload");
     button(&open, "Max torrent connections");
-    click(&mut app, &ctx, "Unlimited");
-    render_compact(&mut app, &ctx, vec![egui::Event::Text("36".into())]);
-    render_compact(
-        &mut app,
-        &ctx,
-        [true, false]
-            .map(|pressed| egui::Event::Key {
-                key: Enter,
-                physical_key: None,
-                pressed,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            })
-            .into(),
-    );
+    for (label, input, expected_upload) in [
+        ("Unlimited", "36", 500),
+        ("500 kB/s", "0", 0),
+        ("Unlimited", "1", transfers::MIN_UPLOAD_KB_PER_SEC),
+        ("Min", "18", 18),
+        ("18 kB/s", "16", transfers::MIN_UPLOAD_KB_PER_SEC),
+        ("Min", "0", 0),
+        ("Unlimited", "Min", transfers::MIN_UPLOAD_KB_PER_SEC),
+        ("Min", "850 kB/s", 850),
+    ] {
+        click(&mut app, &ctx, label);
+        render_compact(&mut app, &ctx, vec![egui::Event::Text(input.into())]);
+        render_compact(
+            &mut app,
+            &ctx,
+            [true, false]
+                .map(|pressed| egui::Event::Key {
+                    key: Enter,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .into(),
+        );
+        assert_eq!(
+            transfers::load(&path)?.max_upload_kb_per_sec,
+            expected_upload
+        );
+    }
     let reopened = Wizard::with_preferences(Ok(path));
     assert_eq!(reopened.limits.values.max_download_mb_per_sec, 36);
+    assert_eq!(reopened.limits.values.max_upload_kb_per_sec, 850);
     assert!(app.job.is_none());
     Ok(())
 }
@@ -657,6 +678,7 @@ fn compact_media_and_inline_limits_persist_without_starting_installation() -> Re
     let temp = tempfile::tempdir()?;
     let prefs = temp.path().join("transfers.json");
     let stored = Settings {
+        max_upload_kb_per_sec: 740,
         max_torrent_connections: 35,
         ..Settings::default()
     };
@@ -698,6 +720,7 @@ fn compact_media_and_inline_limits_persist_without_starting_installation() -> Re
     let reopened = Wizard::with_preferences(Ok(prefs.clone()));
     assert_eq!(reopened.limits.values.max_download_mb_per_sec, 60);
     assert_eq!(reopened.limits.values.max_torrent_connections, 35);
+    assert_eq!(reopened.limits.values.max_upload_kb_per_sec, 740);
     assert_eq!(transfers::load(&prefs)?, reopened.limits.values);
     assert!(!reopened.p99 && reopened.release.is_none());
     app.install

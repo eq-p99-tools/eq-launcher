@@ -7,18 +7,26 @@ use crate::{
     seed_storage::{self, ReadOnly},
 };
 use anyhow::{Context, Result, ensure};
-use eq_install::{Control, repair::torrent::catalog::Layer, transfers::Settings};
+use eq_install::{
+    Control,
+    repair::torrent::catalog::Layer,
+    transfers::{MAX_UPLOAD_KB_PER_SEC, MIN_UPLOAD_KB_PER_SEC, Settings},
+};
 use librqbit::{
     AddTorrent, AddTorrentOptions, DhtSessionConfig, ListenerMode, ListenerOptions, ManagedTorrent,
-    Session, SessionOptions, generate_peer_id, storage::StorageFactoryExt,
+    Session, SessionOptions, generate_peer_id, limits::LimitsConfig, storage::StorageFactoryExt,
 };
 use librqbit_core::hash_id::Id20;
 use serde::Deserialize;
 use std::{
     fmt::Write,
     net::Ipv4Addr,
+    num::NonZeroU32,
     path::Path,
-    sync::{Arc, atomic::Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -39,18 +47,26 @@ impl Release {
     /// public layer bytes and disclose IP, port and infohash to tracker, DHT
     /// and peers. Each layer must be complete and independently verified.
     /// Keep the installation quiescent. Cancellation is a normal shutdown.
+    /// Initialize `upload_bps` from the settings in bytes/s (zero for unlimited).
+    /// Changes apply across all layers without rechecking files or restarting peers.
     /// `on_ready` reports the number served. Zero returns without networking.
     pub fn seed_public(
         &self,
         root: &Path,
         settings: Settings,
+        upload_bps: &AtomicU32,
         control: &Control<'_>,
         source: impl FnMut(&Layer) -> Result<Vec<u8>>,
         on_ready: impl Fn(usize),
     ) -> Result<()> {
-        let result = self.run_seed(root, settings, control, source, true, |count, _| {
-            on_ready(count)
-        });
+        let result = self.run_seed(
+            root,
+            (settings, upload_bps),
+            control,
+            source,
+            true,
+            |count, _| on_ready(count),
+        );
         if control.cancel.load(Ordering::Relaxed) {
             return Ok(());
         }
@@ -60,17 +76,18 @@ impl Release {
     fn run_seed(
         &self,
         root: &Path,
-        settings: Settings,
+        (settings, upload_bps): (Settings, &AtomicU32),
         control: &Control<'_>,
         mut source: impl FnMut(&Layer) -> Result<Vec<u8>>,
         public: bool,
-        ready: impl Fn(usize, u16),
+        ready: impl Fn(usize, Option<&Arc<Session>>),
     ) -> Result<()> {
         ensure!(
             tokio::runtime::Handle::try_current().is_err(),
             "Use a dedicated seeding worker"
         );
         settings.validate()?;
+        upload_limit(upload_bps.load(Ordering::Relaxed))?;
         active(control.cancel)?;
         let limit = usize::from(settings.max_torrent_connections);
         let mut candidates = Vec::new();
@@ -103,7 +120,7 @@ impl Release {
         }
         active(control.cancel)?;
         if candidates.is_empty() {
-            ready(0, 0);
+            ready(0, None);
             return Ok(());
         }
         let _session = crate::layers::peer_session(control)?;
@@ -111,11 +128,32 @@ impl Release {
             .worker_threads(2)
             .enable_all()
             .build()?
-            .block_on(serve(candidates, limit, public, control, ready))
+            .block_on(serve(candidates, limit, public, upload_bps, control, ready))
     }
 }
 
-fn options(peer: Id20, public: bool, limit: usize) -> SessionOptions {
+fn upload_limit(bytes: u32) -> Result<Option<NonZeroU32>> {
+    if bytes == 0 {
+        return Ok(None);
+    }
+    // librqbit requests a whole block from governor in one operation.
+    // A bucket smaller than 16 KiB would stop the upload scheduler.
+    ensure!(
+        (MIN_UPLOAD_KB_PER_SEC * 1000..=MAX_UPLOAD_KB_PER_SEC * 1000).contains(&bytes),
+        "Invalid seeding upload limit"
+    );
+    // governor truncates the per-byte interval to whole nanoseconds. Round
+    // that interval up instead so the sustained rate cannot exceed the cap.
+    const SECOND_NS: u32 = 1_000_000_000;
+    Ok(NonZeroU32::new(SECOND_NS / SECOND_NS.div_ceil(bytes)))
+}
+
+fn options(
+    peer: Id20,
+    public: bool,
+    limit: usize,
+    upload_bps: Option<NonZeroU32>,
+) -> SessionOptions {
     let addr = if public {
         Ipv4Addr::UNSPECIFIED
     } else {
@@ -124,6 +162,12 @@ fn options(peer: Id20, public: bool, limit: usize) -> SessionOptions {
     SessionOptions {
         peer_id: Some(peer),
         disable_upload: false,
+        // One shared bucket for every torrent and peer. Up to one second
+        // of payload can burst immediately at startup or after an idle spell.
+        ratelimits: LimitsConfig {
+            upload_bps,
+            download_bps: None,
+        },
         disable_trackers: true, // HTTPS tracker is handled separately below.
         disable_local_service_discovery: true,
         ipv4_only: true,
@@ -149,8 +193,9 @@ async fn serve(
     candidates: Vec<Candidate>,
     limit: usize,
     public: bool,
+    upload_bps: &AtomicU32,
     control: &Control<'_>,
-    ready: impl Fn(usize, u16),
+    ready: impl Fn(usize, Option<&Arc<Session>>),
 ) -> Result<()> {
     let peer = generate_peer_id(b"-EQ0001-");
     let client = reqwest::Client::builder()
@@ -161,8 +206,17 @@ async fn serve(
         .build()?;
     // This nominal output folder is never used. Every addition has its own
     // mandatory read-only backend. No persistence or resume files.
+    let rate = || upload_limit(upload_bps.load(Ordering::Relaxed));
     let session =
-        Session::new_with_opts(std::env::temp_dir(), options(peer, public, limit)).await?;
+        Session::new_with_opts(std::env::temp_dir(), options(peer, public, limit, rate()?)).await?;
+    let refresh_rate = || -> Result<()> {
+        let next = rate()?;
+        // Even an identical set would replace the bucket with a full one.
+        if session.ratelimits.get_upload_bps() != next {
+            session.ratelimits.set_upload_bps(next);
+        }
+        Ok(())
+    };
     let mut announces = JoinSet::new();
     let mut live = Vec::new();
     let port = session.listen_addr().map(|a| a.port()).unwrap_or(0);
@@ -203,6 +257,7 @@ async fn serve(
             );
             verified.push((handle, candidate.storage, candidate.endpoint));
         }
+        refresh_rate()?;
         for (handle, storage, endpoint) in verified {
             active(control.cancel)?;
             session.unpause(&handle).await?;
@@ -221,8 +276,9 @@ async fn serve(
             }
         }
         active(control.cancel)?;
-        ready(live.len(), port);
+        ready(live.len(), Some(&session));
         while !control.cancel.load(Ordering::Relaxed) {
+            refresh_rate()?;
             ensure!(
                 live.iter()
                     .all(|(h, storage, _)| !storage.failed() && h.live().is_some()),
@@ -363,15 +419,13 @@ mod tests {
 
     const ENDPOINT: &str = "https://tracker.example.org/announce";
     const BYTES: &[u8] = b"seed";
-    fn fixture(piece: &[u8]) -> Result<(Release, Vec<u8>, [u8; 20])> {
-        fn digest(data: &[u8]) -> String {
-            use sha2::{Digest, Sha256};
-            Sha256::digest(data)
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect()
-        }
-        let mut info = b"d5:filesld6:lengthi4e4:pathl5:a.dateee4:name9:eq-repair12:piece lengthi16384e6:pieces20:".to_vec();
+    fn digest(data: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        seed_storage::hex(&Sha256::digest(data))
+    }
+
+    fn layer(id: &str, name: &str, bytes: &[u8], piece: &[u8]) -> (String, Vec<u8>, [u8; 20]) {
+        let mut info = format!("d5:filesld6:lengthi{}e4:pathl{}:{name}eee4:name9:eq-repair12:piece lengthi16384e6:pieces20:", bytes.len(), name.len()).into_bytes();
         info.extend_from_slice(&Sha1::digest(piece));
         info.push(b'e');
         let hash = Sha1::digest(&info);
@@ -380,17 +434,24 @@ mod tests {
         data.extend_from_slice(b"4:info");
         data.extend_from_slice(&info);
         data.push(b'e');
-        let doc = format!(
-            r#"{{"schema":1,"layers":[{{"id":"base","version":"1",
-            "torrent":"base.torrent","sha256":"{}","infohash":"{hash:x}",
-            "files":[{{"path":"a.dat","size":4,"sha256":"{}","kind":"required","component":"base"}}]}}]}}"#,
+        let description = format!(
+            r#"{{"id":"{id}","version":"1",
+            "torrent":"{id}.torrent","sha256":"{}","infohash":"{hash:x}",
+            "files":[{{"path":"{name}","size":{},"sha256":"{}","kind":"required","component":"{id}"}}]}}"#,
             digest(&data),
-            digest(BYTES)
+            bytes.len(),
+            digest(bytes)
         );
+        (description, data, hash.into())
+    }
+
+    fn fixture(piece: &[u8]) -> Result<(Release, Vec<u8>, [u8; 20])> {
+        let (layer, data, hash) = layer("base", "a.dat", BYTES, piece);
+        let doc = format!(r#"{{"schema":1,"layers":[{layer}]}}"#);
         Ok((
             Release::authenticate(doc.as_bytes(), &digest(doc.as_bytes()))?,
             data,
-            hash.into(),
+            hash,
         ))
     }
 
@@ -422,13 +483,13 @@ mod tests {
         }
     }
 
-    fn fetch(port: u16, hash: [u8; 20], edit: Option<&Path>) -> Result<TcpStream> {
-        let mut socket = connect(port, hash, 42)?;
+    fn requester(port: u16, hash: [u8; 20], id: u8) -> Result<TcpStream> {
+        let mut socket = connect(port, hash, id)?;
         let mut hs = [0; 68];
         socket.read_exact(&mut hs)?;
-        assert_eq!(&hs[28..48], &hash);
+        ensure!(hs[28..48] == hash, "Wrong layer");
         // We have no pieces. Express interest, wait for the verified bitfield
-        // and unchoke, then request the entire four-byte block.
+        // and unchoke before measuring the upload.
         socket.write_all(&[0, 0, 0, 2, 5, 0, 0, 0, 0, 1, 2])?;
         let mut have = false;
         for _ in 0..8 {
@@ -439,46 +500,167 @@ mod tests {
             let mut frame = vec![0; size];
             socket.read_exact(&mut frame)?;
             match frame[0] {
-                5 => {
-                    assert_ne!(frame[1] & 0x80, 0);
-                    have = true;
-                }
+                5 => have = frame.get(1).is_some_and(|byte| byte & 0x80 != 0),
                 1 => {
-                    assert!(have);
-                    if let Some(path) = edit {
-                        fs::write(path, b"edit")?;
-                    }
-                    socket.write_all(&[0, 0, 0, 13, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4])?;
-                    if edit.is_some() {
-                        // No part of the modified block may reach the wire.
-                        closed(&mut socket)?;
-                        return Ok(socket);
-                    }
-                }
-                6 => anyhow::bail!("Seeder requested a download"),
-                7 => {
-                    assert_eq!(&frame[1..9], &[0; 8]);
-                    assert_eq!(&frame[9..], BYTES);
-                    // Keep our existing requester connected. A second
-                    // TCP handshake may be accepted for inspection, but with
-                    // one peer slot it must never get a protocol response.
-                    closed(&mut connect(port, hash, 43)?)?;
-                    // A download sharing this launcher's peer cap cannot
-                    // open another session until the seeder exits.
-                    crate::tests::outbound_waits_for_seeder()?;
-                    socket.set_nonblocking(true)?;
-                    let pending = socket.peek(&mut [0; 1]);
-                    socket.set_nonblocking(false)?;
-                    ensure!(
-                        pending.is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock),
-                        "Active requester disconnected before opt-out"
-                    );
+                    ensure!(have, "Missing bitfield");
                     return Ok(socket);
                 }
+                6 => anyhow::bail!("Seeder requested a download"),
                 _ => {}
             }
         }
-        anyhow::bail!("No piece received")
+        anyhow::bail!("No unchoke received")
+    }
+
+    fn request(socket: &mut TcpStream, size: u32) -> Result<()> {
+        let mut frame = [0u8; 17];
+        frame[3] = 13;
+        frame[4] = 6;
+        frame[13..].copy_from_slice(&size.to_be_bytes());
+        socket.write_all(&frame)?;
+        Ok(())
+    }
+
+    fn receive(socket: &mut TcpStream, expected: &[u8]) -> Result<()> {
+        let mut frame = vec![0; 13 + expected.len()];
+        socket.read_exact(&mut frame)?;
+        ensure!(
+            frame[..4] == (9 + expected.len() as u32).to_be_bytes()
+                && frame[4] == 7
+                && frame[5..13] == [0; 8]
+                && &frame[13..] == expected,
+            "Unexpected piece response"
+        );
+        Ok(())
+    }
+
+    fn fetch(port: u16, hash: [u8; 20], edit: Option<&Path>) -> Result<TcpStream> {
+        let mut socket = requester(port, hash, 42)?;
+        if let Some(path) = edit {
+            fs::write(path, b"edit")?;
+        }
+        request(&mut socket, BYTES.len() as u32)?;
+        if edit.is_some() {
+            // No part of the modified block may reach the wire.
+            closed(&mut socket)?;
+            return Ok(socket);
+        }
+        receive(&mut socket, BYTES)?;
+        // Keep our existing requester connected. A second
+        // TCP handshake may be accepted for inspection, but with
+        // one peer slot it must never get a protocol response.
+        closed(&mut connect(port, hash, 43)?)?;
+        // A download sharing this launcher's peer cap cannot
+        // open another session until the seeder exits.
+        crate::tests::outbound_waits_for_seeder()?;
+        socket.set_nonblocking(true)?;
+        let pending = socket.peek(&mut [0; 1]);
+        socket.set_nonblocking(false)?;
+        ensure!(
+            pending.is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock),
+            "Active requester disconnected before opt-out"
+        );
+        Ok(socket)
+    }
+
+    #[test]
+    fn upload_cap_bounds_and_governor_precision() -> Result<()> {
+        assert_eq!(upload_limit(0)?, None);
+        assert!(upload_limit(MIN_UPLOAD_KB_PER_SEC * 1000 - 1).is_err());
+        assert!(upload_limit(MAX_UPLOAD_KB_PER_SEC * 1000 + 1).is_err());
+        for kb in [
+            MIN_UPLOAD_KB_PER_SEC,
+            500,
+            MAX_UPLOAD_KB_PER_SEC - 1,
+            MAX_UPLOAD_KB_PER_SEC,
+        ] {
+            let cap = kb * 1000;
+            let configured = upload_limit(cap)?.unwrap().get();
+            assert!(configured >= librqbit_core::constants::CHUNK_SIZE);
+            let interval = 1_000_000_000 / configured;
+            assert!(u64::from(interval) * u64::from(cap) >= 1_000_000_000);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn live_upload_limit_is_shared_across_two_loopback_layers() -> Result<()> {
+        use librqbit_core::constants::CHUNK_SIZE;
+        let dir = tempfile::tempdir()?;
+        let a = vec![1; CHUNK_SIZE as usize];
+        let b = vec![2; CHUNK_SIZE as usize];
+        fs::write(dir.path().join("a.dat"), &a)?;
+        fs::write(dir.path().join("b.dat"), &b)?;
+        let (first, data_a, hash_a) = layer("base", "a.dat", &a, &a);
+        let (second, data_b, hash_b) = layer("extra", "b.dat", &b, &b);
+        let doc = format!(r#"{{"schema":1,"layers":[{first},{second}]}}"#);
+        let release = Release::authenticate(doc.as_bytes(), &digest(doc.as_bytes()))?;
+        let cancel = AtomicBool::new(false);
+        let rate = AtomicU32::new(0);
+        let settings = Settings {
+            max_torrent_connections: 2,
+            max_upload_kb_per_sec: 0,
+            ..Settings::default()
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::scope(|scope| -> Result<()> {
+            let worker = scope.spawn(|| {
+                let control = Control {
+                    cancel: &cancel,
+                    progress: &|_, _| {},
+                };
+                release.run_seed(
+                    dir.path(),
+                    (settings, &rate),
+                    &control,
+                    |layer| {
+                        Ok(if layer.id() == "base" {
+                            data_a.clone()
+                        } else {
+                            data_b.clone()
+                        })
+                    },
+                    false,
+                    move |count, session| {
+                        let _ = tx.send((count, session.cloned()));
+                    },
+                )
+            });
+            let result = (|| -> Result<()> {
+                let (count, session) = rx.recv_timeout(Duration::from_secs(20))?;
+                ensure!(count == 2, "Expected both seed layers");
+                let session = session.context("Missing seed session")?;
+                let port = session.listen_addr().context("Missing listener")?.port();
+                let mut one = requester(port, hash_a, 42)?;
+                let mut two = requester(port, hash_b, 43)?;
+                // Lower the cap without dropping either connected peer. Each
+                // request fits in a fresh 17 kB bucket, but together the two
+                // 16 KiB blocks need another 15,768 bytes (~928 ms).
+                rate.store(17_000, Ordering::Relaxed);
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                while session.ratelimits.get_upload_bps() != upload_limit(17_000)? {
+                    ensure!(
+                        std::time::Instant::now() < deadline,
+                        "Upload cap never applied"
+                    );
+                    thread::sleep(Duration::from_millis(10));
+                }
+                let start = std::time::Instant::now();
+                request(&mut one, CHUNK_SIZE)?;
+                request(&mut two, CHUNK_SIZE)?;
+                receive(&mut one, &a)?;
+                receive(&mut two, &b)?;
+                let elapsed = start.elapsed();
+                ensure!(
+                    elapsed >= Duration::from_millis(850),
+                    "Uncapped burst across layers in {elapsed:?}"
+                );
+                Ok(())
+            })();
+            cancel.store(true, Ordering::Relaxed);
+            worker.join().unwrap()?;
+            result
+        })
     }
 
     #[test]
@@ -506,14 +688,22 @@ mod tests {
                 };
                 release.run_seed(
                     dir.path(),
-                    Settings {
-                        max_torrent_connections: 1,
-                        ..Settings::default()
-                    },
+                    (
+                        Settings {
+                            max_torrent_connections: 1,
+                            ..Settings::default()
+                        },
+                        &AtomicU32::new(0),
+                    ),
                     &control,
                     |_| Ok(metadata.clone()),
                     false,
-                    move |count, port| tx.send((count, port)).unwrap(),
+                    move |count, session| {
+                        let port = session
+                            .and_then(|s| s.listen_addr())
+                            .map_or(0, |a| a.port());
+                        tx.send((count, port)).unwrap();
+                    },
                 )
             });
             let endpoint = rx.recv_timeout(Duration::from_secs(10));
@@ -571,7 +761,7 @@ mod tests {
         let run = || {
             release.run_seed(
                 dir.path(),
-                Settings::default(),
+                (Settings::default(), &AtomicU32::new(0)),
                 &control,
                 |_| Ok(metadata.clone()),
                 false,
@@ -597,6 +787,7 @@ mod tests {
         release.seed_public(
             dir.path(),
             Settings::default(),
+            &AtomicU32::new(0),
             &control,
             |_| unreachable!(),
             |_| unreachable!(),
@@ -607,14 +798,19 @@ mod tests {
     #[test]
     fn seed_options_and_periodic_announces() -> Result<()> {
         let peer = Id20::new([2; 20]);
-        let opts = options(peer, true, 7);
+        let rate = Settings::default().upload_bytes_per_second()?;
+        let opts = options(peer, true, 7, rate);
+        assert_eq!(opts.ratelimits.upload_bps, NonZeroU32::new(500_000));
+        assert_eq!(opts.ratelimits.download_bps, None);
         assert!(
             opts.disable_trackers && !opts.disable_upload && opts.disable_local_service_discovery
         );
         assert!(opts.persistence.is_none() && opts.dht.unwrap().persistence.is_none());
         let listen = opts.listen.unwrap();
         assert!(listen.enable_upnp_port_forwarding);
-        let local = options(peer, false, 7).listen.unwrap();
+        let local = options(peer, false, 7, None);
+        assert_eq!(local.ratelimits.upload_bps, None);
+        let local = local.listen.unwrap();
         assert!(local.listen_addr.ip().is_loopback());
         assert!(!local.enable_upnp_port_forwarding);
         assert_eq!(listen.listen_addr.port(), 0);
