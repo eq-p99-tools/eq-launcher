@@ -1,6 +1,7 @@
 //! Bind explicit Titanium switches to a signed selection. The expectation is
 //! kept only in the reviewed plan. Launching a client never uses it.
 use super::*;
+use crate::repair::torrent::{self, Downloads};
 use crate::{manifest, preferences, trust::data::Release};
 use std::fs;
 
@@ -199,6 +200,28 @@ pub fn preview_install(
     downloads: &[Entry],
     control: &Control<'_>,
 ) -> Result<Plan> {
+    preview_with(target, data, pack, Downloads::Missing(downloads), control)
+}
+
+/// Accept named graphics cache replacements only from the reviewed repair.
+/// Root textures and protected files must remain independent of its writes.
+pub fn preview_changes(
+    target: &Path,
+    data: &Release,
+    pack: Option<&str>,
+    plan: &torrent::Plan,
+    control: &Control<'_>,
+) -> Result<Plan> {
+    preview_with(target, data, pack, Downloads::Reviewed(plan), control)
+}
+
+fn preview_with(
+    target: &Path,
+    data: &Release,
+    pack: Option<&str>,
+    downloads: Downloads<'_>,
+    control: &Control<'_>,
+) -> Result<Plan> {
     data.recheck(control)?;
     let (plan, profile, archives) = pack_plan(target, data.manifest(), pack, downloads, control)?;
     Ok(bind(plan, data, profile, archives))
@@ -208,7 +231,7 @@ fn pack_plan(
     target: &Path,
     bytes: &[u8],
     pack: Option<&str>,
-    downloads: &[Entry],
+    downloads: Downloads<'_>,
     control: &Control<'_>,
 ) -> Result<(Plan, String, Vec<Archive>)> {
     check_cancel(control)?;
@@ -220,9 +243,15 @@ fn pack_plan(
         packs::validate_pack_id(id)?;
         extras.push(format!("legacy-{id}"));
         let prefix = format!("graphics/packs/{id}/");
-        for file in downloads.iter().filter(|e| e.path.starts_with(&prefix)) {
+        for file in downloads
+            .entries()
+            .iter()
+            .filter(|e| e.path.starts_with(&prefix))
+        {
             ensure!(
-                pending.insert(file.path.as_str(), file).is_none(),
+                pending
+                    .insert(file.path.as_str(), (file, downloads.previous(file)))
+                    .is_none(),
                 "Duplicate graphics download"
             );
         }
@@ -238,7 +267,7 @@ fn pack_plan(
                 .filter(|e| {
                     e.component == id
                         && e.kind == Kind::Skin
-                        && pending.get(e.path.as_str()) == Some(e)
+                        && pending.get(e.path.as_str()).map(|(file, _)| file) == Some(e)
                 })
                 .count();
             ensure!(verified == pending.len(), "Unexpected graphics download");
@@ -246,6 +275,7 @@ fn pack_plan(
     }
     let (plan, archives) =
         preview_detected(&root, None, bytes, &profile, &extras, &pending, control)?;
+    downloads.check_switch(&plan.target, archives.iter().map(|a| &a.stock.path))?;
     ensure!(
         selected_pack(&archives) == pack,
         "Graphics pack is unavailable for this installation"
@@ -314,7 +344,7 @@ fn preview_detected(
     bytes: &[u8],
     profile: &str,
     extras: &[String],
-    downloads: &BTreeMap<&str, &Entry>,
+    downloads: &Pending<'_>,
     control: &Control<'_>,
 ) -> Result<(Plan, Vec<Archive>)> {
     check_cache(root)?;

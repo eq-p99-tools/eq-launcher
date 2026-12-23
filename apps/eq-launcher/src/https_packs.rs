@@ -1,5 +1,4 @@
-//! Missing-only publisher ZIPs and loose graphics files. Use the same target checks, private staging,
-//! and per-file integrity verification as the layered repair path.
+//! One approved selection, private stage and verified install for both download sources.
 use crate::torrents::Bundle;
 use anyhow::{Context, Result, ensure};
 use eq_install::{
@@ -20,14 +19,16 @@ pub struct Preview {
     pub plan: torrent::Plan,
     pub titanium: Option<Box<crate::pack_change::Plan>>,
     pub downloads: Vec<(String, u64)>,
+    pub torrent_downloads: Vec<(String, u64)>,
+    pub peer: Option<std::net::SocketAddr>,
+    torrent_files: Vec<Entry>,
     bundle: Bundle,
     batches: Vec<Batch>,
     download_bytes: u64,
-    settings: Settings,
+    pub(super) settings: Settings,
     base: PathBuf,
     budgets: Vec<VolumeBudget>,
     space_error: Option<String>,
-    unresolved: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -80,6 +81,7 @@ fn pack_folder(path: &str) -> Option<&str> {
 }
 
 struct Scope {
+    #[cfg(test)]
     selected: Selection,
     available: Vec<Entry>,
     sources: HashMap<String, HashMap<String, Archive>>,
@@ -143,10 +145,6 @@ fn scope(inventory: &crate::Catalog, selection: &Selection) -> Result<Scope> {
             .is_some_and(|o| o.kind != eq_install::Kind::Required)
             && pack_folder(&f.path).is_some()
     });
-    ensure!(
-        !selected.files.is_empty(),
-        "Select an optional map, UI or graphics pack first."
-    );
     selected.excluded.extend_from_slice(&selection.excluded);
     let mut available = Vec::new();
     let mut files = HashMap::new();
@@ -185,6 +183,7 @@ fn scope(inventory: &crate::Catalog, selection: &Selection) -> Result<Scope> {
         }
     }
     Ok(Scope {
+        #[cfg(test)]
         selected,
         available,
         sources,
@@ -275,8 +274,11 @@ fn budget(
     staged: u64,
     changes: Option<&VolumeBudget>,
 ) -> Result<Vec<VolumeBudget>> {
-    if pending.is_empty() {
-        return Ok(vec![]);
+    if plan.additions().is_empty() {
+        return Ok(changes.into_iter().cloned().collect());
+    }
+    if pending.is_empty() && changes.is_none() {
+        return Ok(plan.budgets().to_vec());
     }
     let mut costs = space::Plan::default();
     if let Some(volume) = changes {
@@ -322,6 +324,70 @@ fn budget(
     space::check(&costs)
 }
 
+// Resolve the requested installation once. One entry belongs to exactly one
+// transport; local replacements are never sourced from a publisher archive.
+pub fn combined_preview(
+    bundle: Bundle,
+    root: &Path,
+    staging: &Path,
+    selection: &Selection,
+    activation: &crate::pack_change::Activation,
+    control: &Control<'_>,
+    include_damaged: bool,
+) -> Result<Preview> {
+    bundle.recheck(control)?;
+    // Reconstruct and authenticate publisher choices only for named packs.
+    let publisher = if selection
+        .files
+        .iter()
+        .any(|e| pack_folder(&e.path).is_some())
+    {
+        let inventory = bundle.inventory()?;
+        Some((scope(&inventory, selection)?, inventory))
+    } else {
+        None
+    };
+    let (release, plan) = bundle.plan(
+        root,
+        staging,
+        selection,
+        control,
+        include_damaged,
+        publisher
+            .as_ref()
+            .map_or(&[][..], |(scope, _)| scope.available.as_slice()),
+    )?;
+    Preview::new(bundle, &release, root, plan, publisher, activation, control)
+}
+
+fn publisher_batches(
+    scope: &Scope,
+    plan: &torrent::Plan,
+    torrents: &[Entry],
+) -> Result<Vec<Batch>> {
+    // A matching installed member turns a download into a repair. Prefer
+    // individual files over a full ZIP, but keep the publisher fallback
+    // for missing members that have no exact torrent coverage.
+    let covered: HashMap<_, _> = torrents.iter().map(|e| (&e.path, e)).collect();
+    let publisher: HashSet<_> = scope.available.iter().map(|e| &e.path).collect();
+    let replacing: HashSet<_> = plan.replacements().iter().map(|e| &e.path).collect();
+    let files: Vec<_> = plan
+        .additions()
+        .iter()
+        .filter(|f| {
+            let repair = plan.has_match(&f.component)
+                && covered
+                    .get(&f.path)
+                    .is_some_and(|t| t.size == f.size && t.sha256 == f.sha256 && t.kind == f.kind);
+            publisher.contains(&f.path) && !replacing.contains(&f.path) && !repair
+        })
+        .cloned()
+        .collect();
+    batches(scope, &files)
+}
+
+// Keep the optional live publisher tests isolated from all peer traffic.
+#[cfg(test)]
 pub fn preview(
     bundle: Bundle,
     root: &Path,
@@ -330,74 +396,110 @@ pub fn preview(
     activation: &crate::pack_change::Activation,
     control: &Control<'_>,
 ) -> Result<Preview> {
-    bundle.recheck(control)?;
-    let inventory = bundle.inventory()?;
-    let scope = scope(&inventory, selection)?;
-    let plan = torrent::preview(
-        root,
-        staging,
-        &scope.selected,
-        &scope.available,
-        control,
-        crate::review::repair_config(crate::review::config_path(), false)?.as_deref(),
-    )?;
-    let batches = batches(&scope, plan.additions())?;
-    let downloads = summary(&inventory, &batches)?;
-    let download_bytes = batches
-        .iter()
-        .try_fold(0u64, |total, batch| total.checked_add(batch.size()))
-        .context("Pack download size overflow")?;
-    let base = stage_base(&plan)?;
-    let titanium = if activation.pending() && !plan.additions().is_empty() {
-        Some(activation.preview(root, Some(&bundle), plan.additions(), control)?)
-    } else {
-        None
-    };
-    let (budgets, space_error) = match plan.space_error() {
-        Some(message) => (vec![], Some(message.to_owned())),
-        None => match budget(
-            &plan,
-            &base,
-            &batches,
-            0,
-            titanium.as_ref().and_then(|p| p.budget.as_ref()),
-        ) {
-            Ok(volumes) => (volumes, None),
-            Err(error) => (vec![], Some(format!("{error:#}"))),
-        },
-    };
-    let unresolved = plan
-        .unresolved()
-        .iter()
-        .map(|s| {
-            s.replace(
-                "no matching torrent file",
-                "no unique verified HTTPS source for this pack",
-            )
-            .replace("excluded from torrent repair", "excluded from HTTPS repair")
-        })
-        .collect();
-    let settings = if batches.is_empty() {
-        Settings::default()
-    } else {
-        transfers::load(&eq_install::transfer_settings_path()?)?
-    };
-    Ok(Preview {
-        plan,
-        titanium,
-        downloads,
-        bundle,
-        batches,
-        download_bytes,
-        settings,
-        base,
-        budgets,
-        space_error,
-        unresolved,
-    })
+    let scope = scope(&bundle.inventory()?, selection)?;
+    let mut selected = scope.selected;
+    selected.files = scope.available;
+    let preview = combined_preview(bundle, root, staging, &selected, activation, control, false)?;
+    ensure!(
+        preview.torrent_files.is_empty(),
+        "Expected only publisher files"
+    );
+    Ok(preview)
 }
 
 impl Preview {
+    #[cfg(test)]
+    pub(super) fn torrent_only(
+        bundle: Bundle,
+        release: &eq_torrent::layers::Release,
+        root: &Path,
+        plan: torrent::Plan,
+        control: &Control<'_>,
+    ) -> Result<Self> {
+        Self::new(
+            bundle,
+            release,
+            root,
+            plan,
+            None,
+            &Default::default(),
+            control,
+        )
+    }
+
+    fn new(
+        bundle: Bundle,
+        release: &eq_torrent::layers::Release,
+        root: &Path,
+        plan: torrent::Plan,
+        publisher: Option<(Scope, crate::Catalog)>,
+        activation: &crate::pack_change::Activation,
+        control: &Control<'_>,
+    ) -> Result<Self> {
+        let (batches, downloads) = if let Some((scope, inventory)) = publisher {
+            let batches = publisher_batches(&scope, &plan, release.catalog().available())?;
+            let downloads = summary(&inventory, &batches)?;
+            (batches, downloads)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let publisher: HashSet<_> = batches
+            .iter()
+            .flat_map(Batch::entries)
+            .map(|e| &e.path)
+            .collect();
+        let torrent_files: Vec<_> = plan
+            .additions()
+            .iter()
+            .filter(|e| !publisher.contains(&e.path))
+            .cloned()
+            .collect();
+        let torrent_downloads = bundle.summary(release, &torrent_files)?;
+        let download_bytes = downloads
+            .iter()
+            .chain(&torrent_downloads)
+            .try_fold(0u64, |total, (_, size)| total.checked_add(*size))
+            .context("Download size overflow")?;
+        let base = stage_base(&plan)?;
+        let titanium = if activation.pending() {
+            Some(activation.preview_changes(root, Some(&bundle), &plan, control)?)
+        } else {
+            None
+        };
+        let (budgets, space_error) = match plan.space_error() {
+            Some(message) => (vec![], Some(message.to_owned())),
+            None => match budget(
+                &plan,
+                &base,
+                &batches,
+                0,
+                titanium.as_ref().and_then(|p| p.budget.as_ref()),
+            ) {
+                Ok(volumes) => (volumes, None),
+                Err(error) => (vec![], Some(format!("{error:#}"))),
+            },
+        };
+        let settings = if plan.additions().is_empty() {
+            Settings::default()
+        } else {
+            transfers::load(&eq_install::transfer_settings_path()?)?
+        };
+        Ok(Preview {
+            plan,
+            titanium,
+            downloads,
+            torrent_downloads,
+            torrent_files,
+            peer: crate::torrents::lan_peer(option_env!("EQ_REPAIR_LAN_PEER"))?,
+            bundle,
+            batches,
+            download_bytes,
+            settings,
+            base,
+            budgets,
+            space_error,
+        })
+    }
     pub fn download_bytes(&self) -> u64 {
         self.download_bytes
     }
@@ -409,7 +511,7 @@ impl Preview {
         self.space_error.as_deref()
     }
     pub fn unresolved(&self) -> &[String] {
-        &self.unresolved
+        self.plan.unresolved()
     }
 
     pub fn apply(
@@ -423,28 +525,115 @@ impl Preview {
         if let Some(message) = self.space_error() {
             anyhow::bail!("{message}")
         }
-        if self.batches.is_empty() {
-            return Ok(0);
+        if self.plan.additions().is_empty() {
+            return self
+                .titanium
+                .as_ref()
+                .map_or(Ok(0), |plan| plan.apply(root, control, status));
         }
-        let inventory = self.bundle.inventory()?;
+        let inventory = if self.batches.is_empty() {
+            None
+        } else {
+            let inventory = self.bundle.inventory()?;
+            ensure!(
+                self.downloads == summary(&inventory, &self.batches)?,
+                "Reviewed pack list changed"
+            );
+            Some(inventory)
+        };
         let extra = self.titanium.as_ref().and_then(|p| p.budget.as_ref());
-        ensure!(
-            self.plan.replacements().is_empty()
-                && self.downloads == summary(&inventory, &self.batches)?,
-            "Reviewed pack list changed"
-        );
         self.plan.recheck()?;
         budget(&self.plan, &self.base, &self.batches, 0, extra)?;
-        let stage = self.plan.create_stage()?;
+
+        let finish = |stage: &Path| {
+            if let Some(inventory) = &inventory {
+                self.stage_publishers(stage, inventory, control, status)?;
+            }
+            status(crate::job::Phase::Verifying);
+            Ok(())
+        };
+        // Keep the private directory alive until the entire verified selection
+        // has been committed by one repair journal.
+        let install = |verified: &repair::Plan| {
+            self.bundle.recheck(control)?;
+            status(crate::job::Phase::Installing("game files".into()));
+            repair::apply(verified, control)
+        };
+        let downloaded = if self.torrent_files.is_empty() {
+            let stage = self.plan.create_stage()?;
+            finish(stage.path())?;
+            install(&torrent::staged(&self.plan, stage.path(), control)?)?
+        } else {
+            let quiet = Control {
+                cancel: control.cancel,
+                progress: &|_, _| {},
+            };
+            let release = self.bundle.release(&quiet)?;
+            ensure!(
+                self.torrent_downloads == self.bundle.summary(&release, &self.torrent_files)?,
+                "Reviewed torrent list changed"
+            );
+            // A saved HTTP limit can exceed the torrent engine's 32-bit byte rate.
+            let mut settings = self.settings;
+            settings.max_download_mb_per_sec =
+                settings.max_download_mb_per_sec.min(u32::MAX / 1_000_000);
+            let data = self.bundle.source().selected(
+                release.catalog(),
+                &self.torrent_files,
+                settings,
+                &quiet,
+            )?;
+            self.bundle.recheck(&quiet)?;
+            status(crate::job::Phase::Downloading(
+                "files via BitTorrent".into(),
+            ));
+            let total = usize::try_from(self.download_bytes)?;
+            let transfer = Control {
+                cancel: control.cancel,
+                progress: &|n, _| (control.progress)(n, total),
+            };
+            let verified = release.prepare_public_with(
+                &self.plan,
+                &self.torrent_files,
+                settings,
+                &transfer,
+                |layer| {
+                    Ok(eq_torrent::layers::Source {
+                        metainfo: data.get(layer.id()).context("Missing torrent")?,
+                        peers: self.peer.as_slice(),
+                    })
+                },
+                finish,
+            )?;
+            install(verified.plan())?
+        };
+        if let Some(plan) = &self.titanium {
+            self.bundle.recheck(control)?;
+            let installed = plan
+                .apply(root, control, status)
+                .context("Files installed. Review the remaining Titanium changes before playing")?;
+            return Ok(downloaded + installed);
+        }
+        Ok(downloaded)
+    }
+
+    fn stage_publishers(
+        &self,
+        stage: &Path,
+        inventory: &crate::Catalog,
+        control: &Control<'_>,
+        status: &dyn Fn(crate::job::Phase),
+    ) -> Result<()> {
+        let extra = self.titanium.as_ref().and_then(|p| p.budget.as_ref());
         let mut remaining: HashSet<_> = self
-            .plan
-            .additions()
+            .batches
             .iter()
+            .flat_map(Batch::entries)
             .map(|f| f.path.as_str())
             .collect();
-        let mut staged = 0u64;
+        let mut staged = self.torrent_files.iter().map(|e| e.size).sum::<u64>();
         let total = usize::try_from(self.download_bytes())?;
-        let mut downloaded = 0usize;
+        let mut downloaded = usize::try_from(staged)?;
         for (i, batch) in self.batches.iter().enumerate() {
             ensure!(!control.cancel.load(Ordering::Relaxed), "cancelled");
             self.bundle.recheck(control)?;
@@ -461,7 +650,7 @@ impl Preview {
                 cancel: control.cancel,
                 progress: &|n, _| (control.progress)(downloaded + n, total),
             };
-            batch.stage(stage.path(), self.settings, &transfer)?;
+            batch.stage(stage, self.settings, &transfer)?;
             downloaded += usize::try_from(batch.size())?;
             for file in batch.entries() {
                 ensure!(remaining.remove(file.path.as_str()), "Unapproved pack file");
@@ -471,19 +660,7 @@ impl Preview {
             }
         }
         ensure!(remaining.is_empty(), "Incomplete pack download");
-        status(crate::job::Phase::Verifying);
-        let verified = torrent::staged(&self.plan, stage.path(), control)?;
-        self.bundle.recheck(control)?;
-        status(crate::job::Phase::Installing("pack files".into()));
-        let downloaded = repair::apply(&verified, control)?;
-        if let Some(plan) = &self.titanium {
-            self.bundle.recheck(control)?;
-            let installed = plan.apply(root, control, status).context(
-                "Packs downloaded. Review the remaining Titanium changes before playing",
-            )?;
-            return Ok(downloaded + installed);
-        }
-        Ok(downloaded)
+        Ok(())
     }
 }
 
@@ -635,7 +812,7 @@ mod tests {
             }));
         catalog = crate::Catalog::load(serde_json::to_vec(&manifest)?, catalog.name)?;
         catalog.extras = ["luclin", "maps"].into_iter().map(String::from).collect();
-        assert!(scope(&catalog, &catalog.selection()?).is_err());
+        assert!(scope(&catalog, &catalog.selection()?)?.available.is_empty());
         catalog
             .extras
             .extend(["skin-rustle", "skin-duxaui"].into_iter().map(String::from));
@@ -688,6 +865,84 @@ mod tests {
             }
             assert!(scope(&catalog, &bad).is_err(), "{change}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn one_review_routes_new_packs_and_repairs_without_duplicate_files() -> Result<()> {
+        // Both transports offer demo.xml. Only the publisher has second.xml.
+        // The bundled catalog deliberately omits metainfo so applying a mixed
+        // plan fails before either transfer or any installation write.
+        const INDEX: &[u8] = br#"{"schema":1,"layers":[{"id":"base","version":"1","torrent":"base.torrent","sha256":"1111111111111111111111111111111111111111111111111111111111111111","infohash":"1111111111111111111111111111111111111111","files":[{"path":"classic.dat","component":"classic","kind":"required","size":11,"sha256":"518e652f2e96cb49796457ebc8cfdc9e4f1fff2790162684c6d53465498dc1cd"}]},{"id":"skin","version":"1","torrent":"skin.torrent","sha256":"2222222222222222222222222222222222222222222222222222222222222222","infohash":"2222222222222222222222222222222222222222","files":[{"path":"uifiles/demo-rustle/demo.xml","component":"skin-rustle","kind":"skin","size":28,"sha256":"e93d834bb67d073d2c0a9586e4ac829749fd0c665b46faf0d1831ef9e7b1cb26"}]}]}"#;
+        let mut doc: Value = serde_json::from_slice(&fixture(false)?.bytes)?;
+        let second = "uifiles/demo-rustle/second.xml";
+        doc["files"].as_array_mut().unwrap().push(json!({
+            "path":second, "component":"skin-rustle", "kind":"skin", "size":7,
+            "sha256":"4d4c7eee2e28d03cb2dbf3df639c3290ade66e18755e83caade2d8f37bd8c044"
+        }));
+        static MANIFEST: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+        let bytes = serde_json::to_vec(&doc)?;
+        let bundle = Bundle::Builtin {
+            manifest: MANIFEST.get_or_init(|| bytes),
+            pin: "08b4c8ce10e3fc1bc795ef300f0c2ba59deb11888d8b787b7ad2445da45c1091",
+            files: &[("catalog.json", INDEX)],
+        };
+        let mut inventory = bundle.inventory()?;
+        inventory.extras.insert("skin-rustle".to_owned());
+        let selection = inventory.repair_selection()?;
+        let dir = tempfile::tempdir()?;
+        let game = dir.path().join("game");
+        let stage = dir.path().join("stage");
+        std::fs::create_dir(&game)?;
+        let ctl = Control {
+            cancel: &false.into(),
+            progress: &|_, _| {},
+        };
+        let check = || {
+            combined_preview(
+                bundle.clone(),
+                &game,
+                &stage,
+                &selection,
+                &Default::default(),
+                &ctl,
+                false,
+            )
+        };
+        let fresh = check()?;
+        assert_eq!(fresh.plan.additions().len(), 3);
+        assert_eq!(fresh.downloads.len(), 1);
+        assert_eq!(fresh.batches[0].entries().len(), 2);
+        assert_eq!(fresh.torrent_files.len(), 1);
+        assert_eq!(fresh.torrent_files[0].path, "classic.dat");
+        assert_eq!(fresh.download_bytes(), 123 + 11);
+        assert!(fresh.budgets().len() == 1 && fresh.space_error().is_none());
+        let err = fresh.apply(&game, &ctl, &|_| {}).unwrap_err();
+        assert!(
+            err.to_string().contains("Missing bundled metadata"),
+            "{err:#}"
+        );
+        assert!(!stage.exists());
+        assert_eq!(game.read_dir()?.count(), 0);
+
+        std::fs::write(game.join("classic.dat"), b"classic.dat")?;
+        let only_pack = check()?;
+        assert!(only_pack.torrent_files.is_empty());
+        assert_eq!(only_pack.download_bytes(), 123);
+        std::fs::create_dir_all(game.join("uifiles/demo-rustle"))?;
+        std::fs::write(game.join(second), b"present")?;
+        let repair = check()?;
+        assert!(repair.downloads.is_empty());
+        assert_eq!(repair.torrent_files.len(), 1);
+        assert_eq!(repair.torrent_files[0].path, "uifiles/demo-rustle/demo.xml");
+        assert_eq!(repair.download_bytes(), 28);
+        assert!(!repair.budgets().is_empty());
+
+        std::fs::write(game.join(second), b"my edit")?;
+        let modified = check()?;
+        assert_eq!(modified.plan.kept_modified(), &[second.to_owned()]);
+        assert_eq!(modified.download_bytes(), 123);
+        assert!(modified.torrent_files.is_empty());
         Ok(())
     }
 

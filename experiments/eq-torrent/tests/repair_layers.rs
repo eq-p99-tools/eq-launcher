@@ -180,6 +180,96 @@ fn two_layers_from_release_to_verified_install() -> Result<()> {
     let luclin = fs::read(release.join(groups[1].layer.torrent()))?;
     let listen = || TcpListener::bind((Ipv4Addr::LOCALHOST, 0));
 
+    // The catalog includes core.dat, but this installation already has it.
+    // No metainfo or peer access is allowed for an altered review subset.
+    let mut altered = groups[0].files.clone();
+    altered[0].component = "other".into();
+    for invalid in [
+        vec![],
+        altered,
+        vec![groups[0].files[0].clone(); 2],
+        selected.files.clone(),
+    ] {
+        assert!(
+            publisher
+                .prepare_public_with(
+                    &plan,
+                    &invalid,
+                    settings,
+                    &control,
+                    |_| unreachable!(),
+                    |_| unreachable!(),
+                )
+                .is_err()
+        );
+    }
+    assert!(!scratch.exists());
+
+    // One approved stage combines a loopback layer with a second source.
+    // A missing or same-size corrupt file prevents applying either source.
+    let mixed_target = temp.path().join("mixed");
+    let mixed_scratch = temp.path().join("mixed-scratch");
+    fs::create_dir(&mixed_target)?;
+    fs::write(mixed_target.join("core.dat"), "core.dat")?;
+    for supplied in [None, Some("broken.dat"), Some("luclin.dat")] {
+        let mixed = torrent::preview(
+            &mixed_target,
+            &mixed_scratch,
+            &selected,
+            catalog.available(),
+            &control,
+            None,
+        )?;
+        let listener = listen()?;
+        let peers = [listener.local_addr()?];
+        let bytes = std::cell::Cell::new(0);
+        let progress = Control {
+            cancel: &cancel,
+            progress: &|done, total| {
+                assert_eq!(total, 11);
+                bytes.set(done);
+            },
+        };
+        let result = thread::scope(|scope| -> Result<Verified> {
+            let seed =
+                scope.spawn(|| serve(listener, groups[0].layer.infohash(), b"classic.datcore.dat"));
+            let result = publisher.prepare_with(
+                &mixed,
+                &groups[0].files,
+                settings,
+                &progress,
+                |layer| {
+                    assert_eq!(layer.id(), "base");
+                    Ok(Source {
+                        metainfo: &base,
+                        peers: &peers,
+                    })
+                },
+                |stage| {
+                    assert_eq!(bytes.get(), 11);
+                    assert_eq!(fs::read(stage.join("classic.dat"))?, b"classic.dat");
+                    assert_eq!(fs::read_dir(stage)?.count(), 1);
+                    fs::write(stage.join("shared.dat"), "shared.dat")?;
+                    if let Some(data) = supplied {
+                        fs::write(stage.join("luclin.dat"), data)?;
+                    }
+                    Ok(())
+                },
+            );
+            seed.join().unwrap()?;
+            result
+        });
+        assert_eq!(fs::read_dir(&mixed_target)?.count(), 1);
+        if supplied == Some("luclin.dat") {
+            let verified = result?;
+            assert_eq!(verified.plan().additions(), mixed.additions());
+            assert_eq!(repair::apply(verified.plan(), &control)?, 3);
+        } else {
+            assert!(result.is_err());
+        }
+        assert!(fs::read_dir(&mixed_scratch)?.next().is_none());
+    }
+
     // Even a bad second layer must prevent the first connection and any staging.
     let unused = listen()?;
     let peers = [unused.local_addr()?];

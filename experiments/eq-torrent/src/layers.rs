@@ -5,7 +5,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use eq_install::{
-    Control,
+    Control, Entry,
     repair::{
         self,
         torrent::{
@@ -16,7 +16,7 @@ use eq_install::{
     transfers::Settings,
 };
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, fmt::Write, net::SocketAddr};
+use std::{collections::HashMap, fmt::Write, net::SocketAddr, path::Path};
 
 mod resume;
 
@@ -88,6 +88,28 @@ impl Verified {
     pub fn plan(&self) -> &repair::Plan {
         &self.plan
     }
+
+    fn finish(
+        approved: &torrent::Plan,
+        stage: tempfile::TempDir,
+        control: &Control<'_>,
+        finish_stage: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<Self> {
+        active(control.cancel)?;
+        finish_stage(stage.path())?;
+        // Check the complete reviewed set together. Donor verification reports
+        // file counts, which must not be mixed with download bytes.
+        let verify = Control {
+            cancel: control.cancel,
+            progress: &|_, _| {},
+        };
+        let plan = torrent::staged(approved, stage.path(), &verify)?;
+        active(control.cancel)?;
+        Ok(Self {
+            plan,
+            _stage: stage,
+        })
+    }
 }
 
 impl Release {
@@ -148,7 +170,35 @@ impl Release {
         control: &Control<'_>,
         source: impl FnMut(&Layer) -> Result<Source<'a>>,
     ) -> Result<Verified> {
-        self.prepare_with(Visibility::Private, approved, settings, control, source)
+        self.prepare_with(
+            approved,
+            approved.additions(),
+            settings,
+            control,
+            source,
+            |_| Ok(()),
+        )
+    }
+
+    /// Loopback-only version of [Self::prepare_public_with].
+    pub fn prepare_with<'a>(
+        &self,
+        approved: &torrent::Plan,
+        torrent_files: &[Entry],
+        settings: Settings,
+        control: &Control<'_>,
+        source: impl FnMut(&Layer) -> Result<Source<'a>>,
+        finish_stage: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<Verified> {
+        let stage = self.stage(
+            Visibility::Private,
+            approved,
+            torrent_files,
+            settings,
+            control,
+            source,
+        )?;
+        Verified::finish(approved, stage, control, finish_stage)
     }
 
     /// Download approved missing files from a public release. Obtain explicit
@@ -162,17 +212,48 @@ impl Release {
         control: &Control<'_>,
         source: impl FnMut(&Layer) -> Result<Source<'a>>,
     ) -> Result<Verified> {
-        self.prepare_with(Visibility::Public, approved, settings, control, source)
+        self.prepare_public_with(
+            approved,
+            approved.additions(),
+            settings,
+            control,
+            source,
+            |_| Ok(()),
+        )
     }
 
-    fn prepare_with<'a>(
+    /// As [Self::prepare_public], but count and transfer only the approved
+    /// torrent subset. After transfer, the caller stages the remaining files
+    /// in the same private folder. No partial result can be applied.
+    pub fn prepare_public_with<'a>(
+        &self,
+        approved: &torrent::Plan,
+        torrent_files: &[Entry],
+        settings: Settings,
+        control: &Control<'_>,
+        source: impl FnMut(&Layer) -> Result<Source<'a>>,
+        finish_stage: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<Verified> {
+        let stage = self.stage(
+            Visibility::Public,
+            approved,
+            torrent_files,
+            settings,
+            control,
+            source,
+        )?;
+        Verified::finish(approved, stage, control, finish_stage)
+    }
+
+    fn stage<'a>(
         &self,
         visibility: Visibility,
         approved: &torrent::Plan,
+        torrent_files: &[Entry],
         settings: Settings,
         control: &Control<'_>,
         mut source: impl FnMut(&Layer) -> Result<Source<'a>>,
-    ) -> Result<Verified> {
+    ) -> Result<tempfile::TempDir> {
         active(control.cancel)?;
         settings.validate()?;
         let limits = Limits {
@@ -180,7 +261,24 @@ impl Release {
             max_download_mb_per_sec: settings.max_download_mb_per_sec,
         };
         options(limits)?;
-        let total = usize::try_from(approved.bytes())?;
+        // A catalog entry alone never authorizes a download. Validate the
+        // subset before resolving any layer, creating a stage or opening peers.
+        ensure!(!torrent_files.is_empty(), "No torrent files selected");
+        let mut reviewed: HashMap<_, _> = approved
+            .additions()
+            .iter()
+            .map(|entry| (entry.path.as_str(), entry))
+            .collect();
+        let mut total = 0usize;
+        for entry in torrent_files {
+            ensure!(
+                reviewed.remove(entry.path.as_str()) == Some(entry),
+                "Duplicate or unapproved torrent file"
+            );
+            total = total
+                .checked_add(usize::try_from(entry.size)?)
+                .context("Torrent size overflow")?;
+        }
         let mut ready = Vec::new();
         let complete: HashMap<_, _> = self
             .0
@@ -188,7 +286,7 @@ impl Release {
             .into_iter()
             .map(|group| (group.layer.id(), group))
             .collect();
-        for group in self.0.group(approved.additions())? {
+        for group in self.0.group(torrent_files)? {
             active(control.cancel)?;
             let input = source(group.layer)?;
             active(control.cancel)?;
@@ -221,6 +319,7 @@ impl Release {
         check_stage(stage.path())?;
         let cache = resume::Cache::open(approved.staging_parent())?;
         let mut offset = 0;
+        // Reserve space for the other sources until their staging turn.
         let mut remaining = approved
             .additions()
             .iter()
@@ -247,18 +346,7 @@ impl Release {
                 remaining.remove(file.path.as_str());
             }
         }
-        cache.finish(approved.additions(), stage.path(), control)?;
-        // Donor verification reports file counts. Do not mix those with
-        // download bytes or permit the caller to apply a partial selection.
-        let verify = Control {
-            cancel: control.cancel,
-            progress: &|_, _| {},
-        };
-        let plan = torrent::staged(approved, stage.path(), &verify)?;
-        active(control.cancel)?;
-        Ok(Verified {
-            plan,
-            _stage: stage,
-        })
+        cache.finish(torrent_files, stage.path(), control)?;
+        Ok(stage)
     }
 }

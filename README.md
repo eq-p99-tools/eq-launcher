@@ -296,22 +296,21 @@ NinjaLooter lives in `NinjaLooter/NinjaLooter.exe` on Windows or
    or leave them for later. **Back to Files & packs** or Escape returns to
    your selection. **View last scan** reopens the results while they are
    available. Run **Verify files** again after changing your selection.
-4. Choose **Preview repair** from the results or **Files & packs**. This
-   checks for missing files and updates to selected pack files that match
-   a previously verified version. To review replacements for edited game
+4. Choose **Review changes** from the results or directly from **Files & packs**.
+   A separate scan is optional. Your selection covers new packs, missing game
+   files and updates to previously verified packs. To replace edited game
    data or graphics pack files, check **Include modified files** first.
    Repair preserves ignored changes and personal edits to maps and UI skins.
 5. Check the download size and free space. Expand **Files to install** to
    see exactly what will change. **Replace** marks files that will be backed
    up and replaced. **Modified files kept** lists local edits left alone.
    **Unavailable files** explains why some repairs cannot be made.
-   Each download shows its source beside the size. Repairs use BitTorrent
-   and new pack installs use HTTPS.
+   Each download shows its source beside the size. New packs use HTTPS
+   when available. Repairs use BitTorrent when available.
    The preview count on Scan results is an estimate.
-   The final **Repair** button shows how many files you can repair.
    **Cancel** or Escape closes the preview without writing.
-6. Close the game and choose **Repair** to start. The launcher looks for
-   peers, checks the downloads, installs the approved files and scans again.
+6. Close the game and choose **Apply changes** once. The launcher downloads
+   and verifies the entire list before installing the files and scanning again.
    Review any remaining differences. After an interruption, **Try again**
    opens a fresh preview. Files already added stay in place. The launcher
    checks cached files against the newly approved list and downloads
@@ -384,11 +383,11 @@ writers. Space checks cannot reserve a drive against other programs. A crash can
 ## Installing maps and graphics
 
 Open **More → Files & packs** on Play. The choices follow your selected
-game client. Choose packs and select **Install packs** to preview downloads
-and any changes to Titanium files. Review free space and expand **Files to
-install** to see the paths. Close the game and choose **Install** once to
-approve the whole plan. The launcher downloads new packs over HTTPS and
-checks the files before installing them. If installation stops after files
+game client. Select your expansions, maps, UI skins and graphics together.
+Choose **Review changes** to see the downloads, any repairs and changes to
+Titanium files. Review free space and expand **Files to install** to see
+the paths. Close the game and choose **Apply changes** once to approve
+the whole plan. If installation stops after files
 have changed, choose **Verify files** before reviewing the remaining changes.
 Packs include add-ons only. You still need the game to play.
 
@@ -411,14 +410,13 @@ started separately. The launcher passes no pack arguments.
 
 Choose one map set and one graphics set in **Files & packs**. On the
 preview, expand the lists under **Titanium files** to see what will be
-copied into your game folder. **Install** covers both the downloads and
+copied into your game folder. **Apply changes** covers both the downloads and
 the switch. The launcher checks the stock and P99 inventories, preserves
 server-specific replacements and saves the originals first.
 
-To switch back, select **Stock maps** or **Original graphics**. For a
-restore alone, choose **Restore originals**, review the list and confirm
-with **Restore originals**. If you also select a new pack, the combined
-plan uses **Install packs** and **Install**.
+To switch back, select **Stock maps** or **Original graphics**. Choose
+**Review changes**, then **Apply changes**. The launcher uses your
+saved originals even if you also select a new pack.
 
 Keep the downloaded packs and the `.eq-launcher-maps` and
 `.eq-launcher-graphics` backup directories to switch back offline.

@@ -3,15 +3,12 @@
 use crate::Catalog;
 use anyhow::{Context, Result, ensure};
 use eq_install::{
-    Control, Selection,
-    repair::{
-        self,
-        torrent::{self, remote::Source},
-    },
-    transfers::{self, Settings},
+    Control, Entry, Selection,
+    repair::torrent::{self, remote::Source},
+    transfers::Settings,
     trust::data,
 };
-use eq_torrent::layers::{self, Release};
+use eq_torrent::layers::Release;
 use std::{net::SocketAddr, path::Path, sync::Arc};
 
 pub const NAME: &str = "Zones & packs";
@@ -30,7 +27,7 @@ pub enum Bundle {
 // A private test build can reach its seed even when the router cannot
 // reflect connections back to the seed's external address. Never accept
 // LAN addresses supplied by downloaded metadata or the project tracker.
-fn lan_peer(value: Option<&str>) -> Result<Option<SocketAddr>> {
+pub(super) fn lan_peer(value: Option<&str>) -> Result<Option<SocketAddr>> {
     let Some(value) = value else { return Ok(None) };
     let addr: std::net::SocketAddrV4 = value.parse().context("Invalid LAN peer")?;
     ensure!(
@@ -38,16 +35,6 @@ fn lan_peer(value: Option<&str>) -> Result<Option<SocketAddr>> {
         "Expected a private IPv4 peer and port"
     );
     Ok(Some(addr.into()))
-}
-
-#[derive(Debug)]
-pub struct Preview {
-    pub plan: torrent::Plan,
-    pub layers: usize,
-    pub downloads: Vec<(String, u64)>,
-    pub settings: Settings,
-    pub peer: Option<SocketAddr>,
-    bundle: Bundle,
 }
 
 impl Bundle {
@@ -128,7 +115,7 @@ impl Bundle {
         Catalog::load(self.manifest().to_vec(), NAME.into())
     }
 
-    fn source(&self) -> Source {
+    pub(super) fn source(&self) -> Source {
         match self {
             Self::Builtin { files, .. } => Source::Bundled(files),
             Self::Signed(release) => release.source().clone(),
@@ -157,25 +144,29 @@ impl Bundle {
         }
     }
 
-    pub fn preview(
+    pub(super) fn plan(
         &self,
         root: &Path,
         staging: &Path,
         selected: &Selection,
         control: &Control<'_>,
         include_damaged: bool,
-    ) -> Result<Preview> {
+        publisher: &[Entry],
+    ) -> Result<(Release, torrent::Plan)> {
         let release = self.release(control)?;
         let catalog = release.catalog();
         let previous = match self {
             Self::Signed(data) => data.previous_packs(),
             Self::Builtin { .. } => vec![],
         };
-        let plan = torrent::preview_current(
+        let plan = torrent::preview_combined(
             root,
             staging,
             selected,
-            catalog.available(),
+            torrent::Sources {
+                torrents: catalog.available(),
+                publisher,
+            },
             control,
             crate::review::repair_config(
                 crate::review::config_path(),
@@ -191,7 +182,14 @@ impl Bundle {
                 include_damaged,
             },
         )?;
-        let groups = catalog.group(plan.additions())?;
+        Ok((release, plan))
+    }
+
+    pub(super) fn summary(&self, release: &Release, files: &[Entry]) -> Result<Vec<(String, u64)>> {
+        if files.is_empty() {
+            return Ok(Vec::new());
+        }
+        let groups = release.catalog().group(files)?;
         let labels = eq_install::manifest::component_labels(self.manifest())?;
         let downloads = groups
             .iter()
@@ -204,66 +202,27 @@ impl Bundle {
                 (label, group.files.iter().map(|file| file.size).sum())
             })
             .collect();
-        let mut settings = transfers::load(&eq_install::transfer_settings_path()?)?;
-        // A saved HTTP limit can exceed the engine's 32-bit byte rate.
-        settings.max_download_mb_per_sec =
-            settings.max_download_mb_per_sec.min(u32::MAX / 1_000_000);
-        Ok(Preview {
-            plan,
-            layers: groups.len(),
-            downloads,
-            settings,
-            peer: lan_peer(option_env!("EQ_REPAIR_LAN_PEER"))?,
-            bundle: self.clone(),
-        })
+        Ok(downloads)
     }
-}
 
-impl Preview {
     #[cfg(test)]
-    pub fn apply(&self, control: &Control<'_>) -> Result<usize> {
-        self.apply_with_status(control, &|_| {})
-    }
-
-    pub fn apply_with_status(
+    fn preview(
         &self,
+        root: &Path,
+        staging: &Path,
+        selected: &Selection,
         control: &Control<'_>,
-        status: &dyn Fn(crate::job::Phase),
-    ) -> Result<usize> {
-        let settings = self.settings;
-        let peers = self.peer.as_slice();
-        self.plan.recheck()?;
-        let quiet = Control {
-            cancel: control.cancel,
-            progress: &|_, _| {},
-        };
-        let release = self.bundle.release(&quiet)?;
-        let data = self.bundle.source().selected(
-            release.catalog(),
-            self.plan.additions(),
-            settings,
-            &quiet,
-        )?;
-        ensure!(data.len() == self.layers, "Layer selection changed");
-        self.bundle.recheck(&quiet)?;
-        let verified = release.prepare_public(&self.plan, settings, control, |layer| {
-            Ok(layers::Source {
-                metainfo: data.get(layer.id()).context("Missing torrent")?,
-                peers,
-            })
-        })?;
-        // A long transfer can outlive its signed authorization.
-        status(crate::job::Phase::Verifying);
-        self.bundle.recheck(&quiet)?;
-        status(crate::job::Phase::Installing("repaired files".into()));
-        repair::apply(verified.plan(), control)
+        include_damaged: bool,
+    ) -> Result<crate::https_packs::Preview> {
+        let (release, plan) = self.plan(root, staging, selected, control, include_damaged, &[])?;
+        crate::https_packs::Preview::torrent_only(self.clone(), &release, root, plan, control)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eq_install::{State, scan};
+    use eq_install::{State, scan, transfers};
     use std::sync::atomic::AtomicBool;
 
     #[test]
@@ -319,7 +278,7 @@ mod tests {
         app.enable_torrents(Some(bundle.clone()))?;
         app.set_inventory(dir.path());
         app.target = Some(dir.path().to_owned());
-        app.start(crate::Request::PreviewTorrent(bundle));
+        app.start(crate::Request::PreviewChanges(bundle));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while app.job.is_some() {
             ensure!(std::time::Instant::now() < deadline, "preview timed out");
@@ -327,27 +286,27 @@ mod tests {
             app.poll();
         }
         let preview = app
-            .ready_torrent()
+            .ready_changes()
             .with_context(|| format!("Preview failed {:?}", app.error))?;
-        assert_eq!(preview.downloads.len(), 1);
-        assert_eq!(preview.downloads[0].1, 11);
+        assert_eq!(preview.torrent_downloads.len(), 1);
+        assert_eq!(preview.torrent_downloads[0].1, 11);
         assert_eq!(preview.plan.additions().len(), 1);
         assert_eq!(preview.plan.unresolved().len(), 1);
         let control = Control {
             cancel: &AtomicBool::new(false),
             progress: &|_, _| {},
         };
-        let error = preview.apply(&control).unwrap_err();
+        let error = preview.apply(dir.path(), &control, &|_| {}).unwrap_err();
         assert!(error.to_string().contains("Missing bundled metadata"));
         app.answer_confirmation(true);
         assert!(app.job.is_none());
         app.request_confirmation();
         assert!(!app.confirming);
         app.answer_confirmation(false);
-        assert!(app.ready_torrent().is_some() && app.job.is_none());
+        assert!(app.ready_changes().is_some() && app.job.is_none());
         assert!(dir.path().read_dir()?.next().is_none());
         app.set_inventory(dir.path());
-        assert!(app.ready_torrent().is_none());
+        assert!(app.ready_changes().is_none());
         Ok(())
     }
 
@@ -588,7 +547,7 @@ mod tests {
         assert_eq!(safe.plan.additions(), std::slice::from_ref(missing));
         assert!(safe.plan.replacements().is_empty());
         let mut approved = preview(true)?;
-        assert_eq!(approved.layers, 1);
+        assert_eq!(approved.torrent_downloads.len(), 1);
         assert_eq!(approved.plan.additions(), selection.files);
         assert_eq!(approved.plan.replacements(), std::slice::from_ref(damaged));
         assert_eq!(approved.plan.backup_bytes(), damaged.size);
@@ -600,7 +559,7 @@ mod tests {
             approved.peer = lan_peer(Some(peer.to_str().context("Invalid peer address")?))?;
         }
         eprintln!("Repairing {} and {} via {id}", missing.path, damaged.path);
-        assert_eq!(approved.apply(&control)?, 2);
+        assert_eq!(approved.apply(&target, &control, &|_| {})?, 2);
         assert!(stage.read_dir()?.next().is_none());
         let after = scan::inspect(&target, &selection, &control)?;
         for file in &selection.files {
@@ -617,7 +576,7 @@ mod tests {
         );
         assert_eq!(std::fs::read(target.join("notes.txt"))?, b"personal notes");
         let again = preview(true)?;
-        assert!(again.downloads.is_empty() && again.plan.additions().is_empty());
+        assert!(again.torrent_downloads.is_empty() && again.plan.additions().is_empty());
         assert!(again.plan.replacements().is_empty() && again.plan.unresolved().is_empty());
         Ok(())
     }
@@ -666,17 +625,17 @@ mod tests {
             selection.files.sort_by(|a, b| a.path.cmp(&b.path));
         }
         let mut preview = bundle.preview(&target, &stage, &selection, &control, false)?;
-        assert_eq!(preview.layers, groups.len());
+        assert_eq!(preview.torrent_downloads.len(), groups.len());
         assert_eq!(preview.plan.additions().len(), selection.files.len());
         assert!(preview.plan.unresolved().is_empty() && !stage.exists());
         eprintln!(
             "Approved {} torrents, {} files, {} bytes",
-            preview.layers,
+            preview.torrent_downloads.len(),
             selection.files.len(),
             preview.plan.bytes()
         );
         preview.settings.max_download_mb_per_sec = 60;
-        let added = preview.apply(&control)?;
+        let added = preview.apply(&target, &control, &|_| {})?;
         assert_eq!(added, selection.files.len());
         assert!(stage.read_dir()?.next().is_none());
         let report = scan::inspect(&target, &selection, &control)?;
@@ -690,7 +649,7 @@ mod tests {
         );
         eprintln!(
             "Verified {added} installed files across {} layers",
-            preview.layers
+            preview.torrent_downloads.len()
         );
         let again = bundle.preview(&target, &stage, &selection, &control, false)?;
         assert!(again.plan.additions().is_empty() && again.plan.unresolved().is_empty());

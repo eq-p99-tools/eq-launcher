@@ -356,7 +356,7 @@ impl Review {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let count=standard + if *include_modified {changed} else {0};
-                let label=format!("Preview repair ({count})");
+                let label=format!("Review changes ({count})");
                 preview = primary(ui, &label, repair && count>0);
                 if changed > 0 && repair {
                     ui.checkbox(include_modified, "Include modified files")

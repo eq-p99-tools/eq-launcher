@@ -451,7 +451,7 @@ fn compact_home_and_setup_keep_actions_visible() -> Result<()> {
     assert_single_installation(&out, false);
     app.enable_torrents(Some(repair_bundle()))?;
     let out = frame(&mut app, DEFAULT_SIZE);
-    visible(&out, "Preview repair");
+    visible(&out, "Review changes");
     visible(&out, "Include modified files");
     assert_single_installation(&out, true);
     app.files = false;
@@ -557,34 +557,33 @@ fn scrolling_long_reviews_moves_only_the_file_list() {
 
 #[test]
 fn download_review_actions_stay_visible_after_shrinking() -> Result<()> {
-    for (packs, action) in [(true, "Install"), (false, "Repair")] {
-        let mut app = Launcher::new()?;
-        let ctx = egui::Context::default();
-        theme(&ctx);
-        // Keep the same scroll state. The summary fits at first, then pushes
-        // the actions below the fold without a fresh preview or focus change.
-        for size in [egui::vec2(1280., 960.), DEFAULT_SIZE] {
-            let frame = |app: &mut Launcher| {
-                let input = egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
-                    ..Default::default()
-                };
-                ctx.run_ui(input, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        ui.add_space(DEFAULT_SIZE.y + 60.);
-                        app.review_download(ui, packs);
-                    });
-                })
+    let action = "Apply changes";
+    let mut app = Launcher::new()?;
+    let ctx = egui::Context::default();
+    theme(&ctx);
+    // Keep the same scroll state. The summary fits at first, then pushes
+    // the actions below the fold without a fresh preview or focus change.
+    for size in [egui::vec2(1280., 960.), DEFAULT_SIZE] {
+        let frame = |app: &mut Launcher| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
             };
-            // Let egui finish the scroll and scrollbar layout after resizing.
-            for _ in 0..4 {
-                frame(&mut app).textures_delta.clear();
-            }
-            let mut out = frame(&mut app);
-            out.textures_delta.clear();
-            assert_button_visible(&out, size, "Cancel");
-            assert_button_visible(&out, size, action);
+            ctx.run_ui(input, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.add_space(DEFAULT_SIZE.y + 60.);
+                    app.review_download(ui);
+                });
+            })
+        };
+        // Let egui finish the scroll and scrollbar layout after resizing.
+        for _ in 0..4 {
+            frame(&mut app).textures_delta.clear();
         }
+        let mut out = frame(&mut app);
+        out.textures_delta.clear();
+        assert_button_visible(&out, size, "Cancel");
+        assert_button_visible(&out, size, action);
     }
     Ok(())
 }
@@ -628,9 +627,10 @@ fn assert_single_installation(out: &egui::FullOutput, bundle: bool) {
         })
         .collect::<Vec<_>>();
     assert_eq!(labels.iter().filter(|&&label| label == "Browse").count(), 1);
-    for action in ["Include modified files", "Preview repair", "Install packs"] {
+    for action in ["Include modified files", "Review changes"] {
         assert_eq!(labels.contains(&action), bundle, "{action}");
     }
+    assert!(!labels.contains(&"Install packs") && !labels.contains(&"Preview repair"));
     for label in labels {
         let label = label.to_ascii_lowercase();
         for forbidden in [
@@ -729,12 +729,12 @@ fn repair_review_shows_only_nonempty_file_groups() -> Result<()> {
     fs::write(temp.path().join("classic.dat"), "local edit")?;
     for include in [false, true] {
         app.include_damaged = include;
-        app.start(Request::PreviewTorrent(bundle.clone()));
-        let Outcome::Torrent(preview) = finish(&mut app) else {
+        app.start(Request::PreviewChanges(bundle.clone()));
+        let Outcome::Changes(preview) = finish(&mut app) else {
             panic!("expected a preview");
         };
         let ctx = egui::Context::default();
-        let mut out = ctx.run_ui(Default::default(), |ui| torrent_issues(ui, preview));
+        let mut out = ctx.run_ui(Default::default(), |ui| change_summary(ui, preview));
         out.textures_delta.clear();
         let shows = |label: &str| {
             out.shapes
@@ -759,8 +759,8 @@ fn graphics_approval_cannot_apply_downloads_and_a_new_scan_discards_the_preview(
     app.target = Some(target.to_owned());
     app.request_confirmation();
     assert!(!app.confirming);
-    app.start(Request::PreviewTorrent(bundle.clone()));
-    let Outcome::Torrent(preview) = finish(&mut app) else {
+    app.start(Request::PreviewChanges(bundle.clone()));
+    let Outcome::Changes(preview) = finish(&mut app) else {
         panic!("expected a preview");
     };
     let additions = preview.plan.additions().to_vec();
@@ -778,7 +778,7 @@ fn graphics_approval_cannot_apply_downloads_and_a_new_scan_discards_the_preview(
     assert!(!app.confirming);
     assert!(app.job.is_none());
     render(&mut app);
-    let Some(Outcome::Torrent(preview)) = &app.output else {
+    let Some(Outcome::Changes(preview)) = &app.output else {
         panic!("cancel should return to the preview");
     };
     assert_eq!(preview.plan.additions(), additions);
@@ -798,8 +798,8 @@ fn graphics_approval_cannot_apply_downloads_and_a_new_scan_discards_the_preview(
     assert_eq!(fs::read_dir(target)?.count(), 0);
 
     fs::write(target.join("classic.dat"), "classic.dat")?;
-    app.start(Request::PreviewTorrent(bundle));
-    let Outcome::Torrent(preview) = finish(&mut app) else {
+    app.start(Request::PreviewChanges(bundle));
+    let Outcome::Changes(preview) = finish(&mut app) else {
         panic!("expected preview")
     };
     assert!(preview.plan.additions().is_empty());
@@ -893,9 +893,9 @@ fn keyboard_verifies_and_previews_repairs_with_one_folder() -> Result<()> {
         assert_eq!(app.screen(), Screen::Results);
         let results = frame(&mut app, &ctx, None);
         let preview_label = if recovery {
-            "Preview repair (0)"
+            "Review changes (0)"
         } else {
-            "Preview repair (1)"
+            "Review changes (1)"
         };
         assert_button_visible(&results, DEFAULT_SIZE, preview_label);
         assert!(!results.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)
@@ -909,8 +909,8 @@ fn keyboard_verifies_and_previews_repairs_with_one_folder() -> Result<()> {
             activate(&mut app, "Include modified files", 0);
             assert!(app.include_damaged && app.review.is_some());
         }
-        activate(&mut app, "Preview repair (1)", 0);
-        let Outcome::Torrent(preview) = finish(&mut app) else {
+        activate(&mut app, "Review changes (1)", 0);
+        let Outcome::Changes(preview) = finish(&mut app) else {
             panic!()
         };
         assert_eq!(preview.plan.replacements().len(), usize::from(recovery));
@@ -925,7 +925,8 @@ fn keyboard_verifies_and_previews_repairs_with_one_folder() -> Result<()> {
             egui::Shape::Text(t) if t.galley.text() == name)
             })
         };
-        assert!(shows("Repair 1 file") && shows("Files to install (1)"));
+        assert!(shows("Apply changes") && shows("Files to install (1)"));
+        assert!(!shows("Review changes") && !shows("Verify files"));
         activate(&mut app, "Files to install (1)", 0);
         for _ in 0..5 {
             frame(&mut app, &ctx, None);
@@ -936,7 +937,7 @@ fn keyboard_verifies_and_previews_repairs_with_one_folder() -> Result<()> {
             && s.clip_rect.contains_rect(t.visual_bounding_rect())
         )));
         assert_button_visible(&expanded, DEFAULT_SIZE, "Cancel");
-        assert_button_visible(&expanded, DEFAULT_SIZE, "Repair 1 file");
+        assert_button_visible(&expanded, DEFAULT_SIZE, "Apply changes");
         assert_eq!(
             out.shapes.iter().any(|s| matches!(
                 &s.shape,
@@ -966,8 +967,8 @@ fn repair_summary_escapes_safely_and_requires_moving_focus_to_approve() -> Resul
     let bundle = repair_bundle();
     app.enable_torrents(Some(bundle.clone()))?;
     app.target = Some(target.to_owned());
-    app.start(Request::PreviewTorrent(bundle));
-    assert!(matches!(finish(&mut app), Outcome::Torrent(_)));
+    app.start(Request::PreviewChanges(bundle));
+    assert!(matches!(finish(&mut app), Outcome::Changes(_)));
     let ctx = egui::Context::default();
     let frame = |app: &mut Launcher, key: Option<egui::Key>| {
         let mut input = egui::RawInput::default();
@@ -986,12 +987,12 @@ fn repair_summary_escapes_safely_and_requires_moving_focus_to_approve() -> Resul
     };
     frame(&mut app, None);
     frame(&mut app, Some(Enter));
-    assert!(app.ready_torrent().is_some() && app.job.is_none());
+    assert!(app.ready_changes().is_some() && app.job.is_none());
     frame(&mut app, Some(Escape));
     assert!(app.output.is_none() && app.job.is_none());
     assert_eq!(fs::read_dir(target)?.count(), 0);
-    app.start(Request::PreviewTorrent(repair_bundle()));
-    assert!(matches!(finish(&mut app), Outcome::Torrent(_)));
+    app.start(Request::PreviewChanges(repair_bundle()));
+    assert!(matches!(finish(&mut app), Outcome::Changes(_)));
     for _ in 0..60 {
         frame(&mut app, None);
         let focused = ctx
@@ -999,7 +1000,7 @@ fn repair_summary_escapes_safely_and_requires_moving_focus_to_approve() -> Resul
             .and_then(|id| ctx.read_response(id));
         let out = ctx.run_ui(Default::default(), |ui| app.draw(ui));
         if focused.is_some_and(|r| out.shapes.iter().any(|s| matches!(&s.shape,
-            egui::Shape::Text(t) if t.galley.text() == "Repair 1 file" && r.rect.contains(t.visual_bounding_rect().center())))) {
+            egui::Shape::Text(t) if t.galley.text() == "Apply changes" && r.rect.contains(t.visual_bounding_rect().center())))) {
             frame(&mut app, Some(Enter));
             break;
         }

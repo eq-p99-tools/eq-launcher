@@ -318,6 +318,7 @@ fn protected(path: &str) -> bool {
 }
 
 enum Action {
+    Match,
     Add,
     Keep,
     // A readable local edit left alone because replacement was not requested.
@@ -455,7 +456,7 @@ fn target_candidate(
             return skip("installed file is unreadable, file preserved");
         };
         if actual.size == entry.size && actual.sha256 == entry.sha256 {
-            return (Action::Keep, None);
+            return (Action::Match, None);
         }
         let (state, reason) = if actual.size == entry.size {
             (
@@ -676,7 +677,7 @@ fn preview_impl(
                     plan.additions.push(entry.clone());
                 }
             }
-            Action::Keep => (),
+            Action::Keep | Action::Match => (),
             Action::Skip(why) if before.is_some() => plan.unresolved.push(format!(
                 "{}: original preserved, {}",
                 entry.path,

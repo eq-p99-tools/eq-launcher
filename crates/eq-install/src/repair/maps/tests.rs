@@ -46,7 +46,14 @@ fn fixture(root: &Path) -> Result<Vec<u8>> {
 }
 
 fn plan(root: &Path, bytes: &[u8], pack: Option<&str>) -> Result<Plan> {
-    review(root, bytes, pack, &[], &control(), Vec::new)
+    review(
+        root,
+        bytes,
+        pack,
+        Downloads::Missing(&[]),
+        &control(),
+        Vec::new,
+    )
 }
 
 #[test]
@@ -63,7 +70,16 @@ fn deferred_source_must_arrive_exactly_and_preserve_reviewed_original() -> Resul
     let cache = root.join(&source.path);
     let original = root.join("maps/QEYNOS.TXT");
     fs::remove_file(&cache)?;
-    let preview = |files: &[Entry]| review(root, &doc, Some("one"), files, &control(), Vec::new);
+    let preview = |files: &[Entry]| {
+        review(
+            root,
+            &doc,
+            Some("one"),
+            Downloads::Missing(files),
+            &control(),
+            Vec::new,
+        )
+    };
     assert!(preview(&[]).is_err());
     let mut wrong = source.clone();
     wrong.component = "two".into();
@@ -87,6 +103,55 @@ fn deferred_source_must_arrive_exactly_and_preserve_reviewed_original() -> Resul
     assert_eq!(fs::read(&original)?, b"map one");
     apply(&plan(root, &doc, None)?, &control())?;
     assert_eq!(fs::read(original)?, b"my map");
+    Ok(())
+}
+
+#[test]
+fn reviewed_map_cache_update_pins_the_previous_bytes_and_reserves_loose_maps() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("game");
+    let doc = fixture(&root)?;
+    let mut selected = manifest::resolve(&doc, "main", &["one".into()])?;
+    selected
+        .files
+        .retain(|entry| entry.path.ends_with("/qeynos.txt"));
+    let file = &selected.files[0];
+    let cache = root.join(&file.path);
+    fs::write(&cache, b"old map")?;
+    let mut old = file.clone();
+    old.sha256 = crate::hash_file(&cache, &control())?;
+    let repair = torrent::preview_current(
+        &root,
+        &temp.path().join("stage"),
+        &selected,
+        &selected.files,
+        &control(),
+        None,
+        torrent::UpdateOptions {
+            signed: None,
+            previous: &[old],
+            include_damaged: false,
+        },
+    )?;
+    assert_eq!(repair.replacements(), selected.files.as_slice());
+    let preview = |downloads| review(&root, &doc, Some("one"), downloads, &control(), Vec::new);
+    let mut loose = file.clone();
+    loose.path = "maps/qeynos.txt".into();
+    assert!(preview(Downloads::Missing(&selected.files)).is_err());
+    let reviewed = preview(Downloads::Reviewed(&repair))?;
+    assert!(recheck(&reviewed, &control()).is_err());
+    fs::write(&cache, b"changed")?;
+    assert!(preview(Downloads::Reviewed(&repair)).is_err());
+    fs::write(&cache, b"map one")?;
+    assert!(
+        preview(Downloads::Missing(&[loose]))
+            .unwrap_err()
+            .to_string()
+            .contains("overlaps")
+    );
+    recheck(&reviewed, &control())?;
+    assert_eq!(apply(&reviewed, &control())?, 3);
+    assert_eq!(fs::read(root.join("maps/QEYNOS.TXT"))?, b"map one");
     Ok(())
 }
 

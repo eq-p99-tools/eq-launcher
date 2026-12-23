@@ -673,10 +673,7 @@ impl Launcher {
                 return;
             }
         }
-        let selection = if matches!(
-            &request,
-            Request::PreviewPacks(_) | Request::PreviewTorrent(_)
-        ) {
+        let selection = if matches!(&request, Request::PreviewChanges(_)) {
             self.catalog.repair_selection()
         } else {
             self.catalog.inspection()
@@ -685,12 +682,9 @@ impl Launcher {
             Ok(selection) => {
                 if matches!(
                     &request,
-                    Request::ApplyPacks(_)
-                        | Request::ApplyGraphics(_)
-                        | Request::ApplySwitch(_)
-                        | Request::ApplyTorrent(_)
+                    Request::ApplyChanges(_) | Request::ApplyGraphics(_)
                 ) && (self.session.root() == target
-                    || matches!(&request, Request::ApplyTorrent(_) | Request::ApplyPacks(_)))
+                    || matches!(&request, Request::ApplyChanges(_)))
                     && let Some(sharing) = &mut self.sharing
                 {
                     sharing.refresh();
@@ -698,11 +692,7 @@ impl Launcher {
                 if self.preferences.is_some()
                     && matches!(
                         &request,
-                        Request::Scan
-                            | Request::ApplyTorrent(_)
-                            | Request::ApplyPacks(_)
-                            | Request::ApplySwitch(_)
-                            | Request::ApplyGraphics(_)
+                        Request::Scan | Request::ApplyChanges(_) | Request::ApplyGraphics(_)
                     )
                 {
                     self.versions = Some(versions::Check::start(
@@ -726,15 +716,15 @@ impl Launcher {
         }
     }
 
-    fn ready_packs(&self) -> Option<&https_packs::Preview> {
-        let Outcome::Packs(preview) = self.output.as_ref()? else {
+    fn ready_changes(&self) -> Option<&https_packs::Preview> {
+        let Outcome::Changes(preview) = self.output.as_ref()? else {
             return None;
         };
         (self.target.is_some()
             && self.bundle.is_some()
             && self.job.is_none()
             && self.error.is_none()
-            && !preview.plan.additions().is_empty()
+            && preview.has_changes()
             && !preview.budgets().is_empty()
             && preview.space_error().is_none())
         .then_some(preview)
@@ -774,22 +764,6 @@ impl Launcher {
         .then_some(plan)
     }
 
-    fn ready_torrent(&self) -> Option<&torrents::Preview> {
-        let Outcome::Torrent(preview) = self.output.as_ref()? else {
-            return None;
-        };
-        let plan = &preview.plan;
-        (self.target.is_some()
-            && self.bundle.is_some()
-            && self.job.is_none()
-            && self.error.is_none()
-            && preview.layers > 0
-            && !plan.additions().is_empty()
-            && !plan.budgets().is_empty()
-            && plan.space_error().is_none())
-        .then_some(preview)
-    }
-
     fn request_confirmation(&mut self) {
         self.confirming = self.ready_graphics().is_some();
     }
@@ -805,40 +779,16 @@ impl Launcher {
         }
     }
 
-    fn review_download(&mut self, ui: &mut Ui, packs: bool) {
-        let (label, ready) = if packs {
-            ("Install".to_string(), self.ready_packs().is_some())
-        } else {
-            let preview = self.ready_torrent();
-            let label = preview.map_or_else(
-                || "Repair".to_string(),
-                |p| {
-                    let entries = p.plan.additions();
-                    if entries.len() == 1 && entries[0].kind == Kind::Map {
-                        "Repair 1 map".into()
-                    } else {
-                        format!("Repair {}", file_count(entries.len()))
-                    }
-                },
-            );
-            (label, preview.is_some())
-        };
-        let Some(approved) = download_actions(ui, &label, ready) else {
+    fn review_download(&mut self, ui: &mut Ui) {
+        let ready = self.ready_changes().is_some();
+        let Some(approved) = download_actions(ui, "Apply changes", ready) else {
             return;
         };
         if !approved {
             self.output = None;
             self.review = None;
-        } else if packs
-            && self.ready_packs().is_some()
-            && let Some(Outcome::Packs(plan)) = self.output.take()
-        {
-            self.start(Request::ApplyPacks(plan));
-        } else if !packs
-            && self.ready_torrent().is_some()
-            && let Some(Outcome::Torrent(preview)) = self.output.take()
-        {
-            self.start(Request::ApplyTorrent(preview));
+        } else if ready && let Some(Outcome::Changes(plan)) = self.output.take() {
+            self.start(Request::ApplyChanges(plan));
         }
     }
 
@@ -884,23 +834,12 @@ impl Launcher {
                     self.retry_repair = true;
                     let message = match job.phase() {
                         job::Phase::Checking => {
-                            "The repair finished, but the final check stopped. Verify files before playing."
+                            "Changes finished, but the final check stopped. Verify files before playing."
                         }
                         job::Phase::Installing(_) => {
-                            "Some files may have changed. Check the remaining repairs before playing."
+                            "Some files may have changed. Review the remaining changes before playing."
                         }
                         _ => "No game files changed. You can return to Play or try again.",
-                    };
-                    self.error = Some(format!("{message}\n{reason}"));
-                } else if job.installing_packs {
-                    let message = match job.phase() {
-                        job::Phase::Checking => {
-                            "Installation finished. Verify files to check the result."
-                        }
-                        job::Phase::Installing(_) => {
-                            "Some files may have changed. Verify files, then review the remaining changes."
-                        }
-                        _ => "No game files changed. Choose Install packs to try again.",
                     };
                     self.error = Some(format!("{message}\n{reason}"));
                 } else {
@@ -971,7 +910,7 @@ impl Launcher {
             }
             if !self.catalog.profiles.is_empty() {
                 ui.separator();
-                field(ui, "Torrent repair", |ui| {
+                field(ui, "Repairs", |ui| {
                     if self.bundle.is_none() {
                         ui.colored_label(MUTED, "File list unavailable. Retry to enable repairs.");
                     } else {
@@ -995,6 +934,9 @@ impl Launcher {
                 "Multiple packs match the same files. Choose which one to use.",
             );
         }
+        if matches!(&self.output, Some(Outcome::Changes(plan)) if plan.has_changes()) {
+            return;
+        }
         let original =
             self.catalog.single_graphics && self.catalog.options.iter().any(|item| item.graphics);
         if original {
@@ -1002,18 +944,18 @@ impl Launcher {
         }
         ui.horizontal_wrapped(|ui| {
             let ready = self.target.is_some() && self.catalog.conflict.is_none();
-            if primary(ui, "Verify files", ready) {
+            if let Some(bundle) = self.bundle.clone()
+                && primary(ui, "Review changes", ready)
+            {
+                self.start(Request::PreviewChanges(bundle));
+            }
+            if ui
+                .add_enabled(ready, egui::Button::new("Verify files"))
+                .on_hover_text("Check files without installing or changing anything.")
+                .clicked()
+            {
                 self.start(Request::Scan);
             }
-            let packs = self.catalog.name == torrents::NAME
-                && self.catalog.options.iter().any(|o| {
-                    self.catalog.extras.contains(&o.id)
-                        && !self
-                            .catalog
-                            .detected()
-                            .is_some_and(|d| d.projected.contains_key(&o.id))
-                        && o.publisher.as_ref().is_some_and(|p| p.downloadable())
-                });
             if self.review.is_some()
                 && self.output.is_some()
                 && ui.button("View last scan").clicked()
@@ -1027,44 +969,6 @@ impl Launcher {
                         self.session.manual_client(&root),
                         self.session.downloads,
                     ));
-                }
-            }
-            let activation = self.catalog.activation();
-            let switching = activation.pending();
-            if let Some(bundle) = &self.bundle {
-                let bundle = bundle.clone();
-                if ui
-                    .add_enabled(
-                        ready && (packs || switching),
-                        egui::Button::new(if activation.restoring() && !packs {
-                            "Restore originals"
-                        } else {
-                            "Install packs"
-                        })
-                        .min_size(egui::vec2(120., BUTTON_HEIGHT)),
-                    )
-                    .on_hover_text(
-                        "Review downloads and any changes to Titanium files before applying them.",
-                    )
-                    .on_disabled_hover_text("Select a pack with an HTTPS download.")
-                    .clicked()
-                {
-                    self.start(if packs {
-                        Request::PreviewPacks(bundle.clone())
-                    } else {
-                        Request::PreviewSwitch
-                    });
-                }
-                if ui
-                    .add_enabled(
-                        ready,
-                        egui::Button::new("Preview repair")
-                            .min_size(egui::vec2(132., BUTTON_HEIGHT)),
-                    )
-                    .on_hover_text("Find missing files to repair using torrents.")
-                    .clicked()
-                {
-                    self.start(Request::PreviewTorrent(bundle));
                 }
             }
             if original
@@ -1157,10 +1061,10 @@ impl Launcher {
                 if let Some(bundle) = self.bundle.clone()
                     && ui
                         .button("Try again")
-                        .on_hover_text("Check the files again and review a fresh repair plan.")
+                        .on_hover_text("Check the files again and review the remaining changes.")
                         .clicked()
                 {
-                    self.start(Request::PreviewTorrent(bundle));
+                    self.start(Request::PreviewChanges(bundle));
                     return;
                 }
                 ui.collapsing("Details", |ui| ui.label(reason));
@@ -1170,23 +1074,15 @@ impl Launcher {
         } else {
             match &mut self.output {
                 None | Some(Outcome::Inventory(..) | Outcome::Detected(_)) => {}
-                Some(Outcome::Switch(plan)) => {
-                    if let Some(approved) = plan.review(ui)
-                        && let Some(Outcome::Switch(plan)) = self.output.take()
-                        && approved
-                    {
-                        self.start(Request::ApplySwitch(plan));
-                    }
-                }
                 Some(
                     Outcome::Scanned(..)
-                    | Outcome::PacksInstalled(..)
+                    | Outcome::ChangesApplied(..)
                     | Outcome::Installed(..)
                     | Outcome::GraphicsApplied(..)
                     | Outcome::Switched(..),
                 ) => {}
                 Some(Outcome::Graphics(plan)) => {
-                    ui.strong("Graphics preview");
+                    ui.label(review_title("Graphics preview"));
                     if plan.changes().is_empty() {
                         ui.colored_label(MINT, "No graphics changes needed.");
                     } else {
@@ -1203,16 +1099,10 @@ impl Launcher {
                         }
                     }
                 }
-                Some(Outcome::Torrent(preview)) => {
-                    torrent_issues(ui, preview);
-                    if !preview.plan.additions().is_empty() {
-                        self.review_download(ui, false);
-                    }
-                }
-                Some(Outcome::Packs(plan)) => {
-                    pack_issues(ui, plan);
-                    if !plan.plan.additions().is_empty() {
-                        self.review_download(ui, true);
+                Some(Outcome::Changes(plan)) => {
+                    change_summary(ui, plan);
+                    if plan.has_changes() {
+                        self.review_download(ui);
                     }
                 }
             }
@@ -1326,7 +1216,7 @@ impl Launcher {
         match &self.output {
             Some(
                 Outcome::Scanned(report, _)
-                | Outcome::PacksInstalled(report, _)
+                | Outcome::ChangesApplied(report, _)
                 | Outcome::GraphicsApplied(report, _)
                 | Outcome::Switched(report, _)
                 | Outcome::Installed(report),
@@ -1493,8 +1383,8 @@ impl Launcher {
                     Some(format!("{} repaired · {summary}", file_count(*n))),
                 )
             }
-            Some(Outcome::PacksInstalled(report, n)) => {
-                (report, Some(format!("{} installed", file_count(*n))))
+            Some(Outcome::ChangesApplied(report, n)) => {
+                (report, Some(format!("{} updated", file_count(*n))))
             }
             Some(Outcome::Switched(report, n)) => (
                 report,
@@ -1607,7 +1497,7 @@ impl Launcher {
                     return;
                 }
             }
-            self.start(Request::PreviewTorrent(bundle));
+            self.start(Request::PreviewChanges(bundle));
         }
     }
 
@@ -1701,7 +1591,7 @@ impl Launcher {
         let idle = self.job.is_none() && !self.confirming;
         let (back, saved) =
             transfer_limits::files_header(ui, self.session.visible, idle, &mut self.file_limits);
-        if saved && matches!(self.output, Some(Outcome::Packs(_) | Outcome::Torrent(_))) {
+        if saved && matches!(self.output, Some(Outcome::Changes(_))) {
             self.output = None;
             self.review = None;
             self.unfinished.clear();
@@ -1712,12 +1602,7 @@ impl Launcher {
             // Never carry a pending repair plan across a game session.
             if matches!(
                 self.output,
-                Some(
-                    Outcome::Packs(_)
-                        | Outcome::Graphics(_)
-                        | Outcome::Switch(_)
-                        | Outcome::Torrent(_)
-                )
+                Some(Outcome::Changes(_) | Outcome::Graphics(_))
             ) {
                 self.output = None;
                 self.review = None;
@@ -1740,9 +1625,7 @@ impl Launcher {
         ui.add_enabled_ui(idle, |ui| self.settings(ui));
         if matches!(
             self.output,
-            Some(
-                Outcome::Switch(_) | Outcome::Packs(_) | Outcome::Graphics(_) | Outcome::Torrent(_)
-            )
+            Some(Outcome::Changes(_) | Outcome::Graphics(_))
         ) || self.error.is_some()
         {
             if std::mem::take(&mut self.reveal_results) {
@@ -1847,12 +1730,7 @@ impl Launcher {
             // A game can change files. Never reuse a write plan across a launch.
             if matches!(
                 self.output,
-                Some(
-                    Outcome::Packs(_)
-                        | Outcome::Graphics(_)
-                        | Outcome::Switch(_)
-                        | Outcome::Torrent(_)
-                )
+                Some(Outcome::Changes(_) | Outcome::Graphics(_))
             ) {
                 self.output = None;
                 self.review = None;

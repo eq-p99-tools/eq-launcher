@@ -1,6 +1,10 @@
 //! Reversible copies from signed named map packs into Titanium's flat maps
 //! directory. A saved record is never permission to overwrite an edited file.
-use super::{Root, check_cancel, graphics, recovery::sync_dir};
+use super::{
+    Root, check_cancel, graphics,
+    recovery::sync_dir,
+    torrent::{self, Downloads},
+};
 use crate::{Control, Entry, Fingerprint, Kind, manifest, packs, space, trust::data::Release};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -211,6 +215,28 @@ pub fn preview_install(
     downloads: &[Entry],
     control: &Control<'_>,
 ) -> Result<Plan> {
+    preview_with(root, data, pack, Downloads::Missing(downloads), control)
+}
+
+/// Accept named map cache replacements only from this installation's
+/// reviewed plan. No loose map destination can also be a repair.
+pub fn preview_changes(
+    root: &Path,
+    data: &Release,
+    pack: Option<&str>,
+    plan: &torrent::Plan,
+    control: &Control<'_>,
+) -> Result<Plan> {
+    preview_with(root, data, pack, Downloads::Reviewed(plan), control)
+}
+
+fn preview_with(
+    root: &Path,
+    data: &Release,
+    pack: Option<&str>,
+    downloads: Downloads<'_>,
+    control: &Control<'_>,
+) -> Result<Plan> {
     data.recheck(control)?;
     let mut plan = review(root, data.manifest(), pack, downloads, control, || {
         data.previous_packs()
@@ -223,7 +249,7 @@ fn review(
     root: &Path,
     bytes: &[u8],
     pack: Option<&str>,
-    downloads: &[Entry],
+    downloads: Downloads<'_>,
     control: &Control<'_>,
     history: impl FnOnce() -> Vec<Entry>,
 ) -> Result<Plan> {
@@ -295,8 +321,11 @@ fn review(
         changes: vec![],
         budgets: vec![],
     };
-    let pending: BTreeMap<_, _> = downloads.iter().map(|e| (&e.path, e)).collect();
-    ensure!(pending.len() == downloads.len(), "Duplicate pack download");
+    let pending: BTreeMap<_, _> = downloads.entries().iter().map(|e| (&e.path, e)).collect();
+    ensure!(
+        pending.len() == downloads.entries().len(),
+        "Duplicate pack download"
+    );
     let keys: BTreeSet<_> = existing.keys().chain(wanted.keys()).cloned().collect();
     for (i, key) in keys.iter().enumerate() {
         check_cancel(control)?;
@@ -354,7 +383,7 @@ fn review(
         if let Some(file) = &after {
             let expected = if let Some(incoming) = pending.get(&file.path) {
                 ensure!(*incoming == file, "Unexpected map download {}", file.path);
-                None
+                downloads.previous(file).cloned()
             } else {
                 Some(stamp(file))
             };
@@ -389,6 +418,7 @@ fn review(
         (control.progress)(i + 1, keys.len());
     }
     plan.next.validate()?;
+    downloads.check_switch(&plan.root, plan.next.files.iter().map(Row::path))?;
     if plan.changes.is_empty()
         && (prior.is_some() || pack.is_some())
         && prior.as_ref() != Some(&plan.next.finished())

@@ -28,11 +28,33 @@ impl Activation {
             && self.graphics.as_ref().is_none_or(Option::is_none)
     }
 
+    #[cfg(test)]
     pub fn preview(
         &self,
         root: &Path,
         bundle: Option<&Bundle>,
         downloads: &[eq_install::Entry],
+        control: &Control<'_>,
+    ) -> Result<Box<Plan>> {
+        self.build(root, bundle, downloads, None, control)
+    }
+
+    pub fn preview_changes(
+        &self,
+        root: &Path,
+        bundle: Option<&Bundle>,
+        plan: &eq_install::repair::torrent::Plan,
+        control: &Control<'_>,
+    ) -> Result<Box<Plan>> {
+        self.build(root, bundle, plan.additions(), Some(plan), control)
+    }
+
+    fn build(
+        &self,
+        root: &Path,
+        bundle: Option<&Bundle>,
+        downloads: &[eq_install::Entry],
+        plan: Option<&eq_install::repair::torrent::Plan>,
         control: &Control<'_>,
     ) -> Result<Box<Plan>> {
         let Some(Bundle::Signed(data)) = bundle else {
@@ -42,12 +64,18 @@ impl Activation {
         let graphics = self
             .graphics
             .as_ref()
-            .map(|pack| graphics::preview_install(root, data, pack.as_deref(), downloads, control))
+            .map(|pack| match plan {
+                Some(plan) => graphics::preview_changes(root, data, pack.as_deref(), plan, control),
+                None => graphics::preview_install(root, data, pack.as_deref(), downloads, control),
+            })
             .transpose()?;
         let maps = self
             .maps
             .as_ref()
-            .map(|pack| maps::preview_install(root, data, pack.as_deref(), downloads, control))
+            .map(|pack| match plan {
+                Some(plan) => maps::preview_changes(root, data, pack.as_deref(), plan, control),
+                None => maps::preview_install(root, data, pack.as_deref(), downloads, control),
+            })
             .transpose()?;
         // Both switches write under the same installation. Reserve both
         // costs before either one starts, even if the margins overlap.
@@ -145,7 +173,7 @@ impl Plan {
             ui.colored_label(MINT, "Titanium already uses these files.");
             return false;
         }
-        ui.strong("Titanium files");
+        ui.label(review_title("Titanium files"));
         ui.label(if self.restoring { "Close EQ first. Your saved originals will be copied back." } else {
             "Close EQ first. We'll back up the originals and copy these files into your game folder."
         });
@@ -157,30 +185,21 @@ impl Plan {
             ),
         ] {
             if !changes.is_empty() {
-                egui::CollapsingHeader::new(format!("{name} ({})", changes.len())).show(ui, |ui| {
-                    review_files(ui, name, changes.len(), |i| changes[i].clone());
-                });
+                egui::CollapsingHeader::new(file_group(format!("{name} ({})", changes.len())))
+                    .show(ui, |ui| {
+                        review_files(ui, name, changes.len(), |i| changes[i].clone());
+                    });
             }
         }
         true
     }
 
-    pub fn review(&self, ui: &mut Ui) -> Option<bool> {
-        if !self.details(ui) {
-            return None;
-        }
-        if let Some(budget) = &self.budget {
-            storage(ui, std::slice::from_ref(budget), None);
-        }
-        download_actions(
-            ui,
-            if self.restoring {
-                "Restore originals"
-            } else {
-                "Install"
-            },
-            true,
-        )
+    pub fn has_changes(&self) -> bool {
+        self.maps.as_ref().is_some_and(|p| !p.changes().is_empty())
+            || self
+                .graphics
+                .as_ref()
+                .is_some_and(|p| !p.changes().is_empty())
     }
 }
 

@@ -409,11 +409,14 @@ impl Wizard {
                     }
                     Media::Isos(paths) => {
                         ui.colored_label(MUTED, ISO_HINT);
-                        ui.collapsing(format!("Selected disc images ({})", paths.len()), |ui| {
-                            review_files(ui, "selected discs", paths.len(), |i| {
-                                paths[i].display().to_string()
-                            });
-                        });
+                        ui.collapsing(
+                            file_group(format!("Selected disc images ({})", paths.len())),
+                            |ui| {
+                                review_files(ui, "selected discs", paths.len(), |i| {
+                                    paths[i].display().to_string()
+                                });
+                            },
+                        );
                     }
                     Media::Cds(_) => {
                         ui.colored_label(MUTED, CD_HINT);
@@ -549,7 +552,7 @@ impl Wizard {
                 .show(ui, |ui| {
                     form_card(ui, |ui| {
                         field(ui, "Installing", |ui| {
-                            ui.label(media_summary(plan.source()));
+                            ui.label(review_title(media_summary(plan.source())));
                             ui.colored_label(MUTED, "Includes the game and Titanium Client");
                             if let Some(version) = plan.p99_version() {
                                 ui.label(format!("Project 1999 files (v{version})"));
@@ -575,7 +578,7 @@ impl Wizard {
                                 ));
                                 ui.checkbox(&mut self.discard_saved, "Discard the saved ZIP instead of installing");
                             } else {
-                                ui.label(download_summary(plan));
+                                ui.colored_label(MINT, download_summary(plan));
                             }
                         });
                         let budget = plan.budget();
@@ -701,13 +704,20 @@ impl Wizard {
                             .align(egui::RectAlign::BOTTOM_END)
                             .gap(5.)
                             .show(|ui| {
-                                ui.set_width(380.);
-                                ui.strong("Titanium");
-                                ui.label("Use a matching five-disc Titanium set you’re authorized to install. Titanium Client needs Windows or Wine.");
-                                ui.separator();
-                                ui.strong("Server files");
-                                ui.label("Leave Project 1999 checked to play there. Clear it for the original Titanium files. Offline viewing with MA Client needs no server files.");
-                                ui.colored_label(MUTED, "Quarm requires TAKP. This installer supports Titanium only.");
+                                ui.set_width(390.);
+                                egui::Frame::NONE.inner_margin(8).show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.y = 5.;
+                                    ui.label(review_title("Titanium"));
+                                    ui.label("Use a matching set of five Titanium discs or ISOs you’re authorized to install.");
+                                    ui.label("Titanium Client needs Windows or Wine.");
+                                    ui.add_space(3.);
+                                    ui.separator();
+                                    ui.add_space(3.);
+                                    ui.label(review_title("Server files"));
+                                    ui.label("Keep Project 1999 checked to play there. Uncheck it to install the original Titanium files.");
+                                    ui.label("MA Client needs no server files for offline viewing.");
+                                    ui.colored_label(MUTED, "Quarm requires TAKP. This installer supports Titanium only.");
+                                });
                             });
                     }
                 });

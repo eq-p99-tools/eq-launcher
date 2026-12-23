@@ -192,8 +192,15 @@ fn combined_review_defers_only_exact_signed_downloads_and_checks_targets_before_
     let bytes = serde_json::to_vec(&doc)?;
     let file = root.path.join(&source.path);
     fs::remove_file(&file)?;
-    let preview =
-        |downloads: &[Entry]| pack_plan(&root.path, &bytes, Some("bright"), downloads, &control());
+    let preview = |downloads: &[Entry]| {
+        pack_plan(
+            &root.path,
+            &bytes,
+            Some("bright"),
+            Downloads::Missing(downloads),
+            &control(),
+        )
+    };
     assert!(preview(&[]).is_err());
     let mut wrong = source.clone();
     wrong.sha256 = sha256(b"bad");
@@ -206,9 +213,52 @@ fn combined_review_defers_only_exact_signed_downloads_and_checks_targets_before_
     fs::write(&file, b"bad")?;
     assert!(preview(expected).is_err());
     assert!(apply(&plan, &control()).is_err());
+    let stage = tempfile::tempdir()?;
+    let mut selected = manifest::resolve(&bytes, "primary", &["bright".into()])?;
+    selected.files.retain(|entry| entry == &source);
+    let previous = Entry {
+        sha256: sha256(b"bad"),
+        ..source.clone()
+    };
+    let repair = torrent::preview_current(
+        &root.path,
+        stage.path(),
+        &selected,
+        expected,
+        &control(),
+        None,
+        torrent::UpdateOptions {
+            signed: None,
+            previous: &[previous],
+            include_damaged: false,
+        },
+    )?;
+    assert_eq!(repair.replacements(), expected);
+    let preview_repair = || {
+        pack_plan(
+            &root.path,
+            &bytes,
+            Some("bright"),
+            Downloads::Reviewed(&repair),
+            &control(),
+        )
+    };
+    let (repaired, _, _) = preview_repair()?;
+    assert!(recheck(&repaired, &control()).is_err());
+    fs::write(&file, b"mod")?;
+    assert!(preview_repair().is_err());
     let active = root.path.join("a.s3d");
     assert_eq!(fs::read(&active)?, b"aaa");
     fs::write(&file, b"bbb")?;
+    recheck(&repaired, &control())?;
+    let mut overlap = source.clone();
+    overlap.path = "A.S3D".into();
+    assert!(
+        preview(&[overlap])
+            .unwrap_err()
+            .to_string()
+            .contains("overlaps")
+    );
     fs::write(&active, b"mod")?;
     assert!(recheck(&plan, &control()).is_err());
     assert!(apply(&plan, &control()).is_err());
@@ -223,7 +273,13 @@ fn combined_review_defers_only_exact_signed_downloads_and_checks_targets_before_
         fs::read(root.path.join(CACHE).join("original/a.s3d"))?,
         b"aaa"
     );
-    let (restore, _, _) = pack_plan(&root.path, &bytes, None, &[], &control())?;
+    let (restore, _, _) = pack_plan(
+        &root.path,
+        &bytes,
+        None,
+        Downloads::Missing(&[]),
+        &control(),
+    )?;
     assert_eq!(apply(&restore, &control())?, 1);
     assert_eq!(fs::read(&active)?, b"aaa");
     Ok(())
@@ -233,7 +289,15 @@ fn combined_review_defers_only_exact_signed_downloads_and_checks_targets_before_
 fn automatic_pack_switch_uses_installed_cache_and_restores_both_profiles() -> Result<()> {
     for profile in [STOCK, SERVER] {
         let (_dir, root, manifest) = setup(profile)?;
-        let preview = |pack| pack_plan(&root.path, &manifest, pack, &[], &control());
+        let preview = |pack| {
+            pack_plan(
+                &root.path,
+                &manifest,
+                pack,
+                Downloads::Missing(&[]),
+                &control(),
+            )
+        };
         assert_eq!(active_pack(&root.path)?, None);
         let (plan, found, archives) = preview(Some("bright"))?;
         assert_eq!(found, profile);
@@ -260,7 +324,15 @@ fn automatic_pack_switch_uses_installed_cache_and_restores_both_profiles() -> Re
 #[test]
 fn automatic_pack_switch_refuses_unknown_missing_or_mixed_inputs() -> Result<()> {
     let (_dir, root, manifest) = setup(SERVER)?;
-    let preview = |pack| pack_plan(&root.path, &manifest, pack, &[], &control());
+    let preview = |pack| {
+        pack_plan(
+            &root.path,
+            &manifest,
+            pack,
+            Downloads::Missing(&[]),
+            &control(),
+        )
+    };
     for id in ["../bright", "legacy-bright", "unknown", "dark"] {
         assert!(preview(Some(id)).is_err(), "{id}");
     }
@@ -278,7 +350,15 @@ fn last_pack_is_advisory_and_does_not_override_file_checks() -> Result<()> {
     fs::create_dir(root.path.join(CACHE))?;
     fs::write(root.path.join(CACHE).join("active.json"), b"obsolete")?;
     assert_eq!(active_pack(&root.path)?, None);
-    let preview = || pack_plan(&root.path, &manifest, Some("bright"), &[], &control());
+    let preview = || {
+        pack_plan(
+            &root.path,
+            &manifest,
+            Some("bright"),
+            Downloads::Missing(&[]),
+            &control(),
+        )
+    };
     let (plan, _, archives) = preview()?;
     let receipt = root.path.join(RECEIPT);
     fs::write(&receipt, br#"{"version":1,"pack":"../unsafe"}"#)?;

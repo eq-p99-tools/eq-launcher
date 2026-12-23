@@ -186,7 +186,7 @@ fn rustle_skins_toggle_independently_on_both_clients() -> Result<()> {
 }
 
 #[test]
-fn install_packs_requires_a_selected_archive_and_target() -> Result<()> {
+fn review_changes_requires_a_target_and_accepts_packs_without_archives() -> Result<()> {
     let target = tempfile::tempdir()?;
     let mut app = Launcher::new()?;
     app.enable_torrents(Some(torrents::Bundle::test_only()))?;
@@ -224,7 +224,7 @@ fn install_packs_requires_a_selected_archive_and_target() -> Result<()> {
             }
             let mut out = ctx.run_ui(input, |ui| app.settings(ui));
             out.textures_delta.clear();
-            let pos = label(&out, "Install packs");
+            let pos = label(&out, "Review changes");
             if let Some(button) = ctx
                 .memory(|memory| memory.focused())
                 .and_then(|id| ctx.read_response(id))
@@ -242,7 +242,7 @@ fn install_packs_requires_a_selected_archive_and_target() -> Result<()> {
     assert!(accessible(&mut app));
     app.catalog.extras.clear();
     app.catalog.extras.insert("skin-rustle-4k".into());
-    assert!(!accessible(&mut app));
+    assert!(accessible(&mut app));
     assert!(app.job.is_none());
     Ok(())
 }

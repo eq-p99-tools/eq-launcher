@@ -1,7 +1,7 @@
 features:
   - "Use **Launch EQ** from Play, Files & packs or scan results. Choose the other client from the arrow menu for one session without changing your default. MA Client must already be installed and its warning accepted."
   - "Open installed utilities with the teal **Launch** buttons on Play or the arrow beside **Launch EQ**."
-  - "See the source beside each download size when reviewing repairs or pack installs."
+  - "Choose content and packs together in **Files & packs**. **Review changes** shows new packs and repairs in one list, with the source beside each download size. Choose **Apply changes** once to install everything you reviewed."
 fixes:
   - "Repair previews separate modified files you chose to keep from files the launcher cannot repair."
   - "Setup shows instructions for your selected media. Open **Setup requirements** at the top right for help with Titanium and server files."

@@ -18,7 +18,7 @@ mod signed;
 use journal::Journal;
 pub use journal::pending;
 pub(crate) use journal::{launch_guard, startup_lock};
-pub use signed::{active_pack, preview_install, preview_pack, preview_signed};
+pub use signed::{active_pack, preview_changes, preview_install, preview_pack, preview_signed};
 #[cfg(test)]
 mod crash_tests;
 #[cfg(test)]
@@ -234,12 +234,14 @@ fn donor_source(
     Ok(file)
 }
 
+type Pending<'a> = BTreeMap<&'a str, (&'a Entry, Option<&'a crate::Fingerprint>)>;
+
 fn preview_one(
     plan: &mut Plan,
     donor: Option<&Path>,
     change: &TextureChange,
     previous: Option<&Switch>,
-    downloads: &BTreeMap<&str, &Entry>,
+    downloads: &Pending<'_>,
     control: &Control<'_>,
 ) -> Result<()> {
     let stock = &change.original;
@@ -281,9 +283,9 @@ fn preview_one(
             continue;
         }
         let present = size(&plan.target, &file)?.is_some();
-        let source = if let Some(incoming) = downloads.get(file.path.as_str()) {
+        let source = if let Some(&(incoming, previous)) = downloads.get(file.path.as_str()) {
             ensure!(
-                !present
+                present == previous.is_some()
                     && entry == desired
                     && entry != stock
                     && incoming.component == desired.graphics_pack_id()
@@ -291,6 +293,12 @@ fn preview_one(
                     && incoming.sha256 == file.sha256,
                 "Graphics download changed. Review the installation again."
             );
+            if let Some(expected) = previous {
+                ensure!(
+                    fingerprint(&plan.target.path.join(&file.path), control)? == *expected,
+                    "Graphics cache changed. Review the installation again."
+                );
+            }
             Source::Download
         } else if present {
             verify(&plan.target, &file, control).context("Corrupt graphics backup or cache")?;
@@ -352,7 +360,7 @@ fn preview_with_downloads(
     target: &Path,
     donor: Option<&Path>,
     files: &[TextureChange],
-    downloads: &BTreeMap<&str, &Entry>,
+    downloads: &Pending<'_>,
     control: &Control<'_>,
 ) -> Result<Plan> {
     check_cancel(control)?;

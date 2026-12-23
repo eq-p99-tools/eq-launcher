@@ -68,11 +68,11 @@ pub fn installed(root: &Path) -> Option<u32> {
 }
 
 pub fn describe(ui: &mut Ui, package: &Package) {
-    ui.strong(format!(
+    ui.label(review_title(format!(
         "Project 1999 v{}   /   {} files",
         package.version(),
         package.files().len()
-    ));
+    )));
     ui.label(package.source());
     if let Some(warning) = package.warning() {
         ui.colored_label(GOLD, warning);
@@ -82,7 +82,7 @@ pub fn describe(ui: &mut Ui, package: &Package) {
         GOLD,
         "Contains dsetup.dll and may include a launch script. Setup runs neither.",
     );
-    ui.collapsing("Package contents and SHA-256", |ui| {
+    ui.collapsing(file_group("Package contents and SHA-256"), |ui| {
         ui.label(package.digest());
         egui::ScrollArea::vertical()
             .id_salt("patch files")

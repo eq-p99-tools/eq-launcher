@@ -11,14 +11,9 @@ pub struct Pending {
 impl Launcher {
     pub(super) fn needs_refresh(&self, request: &Request) -> bool {
         matches!(self.bundle, Some(Bundle::Signed(_)))
-            && (matches!(
-                request,
-                Request::PreviewTorrent(_) | Request::PreviewPacks(_)
-            ) || self.catalog.name == torrents::NAME
-                && matches!(
-                    request,
-                    Request::Scan | Request::PreviewGraphics(..) | Request::PreviewSwitch
-                ))
+            && (matches!(request, Request::PreviewChanges(_))
+                || self.catalog.name == torrents::NAME
+                    && matches!(request, Request::Scan | Request::PreviewGraphics(..)))
     }
 
     pub(super) fn refresh_inventory(&mut self, request: Option<Request>) {
@@ -117,8 +112,7 @@ impl Launcher {
                 Some("Zones and packs changed. Review the new selection before continuing.".into());
         } else if let Some(request) = request {
             self.start_checked(match request {
-                Request::PreviewTorrent(_) => Request::PreviewTorrent(bundle),
-                Request::PreviewPacks(_) => Request::PreviewPacks(bundle),
+                Request::PreviewChanges(_) => Request::PreviewChanges(bundle),
                 other => other,
             });
         }

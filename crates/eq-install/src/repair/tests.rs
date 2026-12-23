@@ -979,7 +979,7 @@ fn signed_graphics_repair_requires_opt_in_and_respects_exact_allow() -> Result<(
             &f.target,
             &staging,
             selection,
-            &selected.files,
+            torrent::Sources::torrent_only(&selected.files),
             &control(),
             Some(&config),
             Replacements {
@@ -1069,7 +1069,7 @@ fn signed_graphics_repair_preserves_active_variants_and_cached_stock() -> Result
             &f.target,
             &f._tmp.path().join("staging"),
             &selected,
-            &available,
+            torrent::Sources::torrent_only(&available),
             &control(),
             None,
             Replacements {
@@ -1210,6 +1210,68 @@ fn p99_ownership_change_invalidates_stock_repair_before_staging_and_apply() -> R
     assert!(torrent::staged(&plan, stage.path(), &control()).is_err());
     assert!(apply(&verified, &control()).is_err());
     assert!(!f.target.join("zone.s3d").exists());
+    Ok(())
+}
+
+#[test]
+fn combined_sources_only_extend_missing_named_packs_and_stage_once() -> Result<()> {
+    let f = Fixture::new();
+    let selected = selection(&[
+        "base.s3d",
+        "maps/packs/classic/both.txt",
+        "maps/packs/classic/publisher.txt",
+        "maps/packs/classic/changed.txt",
+        "maps/packs/classic/wrong.txt",
+        "other.s3d",
+    ]);
+    let changed = &selected.files[3];
+    let local = f.target.join(&changed.path);
+    fs::create_dir_all(local.parent().unwrap())?;
+    fs::write(&local, b"old")?;
+    let mut old = changed.clone();
+    old.sha256 = hash_file(&local, &control())?;
+    let mut publisher = selected.files[1..].to_vec();
+    publisher[3].component = "different".into();
+    let plan = torrent::preview_combined(
+        &f.target,
+        &f._tmp.path().join("stage"),
+        &selected,
+        torrent::Sources {
+            torrents: &selected.files[..2],
+            publisher: &publisher,
+        },
+        &control(),
+        None,
+        torrent::UpdateOptions {
+            signed: None,
+            previous: &[old],
+            include_damaged: true,
+        },
+    )?;
+    assert_eq!(plan.additions(), &selected.files[..3]);
+    assert!(plan.replacements().is_empty());
+    assert!(!plan.has_match("classic"));
+    assert_eq!(plan.bytes(), 9);
+    assert_eq!(plan.unresolved().len(), 3);
+    let stage = plan.create_stage()?;
+    for file in plan.additions() {
+        let path = stage.path().join(&file.path);
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(path, b"abc")?;
+    }
+    let verified = torrent::staged(&plan, stage.path(), &control())?;
+    assert_eq!(apply(&verified, &control())?, 3);
+    assert_eq!(fs::read(local)?, b"old");
+    let next = torrent::preview(
+        &f.target,
+        &f._tmp.path().join("stage"),
+        &selected,
+        &selected.files,
+        &control(),
+        None,
+    )?;
+    assert!(next.has_match("classic"));
+    assert!(!next.has_match("different"));
     Ok(())
 }
 

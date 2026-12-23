@@ -1,4 +1,4 @@
-use crate::pack_change::{Activation, Plan};
+use crate::pack_change::Activation;
 use anyhow::Result;
 use eq_install::{
     Control, Report, Selection,
@@ -28,14 +28,10 @@ pub enum Phase {
 
 pub enum Request {
     Scan,
-    PreviewTorrent(crate::torrents::Bundle),
-    ApplyTorrent(Box<crate::torrents::Preview>),
-    PreviewPacks(crate::torrents::Bundle),
-    ApplyPacks(Box<crate::https_packs::Preview>),
+    PreviewChanges(crate::torrents::Bundle),
+    ApplyChanges(Box<crate::https_packs::Preview>),
     PreviewGraphics(GraphicsChoice),
     ApplyGraphics(graphics::Plan),
-    PreviewSwitch,
-    ApplySwitch(Box<Plan>),
 }
 
 pub enum GraphicsChoice {
@@ -61,14 +57,12 @@ pub struct Downloads {
 pub enum Outcome {
     Detected(Box<eq_install::manifest::detect::Detected>),
     Inventory(Box<Result<crate::torrents::Bundle>>, Downloads),
-    Torrent(Box<crate::torrents::Preview>),
     Scanned(Report, usize),
-    PacksInstalled(Report, usize),
+    ChangesApplied(Report, usize),
     Installed(Report),
-    Packs(Box<crate::https_packs::Preview>),
+    Changes(Box<crate::https_packs::Preview>),
     Graphics(graphics::Plan),
     GraphicsApplied(Report, usize),
-    Switch(Box<Plan>),
     Switched(Report, usize),
 }
 
@@ -81,13 +75,9 @@ struct RunOptions<'a> {
 impl Request {
     pub fn label(&self) -> &'static str {
         match self {
-            Self::PreviewTorrent(_) => "Checking files and free space",
-            Self::ApplyTorrent(_) => "Looking for someone sharing these files",
             Self::Scan => "Checking installation",
-            Self::PreviewSwitch => "Checking Titanium packs and saved originals",
-            Self::ApplySwitch(_) => "Applying Titanium packs",
-            Self::PreviewPacks(_) => "Checking installed packs and free space",
-            Self::ApplyPacks(_) => "Preparing pack downloads",
+            Self::PreviewChanges(_) => "Checking files and free space",
+            Self::ApplyChanges(_) => "Preparing downloads",
             Self::PreviewGraphics(..) => "Checking textures, saved originals and packs",
             Self::ApplyGraphics(_) => "Switching graphics and checking installation",
         }
@@ -106,24 +96,10 @@ impl Request {
             approved,
             activation,
         } = options;
-        let preview_switch = || -> Result<_> {
-            Ok((
-                Outcome::Switch(activation.preview(&root, approved, &[], control)?),
-                None,
-            ))
-        };
-        let switched = matches!(&self, Self::ApplySwitch(_))
-            || matches!(&self, Self::ApplyPacks(p) if p.titanium.is_some());
-        let packs = matches!(&self, Self::ApplyPacks(_));
+        let switched = matches!(&self, Self::ApplyChanges(p) if p.titanium.is_some());
+        let applying = matches!(&self, Self::ApplyChanges(_));
         let graphics_changed = matches!(&self, Self::ApplyGraphics(_));
         let added = match self {
-            Self::PreviewTorrent(bundle) => {
-                let staging = eq_install::config_dir()?.join("staging");
-                let preview =
-                    bundle.preview(&root, &staging, &selection, control, include_damaged)?;
-                return Ok((Outcome::Torrent(Box::new(preview)), None));
-            }
-            Self::ApplyTorrent(preview) => preview.apply_with_status(control, status)?,
             Self::PreviewGraphics(choice) => {
                 let plan = match choice {
                     GraphicsChoice::Signed { profile, extras } => {
@@ -144,27 +120,21 @@ impl Request {
                 return Ok((Outcome::Graphics(plan), None));
             }
             Self::ApplyGraphics(plan) => graphics::apply(&plan, control)?,
-            Self::PreviewPacks(bundle) => {
+            Self::PreviewChanges(bundle) => {
                 let staging = eq_install::config_dir()?.join("staging");
-                let preview = crate::https_packs::preview(
+                let preview = crate::https_packs::combined_preview(
                     bundle,
                     &root,
                     &staging,
                     &selection,
                     &activation,
                     control,
+                    include_damaged,
                 )?;
-                // Unrelated custom files do not prevent installing cached packs.
-                // The switch preview validates its own sources and destinations.
-                if activation.pending() && preview.plan.additions().is_empty() {
-                    return preview_switch();
-                }
-                return Ok((Outcome::Packs(Box::new(preview)), None));
+                return Ok((Outcome::Changes(Box::new(preview)), None));
             }
-            Self::ApplyPacks(preview) => preview.apply(&root, control, status)?,
+            Self::ApplyChanges(preview) => preview.apply(&root, control, status)?,
             Self::Scan => 0,
-            Self::ApplySwitch(plan) => plan.apply(&root, control, status)?,
-            Self::PreviewSwitch => return preview_switch(),
         };
         status(Phase::Checking);
         let (report, expected) = scan::inspect_for_review_with_packs(
@@ -175,8 +145,8 @@ impl Request {
         )?;
         let outcome = if switched {
             Outcome::Switched(report, added)
-        } else if packs {
-            Outcome::PacksInstalled(report, added)
+        } else if applying {
+            Outcome::ChangesApplied(report, added)
         } else if graphics_changed {
             Outcome::GraphicsApplied(report, added)
         } else {
@@ -193,7 +163,6 @@ pub struct Job {
     pub label: &'static str,
     pub download_bytes: Option<usize>,
     pub repairing: bool,
-    pub installing_packs: bool,
     phase: Arc<std::sync::Mutex<Phase>>,
     cancel: Arc<AtomicBool>,
     progress: Arc<std::sync::Mutex<(usize, usize)>>,
@@ -284,16 +253,14 @@ impl Job {
     ) -> Self {
         let approved = bundle.as_ref().filter(|_| from_catalog);
         let scanning = matches!(request, Request::Scan);
-        let repairing = matches!(request, Request::ApplyTorrent(_));
-        let installing_packs = matches!(request, Request::ApplyPacks(_) | Request::ApplySwitch(_));
+        let repairing = matches!(request, Request::ApplyChanges(_));
         let label = if matches!(request, Request::Scan) && approved.is_some() {
             "Checking selected files"
         } else {
             request.label()
         };
         let download_bytes = match &request {
-            Request::ApplyPacks(preview) => usize::try_from(preview.download_bytes()).ok(),
-            Request::ApplyTorrent(preview) => usize::try_from(preview.plan.bytes()).ok(),
+            Request::ApplyChanges(preview) => usize::try_from(preview.download_bytes()).ok(),
             _ => None,
         };
         let mut job = Self::spawn(label, download_bytes, move |control, status| {
@@ -325,7 +292,6 @@ impl Job {
         });
         job.repairing = repairing;
         job.scanning = scanning;
-        job.installing_packs = installing_packs;
         job
     }
 
@@ -355,7 +321,6 @@ impl Job {
             download_bytes,
             repairing: false,
             scanning: false,
-            installing_packs: false,
             phase,
             cancel,
             progress,

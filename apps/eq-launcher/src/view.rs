@@ -16,6 +16,14 @@ const LABEL_WIDTH: f32 = 136.;
 const COLUMN_PADDING: f32 = 12.;
 pub const INK: Color32 = Color32::from_rgb(15, 23, 34);
 
+pub fn review_title(text: impl Into<String>) -> RichText {
+    RichText::new(text).size(18.).color(GOLD)
+}
+
+pub fn file_group(text: impl Into<String>) -> RichText {
+    RichText::new(text).color(MINT)
+}
+
 pub fn theme(ctx: &egui::Context) {
     use egui::{FontId, Stroke, TextStyle, vec2};
     ctx.set_theme(egui::ThemePreference::Dark);
@@ -240,14 +248,19 @@ fn download_rows<'a>(
                     );
                     ui.label(RichText::new(format!("via {method}")).small().color(MUTED));
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(egui::Label::new(name).truncate());
+                        let title = if count == 1 {
+                            review_title(name)
+                        } else {
+                            RichText::new(name)
+                        };
+                        ui.add(egui::Label::new(title).truncate());
                     });
                 });
             });
         }
         if count != 1 {
             ui.horizontal(|ui| {
-                ui.strong("Total download");
+                ui.label(review_title("Total download"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.colored_label(MINT, RichText::new(capacity(total)).strong());
                 });
@@ -305,11 +318,14 @@ fn download_details(
         };
         let path = display_path(&volume.directory.display().to_string());
         let drive = path.get(..2).filter(|s| s.ends_with(':')).unwrap_or("");
-        ui.label(format!(
-            "{role} {drive}  ·  {} needed  ·  {} available",
-            capacity(volume.required),
-            capacity(volume.available)
-        ))
+        ui.colored_label(
+            MUTED,
+            format!(
+                "{role} {drive}  ·  {} needed  ·  {} available",
+                capacity(volume.required),
+                capacity(volume.available)
+            ),
+        )
         .on_hover_text(path);
     }
     let modified = plan.replacements();
@@ -325,7 +341,7 @@ fn download_details(
         );
     }
     ui.collapsing(
-        format!("Files to install ({})", plan.additions().len()),
+        file_group(format!("Files to install ({})", plan.additions().len())),
         |ui| {
             let replacing: std::collections::HashSet<_> =
                 modified.iter().map(|f| &f.path).collect();
@@ -368,9 +384,12 @@ pub fn review_files(ui: &mut Ui, id: &str, count: usize, text: impl Fn(usize) ->
 
 fn skipped_files(ui: &mut Ui, kept: &[String], unavailable: &[String]) {
     if !kept.is_empty() {
-        ui.collapsing(format!("Modified files kept ({})", kept.len()), |ui| {
-            review_files(ui, "kept", kept.len(), |i| kept[i].clone());
-        });
+        ui.collapsing(
+            file_group(format!("Modified files kept ({})", kept.len())),
+            |ui| {
+                review_files(ui, "kept", kept.len(), |i| kept[i].clone());
+            },
+        );
     }
     if !unavailable.is_empty() {
         ui.collapsing(
@@ -384,45 +403,38 @@ fn skipped_files(ui: &mut Ui, kept: &[String], unavailable: &[String]) {
     }
 }
 
-pub fn pack_issues(ui: &mut Ui, preview: &crate::https_packs::Preview) {
+impl crate::https_packs::Preview {
+    pub fn has_changes(&self) -> bool {
+        !self.plan.additions().is_empty() || self.titanium.as_ref().is_some_and(|p| p.has_changes())
+    }
+}
+
+pub fn change_summary(ui: &mut Ui, preview: &crate::https_packs::Preview) {
     if !preview.plan.additions().is_empty() {
-        download_rows(
-            ui,
-            preview
-                .downloads
-                .iter()
-                .map(|(label, bytes)| (label.as_str(), *bytes, "HTTPS")),
-            preview.download_bytes(),
-        );
+        let sources = preview
+            .downloads
+            .iter()
+            .map(|(label, bytes)| (label.as_str(), *bytes, "HTTPS"))
+            .chain(
+                preview
+                    .torrent_downloads
+                    .iter()
+                    .map(|(label, bytes)| (label.as_str(), *bytes, "BitTorrent")),
+            )
+            .collect::<Vec<_>>();
+        download_rows(ui, sources.into_iter(), preview.download_bytes());
         download_details(ui, &preview.plan, preview.budgets(), preview.space_error());
+    } else if let Some(plan) = &preview.titanium {
+        if let Some(budget) = &plan.budget {
+            storage(ui, std::slice::from_ref(budget), preview.space_error());
+        }
     } else if preview.unresolved().is_empty() && preview.plan.kept_modified().is_empty() {
-        ui.colored_label(MINT, "Selected packs are already installed.");
+        ui.colored_label(MINT, "Your selected files are up to date.");
     }
     if let Some(plan) = &preview.titanium {
         plan.details(ui);
     }
     skipped_files(ui, preview.plan.kept_modified(), preview.unresolved());
-}
-
-pub fn torrent_issues(ui: &mut Ui, preview: &crate::torrents::Preview) {
-    let plan = &preview.plan;
-    if !plan.additions().is_empty() {
-        download_rows(
-            ui,
-            preview
-                .downloads
-                .iter()
-                .map(|(label, bytes)| (label.as_str(), *bytes, "BitTorrent")),
-            plan.bytes(),
-        );
-        download_details(ui, plan, plan.budgets(), plan.space_error());
-        if let Some(peer) = preview.peer {
-            ui.label(format!("This test build also connects to LAN seed {peer}."));
-        }
-    } else if plan.unresolved().is_empty() && plan.kept_modified().is_empty() {
-        ui.colored_label(MINT, "No repairs needed for this selection.");
-    }
-    skipped_files(ui, plan.kept_modified(), plan.unresolved());
 }
 
 pub fn download_actions(ui: &mut Ui, action: &str, ready: bool) -> Option<bool> {

@@ -70,6 +70,7 @@ pub struct Plan {
     base: Root,
     parent: PathBuf,
     approved: Selection,
+    matched_components: HashSet<String>,
     replacements: Vec<Entry>,
     graphics: HashSet<String>,
     before: HashMap<String, Fingerprint>,
@@ -81,9 +82,57 @@ pub struct Plan {
     space_error: Option<String>,
 }
 
+/// A plain list can only defer an absent pack file. Only a reviewed repair
+/// can also defer an exact previous fingerprint at the same installation.
+#[derive(Clone, Copy)]
+pub(super) enum Downloads<'a> {
+    Missing(&'a [Entry]),
+    Reviewed(&'a Plan),
+}
+
+impl<'a> Downloads<'a> {
+    pub(super) fn entries(self) -> &'a [Entry] {
+        match self {
+            Self::Missing(files) => files,
+            Self::Reviewed(plan) => plan.additions(),
+        }
+    }
+
+    pub(super) fn previous(self, file: &Entry) -> Option<&'a Fingerprint> {
+        match self {
+            Self::Missing(_) => None,
+            Self::Reviewed(plan) => plan.before.get(&file.path),
+        }
+    }
+
+    pub(super) fn check_switch(
+        self,
+        root: &Root,
+        destinations: impl Iterator<Item = impl AsRef<str>>,
+    ) -> Result<()> {
+        if let Self::Reviewed(plan) = self {
+            ensure!(
+                plan.target.identity == root.identity,
+                "Installation changed since preview"
+            );
+        }
+        let reserved: HashSet<_> = destinations
+            .map(|path| path.as_ref().to_ascii_lowercase())
+            .collect();
+        for file in self.entries() {
+            ensure!(
+                !reserved.contains(&file.path.to_ascii_lowercase()),
+                "A download overlaps the Titanium switch at {}. Review the selected packs.",
+                file.path
+            );
+        }
+        Ok(())
+    }
+}
+
 impl Plan {
     /// Entire requested download set. Includes reviewed replacements only on
-    /// a plan explicitly made by [preview_with_replacements] or [preview_current].
+    /// a plan made by [preview_with_replacements], [preview_current] or [preview_combined].
     pub fn additions(&self) -> &[Entry] {
         &self.approved.files
     }
@@ -91,6 +140,12 @@ impl Plan {
     /// Subset of [Self::additions] that replaces existing managed data.
     pub fn replacements(&self) -> &[Entry] {
         &self.replacements
+    }
+
+    /// At least one selected file in this component already had its exact
+    /// expected bytes. Allowed changes and skipped settings do not count.
+    pub fn has_match(&self, component: &str) -> bool {
+        self.matched_components.contains(component)
     }
 
     /// Original bytes retained after publication.
@@ -426,7 +481,7 @@ pub fn preview(
         target,
         staging_parent,
         selected,
-        available,
+        Sources::torrent_only(available),
         control,
         config,
         Replacements::default(),
@@ -447,7 +502,7 @@ pub fn preview_with_replacements(
         target,
         staging_parent,
         selected,
-        available,
+        Sources::torrent_only(available),
         control,
         config,
         Replacements {
@@ -469,10 +524,49 @@ pub fn preview_current(
     config: Option<&Path>,
     options: UpdateOptions<'_>,
 ) -> Result<Plan> {
+    preview_combined(
+        target,
+        staging_parent,
+        selected,
+        Sources::torrent_only(available),
+        control,
+        config,
+        options,
+    )
+}
+
+/// Independently authenticated inventories. The caller must bind publisher
+/// entries to their verified pack sources before requesting a preview.
+pub struct Sources<'a> {
+    pub torrents: &'a [Entry],
+    pub publisher: &'a [Entry],
+}
+
+impl<'a> Sources<'a> {
+    pub(super) fn torrent_only(torrents: &'a [Entry]) -> Self {
+        Self {
+            torrents,
+            publisher: &[],
+        }
+    }
+}
+
+/// Plan missing publisher pack files and torrent repairs in one pass. Only
+/// the original torrent inventory authorizes replacements. Overlap between
+/// inventories never produces a second entry in the approved download set.
+pub fn preview_combined(
+    target: &Path,
+    staging_parent: &Path,
+    selected: &Selection,
+    sources: Sources<'_>,
+    control: &Control<'_>,
+    config: Option<&Path>,
+    options: UpdateOptions<'_>,
+) -> Result<Plan> {
     let graphics = match options.signed {
         Some(release) if options.include_damaged => {
             release.recheck(control)?;
-            Some(graphics_paths(release.catalog(), available)?)
+            Some(graphics_paths(release.catalog(), sources.torrents)?)
         }
         _ => None,
     };
@@ -492,7 +586,7 @@ pub fn preview_current(
         target,
         staging_parent,
         &selected,
-        available,
+        sources,
         control,
         config,
         Replacements {
@@ -547,7 +641,7 @@ pub(super) fn preview_impl(
     target: &Path,
     staging_parent: &Path,
     selected: &Selection,
-    available: &[Entry],
+    sources: Sources<'_>,
     control: &Control<'_>,
     config: Option<&Path>,
     replace: Replacements<'_>,
@@ -560,8 +654,27 @@ pub(super) fn preview_impl(
         "incomplete selection"
     );
     validate(&selected.files, || check_cancel(control))?;
-    validate(available, || check_cancel(control))?;
-    let catalog: HashMap<_, _> = available
+    validate(sources.torrents, || check_cancel(control))?;
+    validate(sources.publisher, || check_cancel(control))?;
+    let publisher: HashMap<_, _> = sources
+        .publisher
+        .iter()
+        .filter(|file| match file.kind {
+            Kind::Map => file.path.starts_with("maps/packs/"),
+            Kind::Skin => {
+                file.path.starts_with("graphics/packs/")
+                    || file
+                        .path
+                        .strip_prefix("uifiles/")
+                        .and_then(|rest| rest.split_once('/'))
+                        .is_some_and(|(skin, _)| !skin.eq_ignore_ascii_case("default"))
+            }
+            _ => false,
+        })
+        .map(|file| (file.path.as_str(), file))
+        .collect();
+    let catalog: HashMap<_, _> = sources
+        .torrents
         .iter()
         .map(|file| (file.path.as_str(), file))
         .collect();
@@ -569,8 +682,10 @@ pub(super) fn preview_impl(
     // When signed repair can replace managed textures, also protect previous
     // signed versions that may still be active on the root.
     let history = replace.packs.filter(|_| replace.graphics.is_some());
-    let textures: HashSet<_> = available
+    let textures: HashSet<_> = sources
+        .torrents
         .iter()
+        .chain(sources.publisher)
         .filter(|entry| entry.kind == Kind::Skin && eligible(entry))
         .map(|entry| (entry.path.as_str(), entry.size, entry.sha256.as_str()))
         .chain(history.into_iter().flatten().copied())
@@ -598,6 +713,7 @@ pub(super) fn preview_impl(
         .map(|path| path.to_ascii_lowercase())
         .collect();
     let mut additions = Vec::new();
+    let mut matched_components = HashSet::new();
     let mut kept_modified = Vec::new();
     let mut unresolved = Vec::new();
     let mut bytes = 0_u64;
@@ -629,7 +745,8 @@ pub(super) fn preview_impl(
             Action::Add
                 if !catalog.get(file.path.as_str()).is_some_and(|item| {
                     item.kind == file.kind && item.size == file.size && item.sha256 == file.sha256
-                }) =>
+                }) && (previous.is_some()
+                    || publisher.get(file.path.as_str()).copied() != Some(file)) =>
             {
                 Action::Skip("missing, no matching torrent file")
             }
@@ -665,6 +782,9 @@ pub(super) fn preview_impl(
             )),
             Action::Skip(reason) => unresolved.push(format!("{}: {reason}", file.path)),
             Action::Keep => {}
+            Action::Match => {
+                matched_components.insert(file.component.clone());
+            }
         }
         (control.progress)(i + 1, selected.files.len());
     }
@@ -673,6 +793,7 @@ pub(super) fn preview_impl(
         target,
         base,
         parent,
+        matched_components,
         approved: Selection {
             revision: selected.revision.clone(),
             generation: selected.generation.clone(),
