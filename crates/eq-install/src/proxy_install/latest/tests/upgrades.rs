@@ -134,45 +134,69 @@ fn stale_reviews_downgrades_running_or_unknown_proxies_fail_before_download() ->
 
 #[test]
 fn failed_download_or_last_minute_change_never_replaces_proxy() -> Result<()> {
-    let f = Fixture::new()?;
-    let run = |pkg: Package, body: &[u8], ctl: &Control<'_>, running_late, change| {
-        let checked = std::cell::Cell::new(false);
-        let result = review().apply(
-            &f.game,
-            &f.config,
-            ctl,
-            || Ok(pkg),
-            |p, _| {
-                if change {
-                    fs::write(executable(&f.game), b"external update")?;
+    enum Failure {
+        StartedDuringDownload,
+        Truncated,
+        WrongDigest,
+        Cancelled,
+        ExternalUpdate,
+    }
+
+    // Each attempt must reach its own rejection point. Do not share the
+    // nonblocking update lock or receipts left by a previous attempt.
+    for (failure, expected) in [
+        (Failure::StartedDuringDownload, "Quit P99 Login Proxy"),
+        (Failure::Truncated, "Truncated package"),
+        (Failure::WrongDigest, "Proxy executable does not match"),
+        (Failure::Cancelled, "Installation cancelled"),
+        (Failure::ExternalUpdate, "The installed proxy changed"),
+    ] {
+        let f = Fixture::new()?;
+        let (mut pkg, mut body) = f.release()?;
+        match failure {
+            Failure::Truncated => body.truncate(5),
+            Failure::WrongDigest => pkg.inner = "0".repeat(64),
+            _ => {}
+        }
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let ctl = Control {
+            cancel: &cancel,
+            progress: &|_, _| {
+                if matches!(failure, Failure::Cancelled) {
+                    cancel.store(true, Ordering::Relaxed);
                 }
-                Ok((p.size, body))
             },
-            || Ok(checked.replace(true) && running_late),
+        };
+        let checked = std::cell::Cell::new(false);
+        let error = review()
+            .apply(
+                &f.game,
+                &f.config,
+                &ctl,
+                || Ok(pkg),
+                |p, _| {
+                    if matches!(failure, Failure::ExternalUpdate) {
+                        fs::write(executable(&f.game), b"external update")?;
+                    }
+                    Ok((p.size, body.as_slice()))
+                },
+                || Ok(checked.replace(true) && matches!(failure, Failure::StartedDuringDownload)),
+            )
+            .unwrap_err();
+        assert!(
+            error.to_string().contains(expected),
+            "Expected {expected}, got {error:#}"
         );
-        assert!(result.is_err());
-    };
-    let (pkg, body) = f.release()?;
-    run(pkg, &body, &control(), true, false);
-    f.assert_installed(b"original", OLD)?;
-    let (pkg, _) = f.release()?;
-    run(pkg, b"short", &control(), false, false);
-    let (mut pkg, body) = f.release()?;
-    pkg.inner = "0".repeat(64);
-    run(pkg, &body, &control(), false, false);
-    let cancel = std::sync::atomic::AtomicBool::new(false);
-    let ctl = Control {
-        cancel: &cancel,
-        progress: &|_, _| cancel.store(true, Ordering::Relaxed),
-    };
-    let (pkg, body) = f.release()?;
-    run(pkg, &body, &ctl, false, false);
-    assert!(cancel.load(Ordering::Relaxed));
-    f.assert_installed(b"original", OLD)?;
-    let (pkg, body) = f.release()?;
-    run(pkg, &body, &control(), false, true);
-    assert_eq!(fs::read(executable(&f.game))?, b"external update");
-    assert_eq!(fs::read(f.game.join("proxyconfig.ini"))?, b"unchanged");
-    assert_eq!(f.game.read_dir()?.count(), 2);
+        if matches!(failure, Failure::Cancelled) {
+            assert!(cancel.load(Ordering::Relaxed));
+        }
+        if matches!(failure, Failure::ExternalUpdate) {
+            assert_eq!(fs::read(executable(&f.game))?, b"external update");
+            assert_eq!(fs::read(f.game.join("proxyconfig.ini"))?, b"unchanged");
+            assert_eq!(f.game.read_dir()?.count(), 2);
+        } else {
+            f.assert_installed(b"original", OLD)?;
+        }
+    }
     Ok(())
 }
