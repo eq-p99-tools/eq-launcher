@@ -266,9 +266,14 @@ fn utility_row(ui: &mut Ui, name: &str, installed: bool, checking: bool, availab
             },
         );
         if installed {
-            ui.add(egui::Button::new("Launch").min_size(egui::vec2(92., BUTTON_HEIGHT)))
-                .on_hover_text(format!("Launch {name} separately from EverQuest."))
-                .clicked()
+            ui.add(
+                egui::Button::new(egui::RichText::new("Launch").color(MINT))
+                    .fill(ui.visuals().selection.bg_fill)
+                    .stroke((1., MINT))
+                    .min_size(egui::vec2(92., BUTTON_HEIGHT)),
+            )
+            .on_hover_text(format!("Launch {name} separately from EverQuest."))
+            .clicked()
         } else if checking {
             ui.colored_label(MUTED, "Checking");
             false

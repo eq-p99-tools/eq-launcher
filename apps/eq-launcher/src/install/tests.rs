@@ -523,7 +523,7 @@ fn expanded_disc_list_and_requirements_keep_review_visible() -> Result<()> {
     );
     wizard.parent = Some(temp.path().to_owned());
     app.install = Some(wizard);
-    for label in ["Selected disc images (5)", "Setup requirements"] {
+    for label in ["Setup requirements", "Selected disc images (5)"] {
         for _ in 0..4 {
             render_compact(&mut app, &ctx, vec![]);
         }
@@ -533,6 +533,15 @@ fn expanded_disc_list_and_requirements_keep_review_visible() -> Result<()> {
         }
         let out = render_compact(&mut app, &ctx, vec![]);
         crate::tests::assert_button_visible(&out, crate::DEFAULT_SIZE, "Review installation");
+        if label == "Setup requirements" {
+            let help = button(&out, label);
+            let back = button(&out, "Back to launcher");
+            assert!((help.y - back.y).abs() < 2. && help.x > back.x);
+            assert!(out.shapes.iter().any(
+                |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("Quarm"))
+            ));
+            click(&mut app, &ctx, label);
+        }
     }
     Ok(())
 }

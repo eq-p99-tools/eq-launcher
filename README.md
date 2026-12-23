@@ -65,6 +65,9 @@ files, the MA Client and the login proxy alone.
 
 ## Install Titanium from scratch
 
+Open **Setup requirements** at the top right of the setup page for help
+choosing media and server files.
+
 1. Select **New install** under **Install Titanium**. Choose **Internet Archive** for the
    [five-disc Titanium download](https://archive.org/details/EverQuestTitanium)
    or **Local ISOs** to select any one of the five matching images. Setup
@@ -248,7 +251,7 @@ Verification and repair leave your own labels in `maps/player/` alone.
 ### Utilities on Play
 
 Choose **Install** beside a utility under **Play → Utilities**. Once installed,
-use **Launch** in its row or the arrow beside **Launch EQ** to open it.
+use the teal **Launch** button in its row or the arrow beside **Launch EQ**.
 Installing a utility does not start it. Neither utility is required to
 play, and **Launch EQ** always starts your selected game client normally.
 
@@ -302,6 +305,8 @@ NinjaLooter lives in `NinjaLooter/NinjaLooter.exe` on Windows or
    see exactly what will change. **Replace** marks files that will be backed
    up and replaced. **Modified files kept** lists local edits left alone.
    **Unavailable files** explains why some repairs cannot be made.
+   Each download shows its source beside the size. Repairs use BitTorrent
+   and new pack installs use HTTPS.
    The preview count on Scan results is an estimate.
    The final **Repair** button shows how many files you can repair.
    **Cancel** or Escape closes the preview without writing.

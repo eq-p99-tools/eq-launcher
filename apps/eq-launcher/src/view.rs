@@ -216,36 +216,81 @@ fn path_shortening_preserves_drive_and_folder_across_unicode() {
     assert_eq!(fit_path("short", fits), "short");
 }
 
-fn download_summary(
+fn download_rows<'a>(
     ui: &mut Ui,
-    downloads: &[(String, u64)],
+    downloads: impl ExactSizeIterator<Item = (&'a str, u64, &'a str)>,
     total: u64,
-    method: &str,
-    plan: &eq_install::repair::torrent::Plan,
-    budgets: &[eq_install::space::VolumeBudget],
-    error: Option<&str>,
 ) {
     ui.scope(|ui| {
-        // Compact rows for text only. Keep every interactive control full height.
         ui.spacing_mut().interact_size.y = ui.text_style_height(&egui::TextStyle::Body);
-        ui.horizontal(|ui| {
-            ui.strong(format!("Download via {method}"));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.colored_label(MINT, RichText::new(capacity(total)).strong());
-            });
-        });
-        ui.separator();
-        for (name, size) in downloads {
+        let count = downloads.len();
+        for (name, size, method) in downloads {
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.colored_label(MUTED, capacity(*size));
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(90., ui.spacing().interact_size.y),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            if count == 1 {
+                                ui.colored_label(MINT, capacity(size));
+                            } else {
+                                ui.label(capacity(size));
+                            }
+                        },
+                    );
+                    ui.label(RichText::new(format!("via {method}")).small().color(MUTED));
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add(egui::Label::new(name).truncate());
                     });
                 });
             });
         }
+        if count != 1 {
+            ui.horizontal(|ui| {
+                ui.strong("Total download");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.colored_label(MINT, RichText::new(capacity(total)).strong());
+                });
+            });
+        }
     });
+}
+
+#[test]
+fn each_download_shows_its_source_before_the_size() {
+    let ctx = egui::Context::default();
+    theme(&ctx);
+    let rows = [("Classic", 1024, "BitTorrent"), ("Rustle", 2048, "HTTPS")];
+    let mut out = ctx.run_ui(Default::default(), |ui| {
+        download_rows(ui, rows.into_iter(), 3072)
+    });
+    out.textures_delta.clear();
+    let text = |label: &str| {
+        out.shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("Missing {label}"))
+    };
+    for (name, bytes, method) in rows {
+        let label = text(name);
+        let via = text(&format!("via {method}"));
+        let size = text(&capacity(bytes));
+        assert!(label.right() < via.left() && via.right() < size.left());
+        assert!(label.y_range().contains(via.center().y));
+        assert!(size.y_range().contains(via.center().y));
+    }
+    assert!(text("Total download").top() > text("Rustle").bottom());
+}
+
+fn download_details(
+    ui: &mut Ui,
+    plan: &eq_install::repair::torrent::Plan,
+    budgets: &[eq_install::space::VolumeBudget],
+    error: Option<&str>,
+) {
     ui.separator();
     if let Some(message) = error {
         ui.colored_label(GOLD, message);
@@ -341,15 +386,15 @@ fn skipped_files(ui: &mut Ui, kept: &[String], unavailable: &[String]) {
 
 pub fn pack_issues(ui: &mut Ui, preview: &crate::https_packs::Preview) {
     if !preview.plan.additions().is_empty() {
-        download_summary(
+        download_rows(
             ui,
-            &preview.downloads,
+            preview
+                .downloads
+                .iter()
+                .map(|(label, bytes)| (label.as_str(), *bytes, "HTTPS")),
             preview.download_bytes(),
-            "HTTPS",
-            &preview.plan,
-            preview.budgets(),
-            preview.space_error(),
         );
+        download_details(ui, &preview.plan, preview.budgets(), preview.space_error());
     } else if preview.unresolved().is_empty() && preview.plan.kept_modified().is_empty() {
         ui.colored_label(MINT, "Selected packs are already installed.");
     }
@@ -362,15 +407,15 @@ pub fn pack_issues(ui: &mut Ui, preview: &crate::https_packs::Preview) {
 pub fn torrent_issues(ui: &mut Ui, preview: &crate::torrents::Preview) {
     let plan = &preview.plan;
     if !plan.additions().is_empty() {
-        download_summary(
+        download_rows(
             ui,
-            &preview.downloads,
+            preview
+                .downloads
+                .iter()
+                .map(|(label, bytes)| (label.as_str(), *bytes, "BitTorrent")),
             plan.bytes(),
-            "BitTorrent",
-            plan,
-            plan.budgets(),
-            plan.space_error(),
         );
+        download_details(ui, plan, plan.budgets(), plan.space_error());
         if let Some(peer) = preview.peer {
             ui.label(format!("This test build also connects to LAN seed {peer}."));
         }

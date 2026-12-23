@@ -457,12 +457,6 @@ impl Wizard {
                     .changed() {
                     self.message = None;
                 }
-                ui.collapsing("Setup requirements", |ui| {
-                    ui.label("Use a matching five-disc Titanium set you’re authorized to install.");
-                    ui.label("Leave Project 1999 checked to play there. Clear it for the original Titanium files. You can add packs later in Files & packs.");
-                    ui.label("Titanium Client needs Windows or Wine. Offline viewing with MA Client needs no server files.");
-                    ui.colored_label(MUTED, "Quarm requires TAKP. This installer supports Titanium only.");
-                });
             });
         });
         let needed = if matches!(self.media, Media::Choose) {
@@ -695,9 +689,36 @@ impl Wizard {
         ui.ctx().request_repaint();
     }
 
+    fn header(&self, ui: &mut Ui, to_play: bool) -> bool {
+        ui.horizontal(|ui| {
+            let back = back_link(ui, to_play, self.can_refresh());
+            if self.installed.is_none() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let link = menu_trigger(ui, "Setup requirements", self.can_refresh());
+                    if link.enabled() {
+                        egui::Popup::menu(&link)
+                            .layout(egui::Layout::top_down(egui::Align::Min))
+                            .align(egui::RectAlign::BOTTOM_END)
+                            .gap(5.)
+                            .show(|ui| {
+                                ui.set_width(380.);
+                                ui.strong("Titanium");
+                                ui.label("Use a matching five-disc Titanium set you’re authorized to install. Titanium Client needs Windows or Wine.");
+                                ui.separator();
+                                ui.strong("Server files");
+                                ui.label("Leave Project 1999 checked to play there. Clear it for the original Titanium files. Offline viewing with MA Client needs no server files.");
+                                ui.colored_label(MUTED, "Quarm requires TAKP. This installer supports Titanium only.");
+                            });
+                    }
+                });
+            }
+            back
+        }).inner
+    }
+
     pub fn draw(&mut self, ui: &mut Ui, to_play: bool) -> Action {
         let mut action = Action::Stay;
-        if self.worker.is_none() && back_link(ui, to_play, self.can_refresh()) {
+        if self.worker.is_none() && self.header(ui, to_play) {
             return Action::Back;
         }
         ui.heading("New Titanium installation");
