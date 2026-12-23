@@ -1,0 +1,5 @@
+fixes:
+  - |
+    Update a launcher-managed P99 installation to v64 from Play without
+    reinstalling Titanium. The launcher adds new patch files and leaves
+    files dropped from the patch in place.

@@ -1,6 +1,6 @@
-//! Reviewed upgrades of a quiescent launcher-managed installation. Only the
-//! same P99 file set may be upgraded. Each rename is atomic, the whole batch
-//! isn't. A process crash can require recovery from the retained backup.
+//! Reviewed upgrades of a quiescent launcher-managed installation. Retiring
+//! a patch member ends tracking without deleting it. Each rename is atomic.
+//! A process crash can require recovery from the retained backup.
 use super::super::{INVENTORY, active, inventory};
 use super::{Package, archive};
 use crate::{
@@ -25,7 +25,7 @@ const MANAGED: &str = "Expected a launcher-managed Titanium P99 installation";
 
 #[derive(Clone, Debug)]
 struct Replacement {
-    // A missing UI or login default is a create-only operation.
+    // A new member or missing default is a create-only operation.
     before: Option<Entry>,
     after: Entry,
 }
@@ -188,7 +188,7 @@ fn managed(root: &Root) -> Result<(Entry, u32, Vec<Entry>)> {
 pub fn preview(root: &Path, package: Package, control: &Control<'_>) -> Result<Plan> {
     active(control)?;
     let root = Root::open(root)?;
-    let (before, previous, mut files) = managed(&root)?;
+    let (before, previous, installed) = managed(&root)?;
     let version = package.version();
     ensure!(
         version > previous,
@@ -197,38 +197,58 @@ pub fn preview(root: &Path, package: Package, control: &Control<'_>) -> Result<P
     let mut expected: BTreeMap<_, _> = package.items.iter().map(|i| (i.path.as_str(), i)).collect();
     let old = format!("p99-v{previous}");
     let new = format!("p99-v{version}");
+    ensure!(
+        super::REQUIRED.iter().all(|name| installed
+            .iter()
+            .any(|f| f.component == old && f.path.eq_ignore_ascii_case(name))),
+        MANAGED
+    );
+    let mut files = Vec::with_capacity(installed.len());
+    let mut occupied = std::collections::BTreeSet::new();
     let mut unchanged = vec![];
     let mut defaults = vec![];
     let mut replacements = vec![];
     let mut changes = vec![format!(
         "Back up replaced files and {INVENTORY} in .eq-launcher-p99-v{previous}-backup-*"
     )];
-    // The reviewed Package, not the installed JSON, determines which patch
-    // paths can be accessed. Resolve the entire set before opening any file.
-    for file in &mut files {
+    // Only the reviewed package authorizes patch paths for file operations.
+    for mut file in installed {
         active(control)?;
         let key = file.path.to_ascii_lowercase();
         ensure!(
             key != INVENTORY.to_ascii_lowercase() && !package.disable.contains(&key),
             MANAGED
         );
+        occupied.insert(key);
         if file.component == "titanium" {
+            files.push(file);
             continue;
         }
         ensure!(file.component == old, MANAGED);
-        let item = expected.remove(file.path.as_str()).context(LAYOUT)?;
+        let Some(item) = expected.remove(file.path.as_str()) else {
+            // Never open, move or remove a path authorized only by an old receipt.
+            changes.push(format!("Stop tracking {} (leave in place)", file.path));
+            continue;
+        };
         ensure!(file.size <= 32 << 20, "Oversized installed P99 entry");
         let original = file.clone();
         file.component.clone_from(&new);
         if crate::scan::preserve_existing(&file.path) {
-            defaults.push((file, item));
-            continue;
-        }
-        if file.size == item.size && file.sha256 == item.sha256 {
+            defaults.push((files.len(), item));
+        } else if file.size == item.size && file.sha256 == item.sha256 {
             unchanged.push(original);
         } else {
             file.size = item.size;
             file.sha256.clone_from(&item.sha256);
+            // A manual patch or repair may already have put this member in place.
+            // Recheck it at commit like every other unchanged member.
+            if size(&root, &file)? == Some(file.size)
+                && fingerprint(&root.path.join(&file.path), control)?.sha256 == file.sha256
+            {
+                unchanged.push(file.clone());
+                files.push(file);
+                continue;
+            }
             changes.push(format!(
                 "Replace {} ({} → {} bytes)",
                 file.path, original.size, file.size
@@ -238,12 +258,41 @@ pub fn preview(root: &Path, package: Package, control: &Control<'_>) -> Result<P
                 after: file.clone(),
             });
         }
+        files.push(file);
     }
-    ensure!(expected.is_empty(), LAYOUT);
+    // Do not claim Titanium paths or treat a case-only rename as a new file.
+    for item in expected.values() {
+        let key = item.path.to_ascii_lowercase();
+        ensure!(
+            key != INVENTORY.to_ascii_lowercase() && !occupied.contains(&key),
+            LAYOUT
+        );
+        let file = package.entry(item);
+        if crate::scan::preserve_existing(&file.path) {
+            defaults.push((files.len(), *item));
+        } else if size(&root, &file)?.is_some() {
+            // Already manually installed? Adopt it only if it matches the new package.
+            verify(&root, &file, control).with_context(|| {
+                format!(
+                    "A different file already exists at {}. Move it aside before updating.",
+                    file.path
+                )
+            })?;
+            unchanged.push(file.clone());
+        } else {
+            changes.push(format!("Install {}", file.path));
+            replacements.push(Replacement {
+                before: None,
+                after: file.clone(),
+            });
+        }
+        files.push(file);
+    }
     // Keep user settings out of the inventory and backup. Preserve the prior
     // expected bytes when present, or install only the reviewed ZIP default.
     let mut preserved = vec![];
-    for (file, item) in defaults {
+    for (index, item) in defaults {
+        let file = &mut files[index];
         active(control)?;
         if size(&root, file)?.is_some() {
             if file.path.eq_ignore_ascii_case("eqhost.txt") {
@@ -260,8 +309,7 @@ pub fn preview(root: &Path, package: Package, control: &Control<'_>) -> Result<P
             });
         }
     }
-    // Upgrades only apply to the same package members. Changing which
-    // original assets are disabled requires a fresh installation.
+    // Changing which original assets are disabled still requires fresh setup.
     let backups = super::disabled_backups(&files);
     ensure!(backups.keys().eq(package.disable.iter()), LAYOUT);
     unchanged.extend(backups.into_values().cloned());
@@ -728,16 +776,140 @@ mod tests {
     }
 
     #[test]
-    fn reject_changed_file_sets_forged_paths_and_unmanaged_profiles() -> Result<()> {
+    #[ignore = "Uses local release manifests and patch ZIPs in EQ_PATCH_TEST_DIR"]
+    fn upgrade_between_real_packages_in_a_disposable_folder() -> Result<()> {
+        use crate::titanium::p99;
+        let data =
+            PathBuf::from(std::env::var_os("EQ_PATCH_TEST_DIR").context("Set EQ_PATCH_TEST_DIR")?);
+        let package = |name: &str| -> Result<Package> {
+            let release =
+                manifest::p99_release(&fs::read(data.join(name))?)?.context("No P99 release")?;
+            p99::acquire(&data, &release, &control(), || {
+                anyhow::bail!("Missing test ZIP for v{}", release.version)
+            })
+        };
+        let before = package("previous.json")?;
+        let after = package("manifest.json")?;
+        let dir = tempfile::tempdir()?;
+        let install_patch = |pkg: &Package, subdir: &str| -> Result<PathBuf> {
+            let root = dir.path().join(subdir);
+            fs::create_dir(&root)?;
+            let mut files = vec![];
+            for path in &pkg.disable {
+                fs::write(root.join(path), b"stock")?;
+                files.push(entry(path, b"stock"));
+            }
+            p99::apply(pkg, &root, &mut files, &control())?;
+            fs::write(root.join(INVENTORY), inventory(&files)?)?;
+            Ok(root)
+        };
+        let root = install_patch(&before, "upgrade")?;
+        let fresh = install_patch(&after, "fresh")?;
+        fs::write(root.join("eqhost.txt"), b"custom route")?;
+        let plan = preview(&root, after.clone(), &control())?;
+        eprintln!(
+            "v{} to v{}: {:?}",
+            before.version,
+            after.version,
+            plan.changes()
+        );
+        apply(&plan, &control())?;
+        let (_, version, updated) = managed(&Root::open(&root)?)?;
+        let (_, _, clean) = managed(&Root::open(&fresh)?)?;
+        assert_eq!(version, after.version);
+        assert_eq!(fs::read(root.join("eqhost.txt"))?, b"custom route");
+        let by_path = |files: Vec<Entry>| {
+            files
+                .into_iter()
+                .map(|e| (e.path.clone(), e))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let updated = by_path(updated);
+        let clean = by_path(clean);
+        assert!(clean.keys().eq(updated.keys()));
+        for (path, file) in &clean {
+            if !crate::scan::preserve_existing(path) {
+                assert_eq!(file, &updated[path]);
+                verify(&Root::open(&root)?, file, &control())?;
+            }
+        }
+        for item in before.items.iter().filter(|i| !clean.contains_key(&i.path)) {
+            verify(&Root::open(&root)?, &before.entry(item), &control())?;
+        }
+        assert!(preview(&root, after, &control()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn retire_old_members_without_deleting_and_install_new_members() -> Result<()> {
+        let mut paths = PATCH;
+        paths[3] = "new_assets.s3d";
+        let dir = install()?;
+        let root = dir.path();
+        fs::write(root.join(PATCH[3]), b"personal")?;
+        let plan = preview(root, package(64, &paths)?, &control())?;
+        assert!(plan.changes().iter().any(|s| s.contains("Stop tracking")));
+        assert!(!root.join(paths[3]).exists());
+        apply(&plan, &control())?;
+        assert_eq!(fs::read(root.join(PATCH[3]))?, b"personal");
+        assert_eq!(fs::read(root.join(paths[3]))?, b"new");
+        let (_, v, files) = managed(&Root::open(root)?)?;
+        assert_eq!(v, 64);
+        assert!(!files.iter().any(|f| f.path == PATCH[3]));
+        assert!(
+            files
+                .iter()
+                .any(|f| f.path == paths[3] && f.component == "p99-v64")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn already_patched_members_are_adopted_but_edits_still_block() -> Result<()> {
+        let dir = install()?;
+        let root = dir.path();
+        fs::write(root.join(PATCH[0]), b"new")?;
+        let plan = preview(root, package(64, &PATCH)?, &control())?;
+        assert!(!plan.replacements.iter().any(|r| r.after.path == PATCH[0]));
+        fs::write(root.join(PATCH[0]), b"mod")?;
+        assert!(apply(&plan, &control()).is_err());
+        assert!(preview(root, package(64, &PATCH)?, &control()).is_err());
+        assert_eq!(fs::read(root.join(PATCH[0]))?, b"mod");
+        assert_eq!(fs::read(root.join(PATCH[1]))?, b"old");
+        Ok(())
+    }
+
+    #[test]
+    fn new_members_do_not_clobber_conflicts_or_late_writes() -> Result<()> {
+        let mut paths = PATCH.to_vec();
+        paths.push("extra.txt");
+        let dir = install()?;
+        let root = dir.path();
+        let extra = root.join("extra.txt");
+        let plan = preview(root, package(64, &paths)?, &control())?;
+        fs::write(&extra, b"personal")?;
+        assert!(apply(&plan, &control()).is_err());
+        assert!(preview(root, package(64, &paths)?, &control()).is_err());
+        assert_eq!(fs::read(&extra)?, b"personal");
+        fs::write(&extra, b"new")?;
+        let plan = preview(root, package(64, &paths)?, &control())?;
+        assert!(
+            !plan
+                .replacements
+                .iter()
+                .any(|r| r.after.path == "extra.txt")
+        );
+        apply(&plan, &control())?;
+        assert_eq!(fs::read(&extra)?, b"new");
+        Ok(())
+    }
+
+    #[test]
+    fn reject_forged_paths_and_unmanaged_profiles() -> Result<()> {
         let dir = install()?;
         let root = dir.path();
         let path = root.join(INVENTORY);
         let old = fs::read(&path)?;
-        let mut added = PATCH.to_vec();
-        added.push("license.txt");
-        for names in [&PATCH[..3], &added[..]] {
-            assert!(preview(root, package(63, names)?, &control()).is_err());
-        }
         let mut doc: serde_json::Value = serde_json::from_slice(&old)?;
         doc["profiles"][0]["server"] = "eqemu".into();
         fs::write(&path, serde_json::to_vec(&doc)?)?;
@@ -746,7 +918,7 @@ mod tests {
         doc["files"][DISABLED.len()]["path"] = "credentials.ini".into();
         fs::write(&path, serde_json::to_vec(&doc)?)?;
         let err = preview(root, package(63, &PATCH)?, &control()).unwrap_err();
-        assert_eq!(err.to_string(), LAYOUT);
+        assert_eq!(err.to_string(), MANAGED);
         assert_eq!(fs::read(root.join("credentials.ini"))?, b"private");
         Ok(())
     }

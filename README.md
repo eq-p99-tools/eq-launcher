@@ -193,8 +193,10 @@ You can find the originals in `Titanium.stock` inside the new installation.
 For managed P99 installations, Play offers an update only when the manifest
 lists a newer version. Fetch it for review and approve it to let the launcher
 back up and replace changed files. Close the game and proxy first. Updates
-preserve `eqhost.txt` and stop if other managed files have been edited or
-the package layout has changed. A different set of disabled zones requires
+preserve login and UI settings. New patch files are added without overwriting
+unrelated files. If the new ZIP drops a file, the launcher stops tracking it
+and leaves it on disk. Conflicting edits stop the update for review.
+A different set of disabled zones requires
 fresh setup. An interrupted update may require manual
 recovery from `.eq-launcher-p99-v*-backup-*`. Do not delete backups.
 
