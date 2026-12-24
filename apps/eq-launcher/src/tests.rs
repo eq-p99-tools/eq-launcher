@@ -714,7 +714,7 @@ fn scrolling_long_reviews_moves_only_the_file_list() {
                     ui.add_space(DEFAULT_SIZE.y - 130.);
                     card(ui, |ui| {
                         review_files(ui, "test files", count, |i| format!("File {i}"));
-                        assert_eq!(download_actions(ui, action, true), None);
+                        assert!(!apply_button(ui, action, true));
                     });
                 });
             });
@@ -755,11 +755,9 @@ fn scrolling_long_reviews_moves_only_the_file_list() {
         let after = frame(1000, vec![]);
         assert!(position(&after, "File 0").is_none());
         assert!(position(&after, "File 6").is_some());
-        for label in ["Cancel", action] {
-            assert_button_visible(&before, DEFAULT_SIZE, label);
-            assert_button_visible(&after, DEFAULT_SIZE, label);
-            assert_eq!(position(&before, label), position(&after, label));
-        }
+        assert_button_visible(&before, DEFAULT_SIZE, action);
+        assert_button_visible(&after, DEFAULT_SIZE, action);
+        assert_eq!(position(&before, action), position(&after, action));
     }
 }
 
@@ -790,7 +788,6 @@ fn download_review_actions_stay_visible_after_shrinking() -> Result<()> {
         }
         let mut out = frame(&mut app);
         out.textures_delta.clear();
-        assert_button_visible(&out, size, "Cancel");
         assert_button_visible(&out, size, action);
     }
     Ok(())
@@ -906,6 +903,70 @@ fn review_with_ma(target: &Path, missing_file: bool) -> Result<Launcher> {
     assert!(plan.include_ma);
     assert_eq!(plan.has_changes(), missing_file);
     Ok(app)
+}
+
+#[test]
+fn review_back_link_stays_fixed_while_scrolling_and_restores_scan() -> Result<()> {
+    use egui::{Event, Pos2, Rect, vec2};
+    let temp = tempfile::tempdir()?;
+    let mut app = review_with_ma(temp.path(), true)?;
+    let ctx = egui::Context::default();
+    theme(&ctx);
+    ctx.all_styles_mut(|s| s.animation_time = 0.);
+    let mut frame = |events| {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(832., 305.))),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| app.draw(ui));
+        out.textures_delta.clear();
+        out
+    };
+    let label = |out: &egui::FullOutput, name: &str| {
+        out.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t)
+                if t.galley.text() == name
+                    && s.clip_rect.contains_rect(t.visual_bounding_rect()) =>
+            {
+                Some(t.visual_bounding_rect().center())
+            }
+            _ => None,
+        })
+    };
+    for _ in 0..5 {
+        frame(vec![]);
+    }
+    let bottom = frame(vec![]);
+    let back = label(&bottom, "Back to scan results").unwrap();
+    assert_button_visible(&bottom, vec2(832., 305.), "Apply changes");
+    assert!(label(&bottom, "Review changes").is_none());
+    let pos = egui::pos2(410., 160.);
+    frame(vec![Event::PointerMoved(pos)]);
+    frame(vec![Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0., 500.),
+        phase: egui::TouchPhase::Move,
+        modifiers: Default::default(),
+    }]);
+    for _ in 0..12 {
+        frame(vec![]);
+    }
+    let top = frame(vec![]);
+    assert!(label(&top, "Review changes").is_some());
+    assert_eq!(label(&top, "Back to scan results"), Some(back));
+    let mut events = vec![Event::PointerMoved(back)];
+    events.extend([true, false].map(|pressed| Event::PointerButton {
+        pos: back,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    }));
+    frame(events);
+    assert_eq!(app.screen(), Screen::Results);
+    assert!(app.has_last_scan() && app.job.is_none());
+    assert!(!temp.path().join("classic.dat").exists());
+    Ok(())
 }
 
 #[test]
@@ -1323,7 +1384,11 @@ fn keyboard_verifies_and_previews_repairs_with_one_folder() -> Result<()> {
             &s.shape, egui::Shape::Text(t) if t.galley.text().ends_with("classic.dat")
             && s.clip_rect.contains_rect(t.visual_bounding_rect())
         )));
-        assert_button_visible(&expanded, DEFAULT_SIZE, "Cancel");
+        assert!(!shows("Cancel"));
+        assert!(expanded.shapes.iter().any(|s| matches!(
+            &s.shape, egui::Shape::Text(t) if t.galley.text() == "Back to scan results"
+                && s.clip_rect.contains_rect(t.visual_bounding_rect())
+        )));
         assert_button_visible(&expanded, DEFAULT_SIZE, "Apply changes");
         assert_eq!(
             out.shapes.iter().any(|s| matches!(

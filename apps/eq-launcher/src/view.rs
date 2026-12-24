@@ -378,7 +378,11 @@ fn download_details(ui: &mut Ui, preview: &crate::https_packs::Preview) {
         }
     }
     if preview.has_fallback() {
-        ui.colored_label(MUTED, "If HTTPS fails, matching files can use BitTorrent.");
+        ui.label(
+            RichText::new("If HTTPS fails, matching files can use BitTorrent.")
+                .small()
+                .color(MUTED),
+        );
     }
     let modified = plan.replacements();
     if !modified.is_empty() {
@@ -492,22 +496,15 @@ pub fn change_summary(ui: &mut Ui, preview: &crate::https_packs::Preview) {
     skipped_files(ui, preview.plan.kept_modified(), preview.unresolved());
 }
 
-pub fn download_actions(ui: &mut Ui, action: &str, ready: bool) -> Option<bool> {
+pub fn apply_button(ui: &mut Ui, action: &str, ready: bool) -> bool {
     review_footer(ui, action, |ui| {
-        let cancel = ui.button("Cancel");
         let approve = ui.add_enabled(
             ready,
             egui::Button::new(RichText::new(action).strong().color(INK))
                 .fill(GOLD)
                 .min_size(egui::vec2(0., BUTTON_HEIGHT)),
         );
-        if cancel.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            Some(false)
-        } else if approve.clicked() && !approve.double_clicked() && !approve.triple_clicked() {
-            Some(true)
-        } else {
-            None
-        }
+        approve.clicked() && !approve.double_clicked() && !approve.triple_clicked()
     })
 }
 

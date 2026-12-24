@@ -888,12 +888,7 @@ impl Launcher {
 
     fn review_download(&mut self, ui: &mut Ui) {
         let ready = self.ready_changes().is_some();
-        let Some(approved) = download_actions(ui, "Apply changes", ready) else {
-            return;
-        };
-        if !approved {
-            self.cancel_preview();
-        } else if ready {
+        if apply_button(ui, "Apply changes", ready) {
             self.apply_reviewed();
         }
     }
@@ -1757,12 +1752,6 @@ impl Launcher {
             return;
         }
         if self.screen() == Screen::Changes {
-            let idle = self.job.is_none();
-            let back = back_to(ui, "Back to scan results", idle);
-            if back || (idle && ui.input(|i| i.key_pressed(egui::Key::Escape))) {
-                self.cancel_preview();
-                return;
-            }
             ui.heading("Review changes");
             if std::mem::take(&mut self.reveal_results) {
                 ui.scroll_to_cursor(Some(egui::Align::Min));
@@ -2069,7 +2058,12 @@ impl Launcher {
         let layout_id = ui.id().with(("page height", page));
         let previous = ui.data(|d| d.get_temp::<f32>(layout_id));
         let gap = ui.spacing().item_spacing.y;
+        let full_height = ui.ctx().content_rect().height() >= DEFAULT_SIZE.y;
         let layout = |body: f32| {
+            // Expanding the file list must not move the review's Back link.
+            if page == Screen::Changes {
+                return (full_height, 0);
+            }
             // Reserve the full collapsed media chooser (including a
             // drive row) so the banner and buttons stay put when the
             // player switches sources at the default window size.
@@ -2094,6 +2088,17 @@ impl Launcher {
                     self.scan_results(ui);
                 });
             return;
+        }
+        if page == Screen::Changes {
+            let idle = self.job.is_none();
+            let back = egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(24, 2))
+                .show(ui, |ui| back_to(ui, "Back to scan results", idle))
+                .inner;
+            if back || (idle && ui.input(|i| i.key_pressed(egui::Key::Escape))) {
+                self.cancel_preview();
+                return;
+            }
         }
         let body = egui::ScrollArea::vertical()
             .id_salt(page)

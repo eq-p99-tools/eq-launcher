@@ -2,3 +2,6 @@ fixes:
   - |
     Scan results now label cursors by name, such as **Cursor: Blue Glow**.
     Removed the extra text beside the cursor choices in **Files & packs**.
+  - |
+    **Back to scan results** stays visible as you scroll through **Review changes**.
+    Use that link or press Escape to return without applying changes.
