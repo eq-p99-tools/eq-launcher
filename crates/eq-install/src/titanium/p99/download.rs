@@ -1,13 +1,17 @@
 //! Fetch only the manifest-selected ZIP. The caller compares its SHA-256
 //! before passing any bytes to the archive reader.
 use super::super::{active, fetch::Pace};
-use crate::{Control, manifest::P99Release, transfers::Settings};
+use crate::{
+    Control,
+    manifest::P99Release,
+    transfers::{self, Settings},
+};
 use anyhow::{Context, Result, ensure};
 use reqwest::{
     StatusCode,
     header::{self, HeaderMap},
 };
-use std::{io::Read, time::Duration};
+use std::io::Read;
 
 pub(super) fn fetch(
     release: &P99Release,
@@ -21,7 +25,10 @@ pub(super) fn fetch(
     active(control)?;
     let response = client
         .get(release.url.as_str())
-        .timeout(Duration::from_secs(25))
+        .timeout(transfers::timeout(
+            release.size,
+            settings.bytes_per_second(),
+        ))
         .header(header::ACCEPT_ENCODING, "identity")
         .send()
         .map_err(|e| e.without_url())
@@ -116,7 +123,10 @@ fn read_body(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::{
+        sync::atomic::{AtomicBool, Ordering},
+        time::Duration,
+    };
 
     #[test]
     fn rejects_redirect_partial_html_encoded_and_wrong_length() {

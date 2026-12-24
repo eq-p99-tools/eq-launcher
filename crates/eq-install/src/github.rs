@@ -24,13 +24,6 @@ pub(crate) fn permitted(url: &Url) -> bool {
         )
 }
 
-// Allow time for the signed asset at the configured cap, plus connection
-// and transfer overhead. Unlimited downloads have no guaranteed throughput.
-fn release_timeout(size: u64, rate: Option<u64>) -> Duration {
-    let bytes_per_second = rate.unwrap_or(256 * 1024).max(1);
-    Duration::from_secs(120_u64.saturating_add(size.div_ceil(bytes_per_second)))
-}
-
 pub(crate) fn request(url: &str, expected_size: u64, rate: Option<u64>) -> Result<Response> {
     let url = Url::parse(url)?;
     ensure!(
@@ -51,7 +44,7 @@ pub(crate) fn request(url: &str, expected_size: u64, rate: Option<u64>) -> Resul
         .no_deflate()
         .no_zstd()
         .connect_timeout(Duration::from_secs(12))
-        .timeout(release_timeout(expected_size, rate))
+        .timeout(transfers::timeout(expected_size, rate))
         .redirect(redirect::Policy::custom(|attempt| {
             if attempt.previous().len() <= 5 && permitted(attempt.url()) {
                 attempt.follow()
@@ -202,17 +195,4 @@ pub(super) fn fetch_index(index: &str, control: &Control<'_>) -> Result<Option<S
     let sig = metadata(index, &client, "sig", 64, &mut pace, control)?
         .context("update signature unavailable. Try again online.")?;
     Ok(Some(SignedIndex { doc, sig }))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn release_timeout_includes_the_paced_transfer_and_overhead() {
-        let bytes = 133_097_736;
-        assert_eq!(release_timeout(bytes, Some(1_000_000)).as_secs(), 254);
-        assert_eq!(release_timeout(bytes, Some(60_000_000)).as_secs(), 123);
-        assert_eq!(release_timeout(bytes, None).as_secs(), 628);
-    }
 }

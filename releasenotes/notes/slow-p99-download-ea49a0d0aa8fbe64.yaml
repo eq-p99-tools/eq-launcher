@@ -1,0 +1,5 @@
+fixes:
+  - |
+    Project 1999 files now download on slow connections and with a low
+    **Download** limit. Setup and P99 updates gave up after 25 seconds,
+    which was too short below about 1.3 MB/s.
