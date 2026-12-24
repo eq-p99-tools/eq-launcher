@@ -1,7 +1,7 @@
 //! Install only the signed proxy app from a privately downloaded, authenticated
 //! DMG. Never copy the image's Applications link, attributes or helper files.
 use super::{active, publish};
-use crate::{Control, hash_file, repair::Root, space};
+use crate::{Control, hash_file, repair::Root, space, trust::valid_pin};
 use anyhow::{Context, Result, ensure};
 use std::{
     fs::{self, File},
@@ -87,13 +87,7 @@ fn regular(path: &Path) -> Result<u64> {
 }
 
 fn check_pin(pin: &str) -> Result<()> {
-    ensure!(
-        pin.len() == 64
-            && pin
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
-        "Invalid proxy executable pin"
-    );
+    ensure!(valid_pin(pin), "Invalid proxy executable pin");
     Ok(())
 }
 

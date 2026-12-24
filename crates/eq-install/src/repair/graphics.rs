@@ -3,7 +3,9 @@
 //! Verified pack files and stock backups survive failed runs, so stock can be restored without a donor.
 use super::recovery::sync_dir;
 use super::{Root, check_cancel, check_mounts, copy_exact, protected, validate_path};
-use crate::{Control, Entry, Kind, fingerprint, manifest::TextureChange, packs, space};
+use crate::{
+    Control, Entry, Kind, fingerprint, manifest::TextureChange, packs, space, trust::valid_pin,
+};
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -164,13 +166,7 @@ fn validate(change: &TextureChange) -> Result<()> {
     validate_destination(path)?;
     for entry in std::iter::once(&change.original).chain(&change.variants) {
         ensure!(
-            entry.path == *path
-                && entry.kind == Kind::Required
-                && entry.sha256.len() == 64
-                && entry
-                    .sha256
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+            entry.path == *path && entry.kind == Kind::Required && valid_pin(&entry.sha256),
             "Invalid graphics entry for {path}"
         );
     }

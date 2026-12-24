@@ -4,11 +4,11 @@ use super::*;
 use crate::{
     preferences::{self, Preference},
     repair::Root,
+    trust::hex,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    fmt::Write as _,
     fs::{self, File},
     io::{Seek, SeekFrom, Write},
     path::Path,
@@ -391,11 +391,7 @@ impl Job<'_> {
                     cache.state.bytes == self.size,
                     "Archive download interrupted. Retry with the same parent folder to resume."
                 );
-                let mut actual = String::with_capacity(64);
-                for byte in cache.hash.clone().finalize() {
-                    write!(actual, "{byte:02x}")?;
-                }
-                if actual == self.expected {
+                if hex(&cache.hash.clone().finalize()) == self.expected {
                     return cache.finish(Some(self.dest));
                 }
             }

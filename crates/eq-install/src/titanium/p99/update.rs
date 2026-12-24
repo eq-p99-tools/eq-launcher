@@ -9,9 +9,9 @@ use crate::{
     manifest,
     repair::{Root, check_mounts},
     space::{self, Allocation, VolumeBudget},
+    trust::sha256,
 };
 use anyhow::{Context, Result, ensure};
-use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
@@ -116,17 +116,12 @@ impl Plan {
 }
 
 fn entry(path: &str, bytes: &[u8]) -> Entry {
-    use std::fmt::Write;
-    let mut sha256 = String::with_capacity(64);
-    for byte in Sha256::digest(bytes) {
-        write!(sha256, "{byte:02x}").expect("writing to a String");
-    }
     Entry {
         component: "titanium".into(),
         kind: Kind::Required,
         path: path.into(),
         size: bytes.len() as u64,
-        sha256,
+        sha256: sha256(bytes),
     }
 }
 

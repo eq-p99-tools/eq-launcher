@@ -14,6 +14,7 @@ use crate::{
     space::{self, Allocation},
     titanium::fetch::Pace,
     transfers::{self, Settings},
+    trust::{hex, valid_pin},
 };
 use anyhow::{Context, Result, ensure};
 use reqwest::{
@@ -26,7 +27,6 @@ use reqwest::{
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt::Write as _,
     io::{Read, Write},
     net::IpAddr,
     path::Path,
@@ -166,21 +166,6 @@ fn request(source: &str, size: u64, settings: Settings, control: &Control<'_>) -
     Ok(response)
 }
 
-fn valid_pin(pin: &str) -> bool {
-    pin.len() == 64
-        && pin
-            .bytes()
-            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-}
-
-fn hex(digest: Sha256) -> String {
-    let mut out = String::with_capacity(64);
-    for byte in digest.finalize() {
-        write!(out, "{byte:02x}").unwrap();
-    }
-    out
-}
-
 // Read at most one extra byte to force EOF (including the ZIP CRC check).
 // Don't publish partially verified files even inside the staging directory.
 fn copy_verified(
@@ -234,7 +219,7 @@ fn copy_verified(
         }
     }
     ensure!(
-        done == size && hex(hash) == pin,
+        done == size && hex(&hash.finalize()) == pin,
         "Pack size or SHA-256 mismatch"
     );
     out.flush()?;

@@ -8,6 +8,7 @@ use crate::{
     repair::Root,
     resources::Resource,
     space, transfers,
+    trust::valid_pin,
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -168,12 +169,7 @@ impl Preference for Receipt {
         crate::trust::validate_release(&self.version, "preview")?;
         ensure!(
             (1..=MAX_EXE_BYTES).contains(&self.executable.size)
-                && self.executable.sha256.len() == 64
-                && self
-                    .executable
-                    .sha256
-                    .bytes()
-                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+                && valid_pin(&self.executable.sha256),
             "Invalid NinjaLooter receipt."
         );
         Ok(())

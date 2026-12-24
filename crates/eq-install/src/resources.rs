@@ -4,7 +4,7 @@
 use crate::{
     Control, Selection, github,
     preferences::{self, Preference},
-    trust::{self, Checkpoint, Policy, TrustedKey},
+    trust::{self, Checkpoint, Policy, TrustedKey, valid_pin},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -165,8 +165,8 @@ fn validate_packages(
         ensure!(
             file.url == expected
                 && (1..=128 << 20).contains(&file.size)
-                && digest(&file.sha256)
-                && file.executable_sha256.as_deref().is_some_and(digest),
+                && valid_pin(&file.sha256)
+                && file.executable_sha256.as_deref().is_some_and(valid_pin),
             "Invalid {app} resource for {suffix}"
         );
     }
@@ -194,12 +194,6 @@ pub(crate) struct Resources {
     #[serde(default, deserialize_with = "present")]
     ninjalooter: Option<NinjaLooter>,
     p99_lite: Lite,
-}
-
-fn digest(s: &str) -> bool {
-    s.len() == 64
-        && s.bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 impl Resources {
@@ -247,7 +241,7 @@ impl Resources {
                     && url.fragment().is_none()
                     && url.query().is_none()
                     && archive.executable_sha256.is_none()
-                    && digest(&archive.sha256)
+                    && valid_pin(&archive.sha256)
                     && archive.size > 0,
                 "Invalid Titanium resource"
             );
@@ -260,7 +254,7 @@ impl Resources {
         }
         let mut last = 0;
         ensure!(
-            digest(&self.p99_lite.stock_paths_sha256),
+            valid_pin(&self.p99_lite.stock_paths_sha256),
             "Missing P99 inventory identity"
         );
         for &[from, to] in &self.p99_lite.omit {

@@ -54,12 +54,6 @@ pub(crate) fn member(e: &Entry) -> Result<(&str, &str)> {
         .context("Expected an archive and texture name")
 }
 
-fn digest(s: &str) -> bool {
-    s.len() == 64
-        && s.bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-}
-
 pub(super) fn validate(doc: &Manifest) -> Result<()> {
     let ids: BTreeSet<_> = doc
         .components
@@ -118,9 +112,9 @@ pub(super) fn validate(doc: &Manifest) -> Result<()> {
     let mut outputs = BTreeSet::new();
     for r in &doc.compositions {
         ensure!(
-            digest(&r.sha256)
+            valid_pin(&r.sha256)
                 && r.size > 0
-                && digest(&r.base_sha256)
+                && valid_pin(&r.base_sha256)
                 && !r.overlays.is_empty()
                 && r.overlays.windows(2).all(|w| w[0] < w[1])
                 && keys.insert((&r.archive, &r.base_sha256, &r.overlays))
@@ -147,7 +141,7 @@ pub(super) fn validate(doc: &Manifest) -> Result<()> {
         {
             ensure!(
                 n > 0
-                    && digest(hash)
+                    && valid_pin(hash)
                     && outputs.insert((&r.archive, hash))
                     && !doc
                         .files

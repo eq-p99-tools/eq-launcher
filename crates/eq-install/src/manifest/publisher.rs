@@ -1,7 +1,7 @@
 //! Publisher references are data only. Schema validation neither authenticates
 //! a manifest nor authorizes opening a URL or extracting archive members.
 use super::{Manifest, validate_path};
-use crate::{Entry, repair::torrent};
+use crate::{Entry, repair::torrent, trust::valid_pin};
 use anyhow::{Context, Result, ensure};
 use reqwest::Url;
 use serde::Deserialize;
@@ -80,12 +80,6 @@ pub(crate) fn validate_publisher_url(raw: &str) -> Result<()> {
     Ok(())
 }
 
-fn hex(s: &str, len: usize) -> bool {
-    s.len() == len
-        && s.bytes()
-            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-}
-
 impl Archive {
     /// A ZIP can unpack at the pack root, or supply flat texture files
     /// for one named S3D directory inside a graphics pack.
@@ -104,7 +98,7 @@ impl Archive {
 fn archive(a: &Archive) -> Result<()> {
     validate_publisher_url(&a.url)?;
     ensure!(
-        hex(&a.sha256, 64) && (1..=8u64 << 30).contains(&a.size),
+        valid_pin(&a.sha256) && (1..=8u64 << 30).contains(&a.size),
         "Invalid publisher ZIP pin"
     );
     if !a.strip_prefix.is_empty() {

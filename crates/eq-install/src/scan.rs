@@ -1,6 +1,8 @@
 //! Read-only inspection. Match directory entries against the selection without
 //! constructing filesystem paths from manifest strings.
-use crate::{Control, Entry, Finding, Fingerprint, Kind, Report, Selection, State, fingerprint};
+use crate::{
+    Control, Entry, Finding, Fingerprint, Kind, Report, Selection, State, fingerprint, linked,
+};
 use anyhow::{Result, ensure};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -16,17 +18,6 @@ use std::{
 fn check(control: &Control<'_>) -> Result<()> {
     ensure!(!control.cancel.load(Ordering::Relaxed), "cancelled");
     Ok(())
-}
-
-fn linked(meta: &Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-    }
-    #[cfg(not(windows))]
-    meta.is_symlink()
 }
 
 // Check parents first so an intermediate symlink does not redirect inspection.

@@ -161,14 +161,19 @@ fn identifier(s: &str) -> bool {
 }
 
 pub(crate) fn sha256(bytes: &[u8]) -> String {
-    let mut hex = String::with_capacity(64);
-    for byte in digest::digest(&digest::SHA256, bytes).as_ref() {
+    hex(digest::digest(&digest::SHA256, bytes).as_ref())
+}
+
+pub(crate) fn hex(digest: &[u8]) -> String {
+    let mut hex = String::with_capacity(2 * digest.len());
+    for byte in digest {
         write!(hex, "{byte:02x}").expect("writing to a String");
     }
     hex
 }
 
-fn valid_pin(pin: &str) -> bool {
+/// Whether this is a SHA-256 checksum as [hex] writes it.
+pub(crate) fn valid_pin(pin: &str) -> bool {
     pin.len() == 64
         && pin
             .bytes()

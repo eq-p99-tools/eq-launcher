@@ -1,13 +1,12 @@
 //! Shared, bounded JSON preferences in a private per-user directory.
-use crate::repair::Root;
+use crate::{repair::Root, trust::sha256};
 use anyhow::{Context, Result, ensure};
 use serde::{Serialize, de::DeserializeOwned};
-use sha2::{Digest, Sha256};
-use std::{fmt::Write as _, time::UNIX_EPOCH};
 use std::{
     fs::{self, File},
     io::{ErrorKind, Read, Write},
     path::{Component, Path, PathBuf},
+    time::UNIX_EPOCH,
 };
 use tempfile::NamedTempFile;
 
@@ -110,14 +109,6 @@ pub(crate) fn save<T: Preference>(path: &Path, settings: &T) -> Result<()> {
     Ok(())
 }
 
-fn digest(bytes: &[u8]) -> Result<String> {
-    let mut key = String::with_capacity(64);
-    for byte in Sha256::digest(bytes) {
-        write!(key, "{byte:02x}")?;
-    }
-    Ok(key)
-}
-
 /// Volume and file ID. They tell directories apart however their paths are
 /// spelled, but on Unix only until the next restart: device numbers follow the
 /// order in which drives are found, and Linux numbers the files on an exFAT
@@ -194,7 +185,7 @@ fn identify(path: &Path, purpose: Purpose) -> Result<(Root, String, String)> {
         "Choose an absolute installation path without '..'"
     );
     let root = Root::open(path)?;
-    let location = digest(root.path.as_os_str().as_encoded_bytes())?;
+    let location = sha256(root.path.as_os_str().as_encoded_bytes());
     let (volume, index) = volume_and_file(&root.path)?;
     let created = root.path.metadata()?.created();
     let created = created
@@ -209,7 +200,7 @@ fn identify(path: &Path, purpose: Purpose) -> Result<(Root, String, String)> {
     #[cfg(not(target_os = "linux"))]
     let exfat = false;
     let directory = directory_key(purpose, volume, index, created, exfat);
-    let directory = digest(directory.as_bytes())?;
+    let directory = sha256(directory.as_bytes());
     root.check()?;
     Ok((root, location, directory))
 }

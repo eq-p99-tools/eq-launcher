@@ -1,4 +1,5 @@
 //! Shared installation contracts. All paths in manifests use forward slashes.
+use std::fs::Metadata;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
@@ -185,10 +186,18 @@ fn fingerprint(path: &Path, control: &Control<'_>) -> Result<Fingerprint> {
         size += n as u64;
         hash.update(&buf[..n]);
     }
-    use std::fmt::Write;
-    let mut hex = String::with_capacity(64);
-    for byte in hash.finalize() {
-        write!(hex, "{byte:02x}")?;
+    let sha256 = trust::hex(&hash.finalize());
+    Ok(Fingerprint { size, sha256 })
+}
+
+/// Whether a path leads elsewhere: a symlink or, on Windows, any reparse point.
+fn linked(meta: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const REPARSE_POINT: u32 = 0x400;
+        meta.file_attributes() & REPARSE_POINT != 0
     }
-    Ok(Fingerprint { size, sha256: hex })
+    #[cfg(not(windows))]
+    meta.is_symlink()
 }

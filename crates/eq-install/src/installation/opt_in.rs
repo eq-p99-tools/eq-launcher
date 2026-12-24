@@ -1,6 +1,9 @@
 //! Per-installation opt-ins, stored in separate files for each feature.
 //! Only `Ok(Some(true))` enables a feature. Verify the files separately.
-use crate::preferences::{self, Preference, identity, read_settings};
+use crate::{
+    preferences::{self, Preference, identity, read_settings},
+    trust::valid_pin,
+};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, path::Path};
@@ -28,13 +31,7 @@ impl Preference for Settings {
         let mut seen = HashSet::new();
         for choice in &self.choices {
             for key in [&choice.location, &choice.directory] {
-                ensure!(
-                    key.len() == 64
-                        && key
-                            .bytes()
-                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
-                    "Invalid installation identity"
-                );
+                ensure!(valid_pin(key), "Invalid installation identity");
             }
             ensure!(
                 seen.insert(&choice.location),

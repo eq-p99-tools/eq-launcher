@@ -6,6 +6,7 @@ use crate::{
     Fingerprint,
     installation::opt_in,
     preferences::{self, Preference},
+    trust::valid_pin,
 };
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -23,13 +24,6 @@ struct Package {
     url: String,
     size: u64,
     inner: String,
-}
-
-fn digest(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
 }
 
 pub(super) fn executable(folder: &Path) -> PathBuf {
@@ -77,7 +71,7 @@ impl Preference for Receipt {
         ensure!(
             Version::parse(&self.version)?.major == 2
                 && (1..=LIMIT).contains(&self.executable.size)
-                && digest(&self.executable.sha256),
+                && valid_pin(&self.executable.sha256),
             "Invalid proxy release receipt"
         );
         Ok(())

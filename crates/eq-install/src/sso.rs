@@ -6,6 +6,7 @@
 //! As with local repairs, use trusted directories without concurrent writers.
 //! The proxy reopens its own configuration after the final launcher check.
 
+use crate::linked;
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
@@ -72,16 +73,6 @@ impl Settings {
         ensure!(!self.proxy_only, "Turn off proxy-only mode to use SSO.");
         Ok(())
     }
-}
-
-fn linked(meta: &Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        meta.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
-    meta.is_symlink()
 }
 
 fn local_path(path: &Path) -> bool {

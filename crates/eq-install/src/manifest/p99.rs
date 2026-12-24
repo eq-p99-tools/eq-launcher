@@ -1,6 +1,7 @@
 //! P99 package metadata is authoritative only in an authenticated data
 //! release. A player inventory cannot grant trust.
 use super::Manifest;
+use crate::trust::valid_pin;
 use anyhow::{Result, ensure};
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -54,14 +55,7 @@ impl P99Release {
             (1..=64 * 1024 * 1024).contains(&self.size),
             "Invalid P99 ZIP size"
         );
-        ensure!(
-            self.sha256.len() == 64
-                && self
-                    .sha256
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
-            "Invalid P99 ZIP SHA-256"
-        );
+        ensure!(valid_pin(&self.sha256), "Invalid P99 ZIP SHA-256");
         crate::manifest::validate_publisher_url(&self.url)
     }
 }

@@ -1,6 +1,6 @@
 //! File operations stay under the reviewed root, on the same mount.
 use super::*;
-use crate::{fingerprint, manifest::validate_path};
+use crate::{fingerprint, manifest::validate_path, trust::valid_pin};
 use std::{
     fs::{self, File},
     io::{Read, Write},
@@ -143,14 +143,7 @@ pub(super) fn verify(
 }
 
 pub(super) fn backup(file: &Fingerprint) -> Result<String> {
-    ensure!(
-        file.sha256.len() == 64
-            && file
-                .sha256
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
-        "Invalid map backup digest"
-    );
+    ensure!(valid_pin(&file.sha256), "Invalid map backup digest");
     Ok(format!(".eq-launcher-maps/original/{}.bak", file.sha256))
 }
 

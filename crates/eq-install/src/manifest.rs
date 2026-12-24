@@ -2,7 +2,7 @@
 //! Schema 1 is documented alongside the synthetic inventory in fixtures/.
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{Entry, Kind, Selection};
+use crate::{Entry, Kind, Selection, trust::valid_pin};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 
@@ -865,15 +865,7 @@ impl Manifest {
                 "unknown owner {}",
                 file.component
             );
-            ensure!(
-                file.sha256.len() == 64
-                    && file
-                        .sha256
-                        .bytes()
-                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
-                "invalid SHA-256 for {}",
-                file.path
-            );
+            ensure!(valid_pin(&file.sha256), "invalid SHA-256 for {}", file.path);
             ensure!(
                 owners.insert((&file.path, &file.component)),
                 "duplicate file {} in {}",
