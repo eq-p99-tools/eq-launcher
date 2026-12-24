@@ -56,7 +56,7 @@ fn imported_graphics_do_not_hide_the_cursor_download_or_real_missing_files() -> 
     let labels = manifest::component_labels(bundle.manifest())?;
     review.group_files(&report, &labels);
     let rows = scan_frames(&mut review, &report)(vec![]);
-    assert!(rows.contains_key("Example cursor") && rows.contains_key("To install"));
+    assert!(rows.contains_key("Cursor: Example cursor") && rows.contains_key("To install"));
     assert!(rows.contains_key("Review changes (1)"));
     assert!(!rows.keys().any(|name| name.contains("can’t be repaired")));
     report.findings.push(Finding {

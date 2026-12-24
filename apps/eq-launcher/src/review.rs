@@ -169,7 +169,8 @@ impl Review {
             if let [index] = files.indices.as_slice() {
                 let entry = &self.expected[&report.findings[*index].path];
                 if installable && eq_install::manifest::is_cursor(entry) {
-                    self.single_installs.insert(*index, files.label);
+                    self.single_installs
+                        .insert(*index, format!("Cursor: {}", files.label));
                 }
                 continue;
             }
