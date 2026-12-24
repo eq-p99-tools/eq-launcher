@@ -1583,7 +1583,7 @@ impl Launcher {
                 (back, again)
             })
             .inner;
-        if back || (!updating && ui.input(|i| i.key_pressed(egui::Key::Escape))) {
+        if back {
             self.open_files();
             self.enter_pack_selection();
             return;
@@ -2095,7 +2095,7 @@ impl Launcher {
                 .inner_margin(egui::Margin::symmetric(24, 2))
                 .show(ui, |ui| back_to(ui, "Back to scan results", idle))
                 .inner;
-            if back || (idle && ui.input(|i| i.key_pressed(egui::Key::Escape))) {
+            if back {
                 self.cancel_preview();
                 return;
             }

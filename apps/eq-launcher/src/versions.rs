@@ -176,7 +176,7 @@ impl Check {
         if let Some(job) = &self.transfer {
             session::install_progress(
                 ctx,
-                &format!("Updating {}…", job.app.name()),
+                session::Progress::Installing(&format!("Updating {}…", job.app.name())),
                 &self.stop,
                 *job.progress.lock().unwrap(),
             );

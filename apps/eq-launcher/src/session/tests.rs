@@ -411,6 +411,17 @@ fn proxy_progress_is_modal_without_changing_play_layout_or_leaking_clicks() {
     for label in ["Installing P99 Login Proxy", "Cancel", "1.0 / 2.0 MiB"] {
         assert!(ctx.content_rect().contains_rect(rect(&busy, label)));
     }
+    frame(
+        &mut session,
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert!(!session.managed.as_ref().unwrap().cancelled());
     // A backdrop click over Files & packs must cancel setup without navigating.
     let pos = rect(&busy, "Files & packs").center();
     let mut events = vec![egui::Event::PointerMoved(pos)];
@@ -427,7 +438,7 @@ fn proxy_progress_is_modal_without_changing_play_layout_or_leaking_clicks() {
 }
 
 #[test]
-fn escape_precedes_completed_utility_setup_and_prevents_launch() {
+fn escape_does_not_cancel_utility_setup_or_launch_the_utility() {
     let ctx = egui::Context::default();
     theme(&ctx);
     let (job, tx) = Job::pending();
@@ -457,7 +468,7 @@ fn escape_precedes_completed_utility_setup_and_prevents_launch() {
     })
     .textures_delta
     .clear();
-    assert!(!session.utilities.proxy && session.managed.is_none());
+    assert!(session.utilities.proxy && session.managed.is_none());
     assert!(!session.active() && session.message.is_none());
 }
 

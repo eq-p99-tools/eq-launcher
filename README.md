@@ -216,6 +216,10 @@ Under **More**, use **Switch game folder** for another existing installation
 or **Install another copy** for a new one. Cancelling setup keeps the
 previous selection.
 
+Press **Escape** to dismiss an open menu or dialog first. Otherwise it follows
+the enabled **Back** link one screen at a time. On the home and Play screens
+it leaves the launcher open. Use **Cancel** to stop an installation or repair.
+
 The launcher saves just the local game folder in `installation.json`
 under the per-user configuration directory. If the drive is unavailable,
 the setup screen returns and the saved path is preserved. Restarting
@@ -341,7 +345,7 @@ NinjaLooter lives in `NinjaLooter/NinjaLooter.exe` on Windows or
    kept. Cancellation or a checksum failure stops the installation.
    Repairs use BitTorrent when available.
    The preview count on Scan results is an estimate.
-   **Back to scan results**, **Cancel** or Escape returns to the scan without writing.
+   **Back to scan results** or Escape returns to the scan without writing.
 6. Close the game and choose **Apply changes** once. The launcher downloads
    and verifies the entire list before installing the files and scanning again.
    Review any remaining differences. After an interruption, **Try again**

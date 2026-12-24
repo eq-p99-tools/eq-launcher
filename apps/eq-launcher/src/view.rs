@@ -844,7 +844,25 @@ pub fn back_to(ui: &mut Ui, label: &str, enabled: bool) -> bool {
         vec![tip + egui::vec2(5., -5.), tip, tip + egui::vec2(5., 5.)],
         stroke,
     ));
+    // Let egui dismiss the topmost menu or dialog before navigating the page.
+    // Consume a fresh press only, so holding Escape never skips a screen.
     link.clicked()
+        || (link.enabled()
+            && !egui::Popup::is_any_open(ui.ctx())
+            && ui.memory(|m| m.top_modal_layer().is_none())
+            && ui.input_mut(|input| {
+                input.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Key {
+                            key: egui::Key::Escape,
+                            pressed: true,
+                            repeat: false,
+                            ..
+                        }
+                    )
+                }) && input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+            }))
 }
 
 pub fn primary(ui: &mut Ui, label: &str, enabled: bool) -> bool {

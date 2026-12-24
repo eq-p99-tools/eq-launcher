@@ -17,12 +17,19 @@ mod remembered;
 mod tests;
 mod utilities;
 
+#[derive(Clone, Copy)]
+pub(super) enum Progress<'a> {
+    Pending(&'a str),
+    Installing(&'a str),
+}
+
 pub(super) fn install_progress(
     ctx: &egui::Context,
-    title: &str,
+    step: Progress<'_>,
     cancel: &AtomicBool,
     (done, total): (usize, usize),
 ) {
+    let (Progress::Pending(title) | Progress::Installing(title)) = step;
     let closing = ctx.input(|i| i.viewport().close_requested());
     if closing {
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -45,7 +52,12 @@ pub(super) fn install_progress(
             );
         }
     });
-    if closing || modal.should_close() || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    // Escape can still dismiss a pending launch check, including on its
+    // first frame. Once we're installing, leave the transfer running.
+    let escape = matches!(step, Progress::Pending(_))
+        && !modal.any_popup_open
+        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    if closing || modal.backdrop_response.clicked() || escape {
         cancel.store(true, Ordering::Relaxed);
     }
 }

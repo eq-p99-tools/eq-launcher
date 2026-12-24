@@ -111,13 +111,14 @@ impl Job {
 
     pub(super) fn draw(&self, ctx: &egui::Context) {
         let progress = *self.progress.lock().unwrap();
-        let title = match self.request {
-            Request::InstallProxy => "Installing P99 Login Proxy",
-            Request::LaunchProxy => "Starting P99 Login Proxy",
-            Request::InstallNinja(_) => "Installing NinjaLooter",
-            Request::LaunchNinja => "Starting NinjaLooter",
+        use crate::session::Progress;
+        let step = match self.request {
+            Request::InstallProxy => Progress::Installing("Installing P99 Login Proxy"),
+            Request::LaunchProxy => Progress::Pending("Starting P99 Login Proxy"),
+            Request::InstallNinja(_) => Progress::Installing("Installing NinjaLooter"),
+            Request::LaunchNinja => Progress::Pending("Starting NinjaLooter"),
         };
-        crate::session::install_progress(ctx, title, &self.cancel, progress);
+        crate::session::install_progress(ctx, step, &self.cancel, progress);
         ctx.request_repaint_after(Duration::from_millis(100));
     }
 

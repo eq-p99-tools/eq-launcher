@@ -1,0 +1,5 @@
+fixes:
+  - |
+    **Escape** now follows the **Back** link in setup and **Files & packs**.
+    It dismisses open menus and dialogs first. Installations and repairs
+    keep running until you choose **Cancel**.

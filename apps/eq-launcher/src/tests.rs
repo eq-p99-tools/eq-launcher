@@ -906,6 +906,51 @@ fn review_with_ma(target: &Path, missing_file: bool) -> Result<Launcher> {
 }
 
 #[test]
+fn escape_respects_a_dialog_and_a_disabled_review_back_link() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let mut app = review_with_ma(folder.path(), true)?;
+    let ctx = egui::Context::default();
+    let mut modal = true;
+    let mut frame = |app: &mut Launcher, escape: bool| {
+        let mut input = egui::RawInput::default();
+        if escape {
+            input
+                .events
+                .extend([true, false].map(|pressed| egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }));
+        }
+        ctx.run_ui(input, |ui| {
+            app.draw(ui);
+            if modal {
+                let dialog =
+                    egui::Modal::new("test-dialog".into()).show(ui.ctx(), |ui| ui.label("Confirm"));
+                modal = !dialog.should_close();
+            }
+        })
+        .textures_delta
+        .clear();
+    };
+    frame(&mut app, false);
+    frame(&mut app, true);
+    assert_eq!(app.screen(), Screen::Changes);
+    let (job, _hold) = Job::pending_pack_check();
+    app.job = Some(job);
+    frame(&mut app, false);
+    frame(&mut app, true);
+    assert_eq!(app.screen(), Screen::Changes);
+    assert!(!app.job.take().unwrap().cancelled());
+    frame(&mut app, true);
+    assert_eq!(app.screen(), Screen::Results);
+    assert!(!modal);
+    Ok(())
+}
+
+#[test]
 fn review_back_link_stays_fixed_while_scrolling_and_restores_scan() -> Result<()> {
     use egui::{Event, Pos2, Rect, vec2};
     let temp = tempfile::tempdir()?;

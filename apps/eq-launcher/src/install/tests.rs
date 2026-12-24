@@ -562,6 +562,50 @@ fn click(app: &mut crate::Launcher, ctx: &egui::Context, name: &str) {
 }
 
 #[test]
+fn escape_closes_the_menu_before_leaving_files_and_stops_at_the_root() -> Result<()> {
+    use crate::Screen;
+    let temp = tempfile::tempdir()?;
+    for play in [false, true] {
+        let ctx = egui::Context::default();
+        theme(&ctx);
+        let mut app = crate::Launcher::new()?;
+        if play {
+            app.select_game(temp.path(), crate::SelectionSource::Resume)?;
+        }
+        let root = if play { Screen::Play } else { Screen::Home };
+        let key = |pressed| egui::Event::Key {
+            key: Escape,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        app.files = true;
+        click(&mut app, &ctx, "Transfer limits");
+        assert!(egui::Popup::is_any_open(&ctx));
+        render_compact(&mut app, &ctx, vec![key(true)]);
+        assert!(!egui::Popup::is_any_open(&ctx));
+        // Holding the same key through the popup closing must not go Back.
+        render_compact(&mut app, &ctx, vec![key(true), key(false)]);
+        assert_eq!(app.screen(), Screen::Files);
+        render_compact(&mut app, &ctx, vec![key(true), key(false)]);
+        assert_eq!(app.screen(), root);
+        app.install = Some(Wizard::default());
+        render_compact(&mut app, &ctx, vec![key(true), key(false)]);
+        assert_eq!(app.screen(), root);
+        let output = render_compact(&mut app, &ctx, vec![key(true), key(false)]);
+        assert_eq!(app.screen(), root);
+        assert!(
+            !output
+                .viewport_output
+                .values()
+                .any(|viewport| viewport.commands.contains(&egui::ViewportCommand::Close))
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn compact_limits_open_on_play_and_files_and_share_setup_settings() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let ctx = egui::Context::default();

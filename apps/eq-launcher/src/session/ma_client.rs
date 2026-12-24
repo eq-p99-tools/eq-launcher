@@ -1,5 +1,6 @@
 //! MA Client release checks and installation never start a game. The only
 //! handoff to Play is an executable path selected in the foreground.
+use super::Progress;
 use crate::view::{GOLD, MINT, MUTED, back_link, confirmation, primary};
 use anyhow::{Result, ensure};
 use eframe::egui::{self, Ui};
@@ -126,7 +127,7 @@ fn check(
 }
 
 struct Job {
-    title: &'static str,
+    step: Progress<'static>,
     cancel: Arc<AtomicBool>,
     progress: Arc<Mutex<(usize, usize)>>,
     result: mpsc::Receiver<Result<Outcome>>,
@@ -134,7 +135,7 @@ struct Job {
 
 impl Job {
     fn start(
-        title: &'static str,
+        step: Progress<'static>,
         run: impl FnOnce(&Control<'_>) -> Result<Outcome> + Send + 'static,
     ) -> Result<Self> {
         let (tx, result) = mpsc::channel();
@@ -152,7 +153,7 @@ impl Job {
             let _ = tx.send(result);
         })?;
         Ok(Self {
-            title,
+            step,
             cancel,
             progress,
             result,
@@ -278,9 +279,10 @@ impl Dialog {
                     Some(format!("Could not read update settings. {error:#}"));
             }
         }
-        dialog.begin(Job::start("Verifying installed MA Client…", |control| {
-            Local::read(control).map(Outcome::Local)
-        }));
+        dialog.begin(Job::start(
+            Progress::Pending("Verifying installed MA Client…"),
+            |control| Local::read(control).map(Outcome::Local),
+        ));
         dialog
     }
 
@@ -303,14 +305,17 @@ impl Dialog {
             local_launch: true,
             ..Self::default()
         };
-        dialog.begin(Job::start("Verifying installed MA Client…", |control| {
-            check(
-                Trigger::Launch,
-                ma_update::current(control)?,
-                control,
-                || Ok(None),
-            )
-        }));
+        dialog.begin(Job::start(
+            Progress::Pending("Verifying installed MA Client…"),
+            |control| {
+                check(
+                    Trigger::Launch,
+                    ma_update::current(control)?,
+                    control,
+                    || Ok(None),
+                )
+            },
+        ));
         dialog
     }
 
@@ -319,12 +324,12 @@ impl Dialog {
             trigger: Some(trigger),
             ..Self::default()
         };
-        let title = if trigger == Trigger::Install {
-            "Installing MA Client…"
+        let step = if trigger == Trigger::Install {
+            Progress::Installing("Installing MA Client…")
         } else {
-            "Checking MA Client…"
+            Progress::Pending("Checking MA Client…")
         };
-        dialog.begin(Job::start(title, move |control| {
+        dialog.begin(Job::start(step, move |control| {
             let installed = ma_update::current(control)?;
             let result = check(trigger, installed, control, || {
                 if !ma_update::begin_check(trigger == Trigger::Launch)? {
@@ -390,9 +395,10 @@ impl Dialog {
             Answer::Cancel => Action::Close,
             Answer::Keep => Action::Managed(offer.installed.1, trigger, None),
             Answer::Update => {
-                self.begin(Job::start("Updating MA Client…", move |control| {
-                    ma_update::install(&offer.plan, control).map(Outcome::Selected)
-                }));
+                self.begin(Job::start(
+                    Progress::Installing("Updating MA Client…"),
+                    move |control| ma_update::install(&offer.plan, control).map(Outcome::Selected),
+                ));
                 ctx.request_repaint();
                 Action::Stay
             }
@@ -407,7 +413,7 @@ impl Dialog {
             return;
         };
         self.begin(Job::start(
-            "Restoring previous MA Client…",
+            Progress::Installing("Restoring previous MA Client…"),
             move |control| {
                 ensure!(
                     ma_update::previous()?.as_ref() == Some(&expected),
@@ -574,7 +580,7 @@ impl Dialog {
         }
         if let Some(job) = &self.job {
             let progress = *job.progress.lock().unwrap();
-            super::install_progress(ctx, job.title, &job.cancel, progress);
+            super::install_progress(ctx, job.step, &job.cancel, progress);
             // Handle dismissal before a simultaneous successful launch check.
             let Some(result) = job.poll(ctx) else {
                 return Action::Stay;
@@ -786,7 +792,7 @@ mod tests {
         let (_tx, result) = mpsc::channel();
         s.ma_dialog.as_mut().unwrap().include_prereleases = Some(false);
         s.ma_dialog.as_mut().unwrap().job = Some(Job {
-            title: "Checking",
+            step: Progress::Pending("Checking"),
             cancel: Arc::new(AtomicBool::new(false)),
             progress: Arc::new(Mutex::new((0, 0))),
             result,
@@ -908,7 +914,7 @@ mod tests {
     #[test]
     fn worker_reports_progress_and_honors_cancellation() -> Result<()> {
         let (tx, rx) = mpsc::channel();
-        let job = Job::start("test", move |control| {
+        let job = Job::start(Progress::Pending("test"), move |control| {
             (control.progress)(128, 1024);
             tx.send(())?;
             let deadline = std::time::Instant::now() + Duration::from_secs(4);
@@ -1142,7 +1148,7 @@ mod tests {
         let mut dialog = Dialog {
             trigger: Some(Trigger::Startup),
             job: Some(Job {
-                title: "Checking",
+                step: Progress::Pending("Checking"),
                 cancel: Arc::new(AtomicBool::new(false)),
                 progress: Arc::new(Mutex::new((0, 0))),
                 result,
@@ -1165,7 +1171,7 @@ mod tests {
         let mut dialog = Dialog {
             trigger: Some(Trigger::Launch),
             job: Some(Job {
-                title: "Checking",
+                step: Progress::Pending("Checking"),
                 cancel: Arc::new(AtomicBool::new(false)),
                 progress: Arc::new(Mutex::new((0, 0))),
                 result,
