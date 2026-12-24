@@ -20,6 +20,14 @@ pub fn review_title(text: impl Into<String>) -> RichText {
     RichText::new(text).size(18.).color(GOLD)
 }
 
+pub fn pack_label(name: &str, cursor: bool) -> String {
+    if cursor {
+        format!("Cursor: {name}")
+    } else {
+        name.to_owned()
+    }
+}
+
 pub fn file_group(text: impl Into<String>) -> RichText {
     RichText::new(text).color(MINT)
 }

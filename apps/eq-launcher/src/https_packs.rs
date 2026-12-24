@@ -344,7 +344,7 @@ fn summary(inventory: &crate::Catalog, batches: &[Batch]) -> Result<Vec<(String,
         .filter_map(|opt| {
             grouped
                 .remove(opt.id.as_str())
-                .map(|size| (opt.label.clone(), size))
+                .map(|size| (crate::view::pack_label(&opt.label, opt.cursor), size))
         })
         .collect();
     ensure!(grouped.is_empty(), "Unknown publisher component");
@@ -805,7 +805,7 @@ impl Preview {
             status(if matches!(batch, Batch::CachedCursor(_)) {
                 crate::job::Phase::Verifying
             } else {
-                crate::job::Phase::Downloading(label.label.clone())
+                crate::job::Phase::Downloading(crate::view::pack_label(&label.label, label.cursor))
             });
             let received = std::sync::atomic::AtomicUsize::new(0);
             let transfer = Control {
@@ -1014,6 +1014,7 @@ mod tests {
             assert!(
                 matches!(batches.as_slice(),[Batch::File(src,entry)] if src==url && entry.path==path)
             );
+            assert_eq!(summary(&catalog, &batches)?, [("Cursor: Arrow".into(), 42)]);
             let sources = manifest::cursor_sources(&catalog.bytes)?;
             assert_eq!(sources.len(), 1);
             assert_eq!(sources[0].1, url);

@@ -168,9 +168,10 @@ impl Review {
                 .all(|&i| self.repairable.contains(&report.findings[i].path));
             if let [index] = files.indices.as_slice() {
                 let entry = &self.expected[&report.findings[*index].path];
-                if installable && eq_install::manifest::is_cursor(entry) {
+                let cursor = eq_install::manifest::is_cursor(entry);
+                if installable && cursor {
                     self.single_installs
-                        .insert(*index, format!("Cursor: {}", files.label));
+                        .insert(*index, crate::view::pack_label(&files.label, cursor));
                 }
                 continue;
             }

@@ -1,6 +1,6 @@
 fixes:
   - |
-    Scan results now label cursors by name, such as **Cursor: Blue Glow**.
+    Scans and downloads now identify cursors by name, such as **Cursor: Blue Glow**.
     Removed the extra text beside the cursor choices in **Files & packs**.
   - |
     **Back to scan results** stays visible as you scroll through **Review changes**.
