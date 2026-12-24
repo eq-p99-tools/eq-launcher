@@ -254,6 +254,7 @@ fn prompt(
 pub(super) struct Dialog {
     // None is the advanced local selection and recovery dialog.
     trigger: Option<Trigger>,
+    local_launch: bool,
     local: Option<Local>,
     offer: Option<Box<Offer>>,
     rollback: bool,
@@ -283,6 +284,36 @@ impl Dialog {
         dialog
     }
 
+    pub(super) fn is_launch(&self) -> bool {
+        self.trigger == Some(Trigger::Launch)
+    }
+
+    pub(super) fn is_local_launch(&self) -> bool {
+        self.local_launch
+    }
+
+    // The release index controls downloads. Keep verifying the installed
+    // executable on the worker without polling the index or changing check times.
+    pub(super) fn launch(updates_available: bool) -> Self {
+        if updates_available {
+            return Self::start(Trigger::Launch);
+        }
+        let mut dialog = Self {
+            trigger: Some(Trigger::Launch),
+            local_launch: true,
+            ..Self::default()
+        };
+        dialog.begin(Job::start("Verifying installed MA Client…", |control| {
+            check(
+                Trigger::Launch,
+                ma_update::current(control)?,
+                control,
+                || Ok(None),
+            )
+        }));
+        dialog
+    }
+
     pub(super) fn start(trigger: Trigger) -> Self {
         let mut dialog = Self {
             trigger: Some(trigger),
@@ -301,8 +332,8 @@ impl Dialog {
                 }
                 ma_update::check_for_update(control, trigger == Trigger::Startup)
             });
-            // A newer signed withdrawal can arrive during Switch or Launch.
-            // Never turn it into the offline fallback for an installed client.
+            // A newer withdrawal cancels the offer. Only a pending launch
+            // can continue, with a fresh local check and no download.
             if !matches!(ma_update::cached_availability(), Ok(Some(true))) {
                 return Ok(Outcome::Unavailable);
             }

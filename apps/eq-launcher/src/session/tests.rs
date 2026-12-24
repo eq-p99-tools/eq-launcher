@@ -57,6 +57,84 @@ fn arrow_only_offers_installed_utilities_and_keeps_the_main_action() {
 }
 
 #[test]
+fn paused_ma_wraps_once_and_play_verifies_the_installed_copy() {
+    let mut s = Session {
+        managed_client: true,
+        native: Some("managed-client".into()),
+        ..Session::default()
+    };
+    let notice = s.launch_notice().unwrap().to_owned();
+    for width in [832., 640.] {
+        let ctx = egui::Context::default();
+        theme(&ctx);
+        let mut frame = |time, events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 58.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    let mut bar = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(ui.max_rect().shrink2(egui::vec2(24., 12.))),
+                    );
+                    s.launch_ui(&mut bar);
+                },
+            );
+            out.textures_delta.clear();
+            let mut messages = vec![];
+            let mut button = None;
+            for shape in out.shapes {
+                if let egui::Shape::Text(t) = shape.shape {
+                    if t.galley.text() == notice {
+                        assert!(!t.galley.elided);
+                        if width == 640. {
+                            assert!(t.galley.rows.len() > 1);
+                        }
+                        messages.push(t.visual_bounding_rect());
+                    } else if t.galley.text() == "Launch EQ" {
+                        button = Some(t.visual_bounding_rect());
+                    }
+                }
+            }
+            let button = button.unwrap();
+            assert_eq!(messages.len(), 1);
+            let msg = messages[0];
+            assert!(
+                msg.top() >= 0. && msg.bottom() <= 58. && msg.right() < button.left(),
+                "{msg:?} {button:?}"
+            );
+            (msg.center(), button.center())
+        };
+        let (hover, launch) = frame(0., vec![]);
+        frame(0.2, vec![egui::Event::PointerMoved(hover)]);
+        frame(1.5, vec![]);
+        if width == 640. {
+            let mut events = vec![egui::Event::PointerMoved(launch)];
+            events.extend([true, false].map(|pressed| egui::Event::PointerButton {
+                pos: launch,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }));
+            frame(2., events);
+        }
+    }
+    assert!(
+        s.ma_dialog
+            .as_ref()
+            .is_some_and(ma_client::Dialog::is_local_launch)
+    );
+    s.set_downloads(Downloads::default());
+    assert!(s.ma_dialog.is_some() && !s.active());
+}
+
+#[test]
 fn truncated_install_path_shows_one_full_tooltip() {
     let ctx = egui::Context::default();
     theme(&ctx);
@@ -204,7 +282,7 @@ fn ma_play_shows_start_modes_and_leaves_pack_selection_to_the_client() {
 }
 
 #[test]
-fn missing_downloads_preserve_saved_choices_without_launching_them() {
+fn paused_downloads_preserve_the_selection_and_still_reject_missing_clients() {
     let mut session = Session::default();
     let saved = PathBuf::from("saved-client.exe");
     let downloads = Downloads {
@@ -225,13 +303,13 @@ fn missing_downloads_preserve_saved_choices_without_launching_them() {
         proxy: false,
         ..downloads
     });
-    assert!(session.check_downloads().is_ok());
+    assert!(session.launch_notice().is_none());
     session.set_downloads(downloads);
-    assert!(session.check_downloads().is_ok());
+    assert!(session.launch_notice().is_none());
     assert_eq!(session.native, Some(saved));
     session.set_downloads(Downloads::default());
     session.resume(Path::new("second"));
-    assert!(session.check_downloads().is_ok());
+    assert!(session.launch_notice().is_none());
     assert_eq!(session.downloads, Downloads::default());
 }
 
@@ -717,9 +795,7 @@ fn one_time_client_requires_consent_and_keeps_the_default() -> Result<()> {
     let original = fs::read(&file)?;
     assert_eq!(s.alternate_name(), Some("Launch MA Client"));
     s.downloads.ma = false;
-    assert_eq!(s.alternate_name(), None);
-    assert!(s.launch_alternate().is_err());
-    s.downloads.ma = true;
+    assert_eq!(s.alternate_name(), Some("Launch MA Client"));
     // Use the recorder in place of the managed update worker's verified result.
     s.client_action(ma_client::Action::Managed(
         f.client.clone(),
@@ -735,6 +811,39 @@ fn one_time_client_requires_consent_and_keeps_the_default() -> Result<()> {
         &s.root,
         &["--eq-dir".as_ref(), s.root.as_os_str()],
     )
+}
+
+#[test]
+fn paused_ma_uses_only_the_saved_local_executable() -> Result<()> {
+    let mut f = Fixture::new(false)?;
+    let s = &mut f.session;
+    s.client_file = Some(f._temp.path().join("prefs/clients.json"));
+    let exe = f
+        ._temp
+        .path()
+        .join(format!("eq-client{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(&f.client, &exe)?;
+    s.select_client(exe.clone());
+    s.remember(Choice::Manual(exe.clone()));
+    assert!(s.manual_saved);
+    s.set_downloads(Downloads::default());
+    s.offline = true;
+    s.launch_game()?;
+    assert!(s.game.as_mut().unwrap().wait()?.success());
+    s.poll(&egui::Context::default());
+    one_call(
+        &exe,
+        &s.root,
+        &[
+            "--eq-dir".as_ref(),
+            s.root.as_os_str(),
+            "--offline".as_ref(),
+        ],
+    )?;
+    fs::write(&exe, b"changed")?;
+    assert!(s.preview_game().is_err());
+    assert!(s.ma_dialog.is_none() && !s.active());
+    Ok(())
 }
 
 #[test]

@@ -60,6 +60,7 @@ pub struct Review {
     replaceable: BTreeSet<String>,
     previous: BTreeMap<String, Vec<(u64, String)>>,
     expected: BTreeMap<String, Entry>,
+    single_installs: BTreeMap<usize, String>,
     groups: Vec<ScanGroup>,
     membership: Vec<Option<usize>>,
     indices: BTreeSet<usize>,
@@ -74,6 +75,7 @@ impl Review {
             repairable: BTreeSet::new(),
             replaceable: BTreeSet::new(),
             previous: BTreeMap::new(),
+            single_installs: BTreeMap::new(),
             groups: Vec::new(),
             membership: Vec::new(),
             rules: config.and_then(|path| Rules::load(&path, root, &selection)),
@@ -158,14 +160,19 @@ impl Review {
             self.expected.get(&f.path).map(|entry| (i, entry))
         });
         self.groups.clear();
+        self.single_installs.clear();
         for files in file_groups(missing, labels) {
-            if files.indices.len() < 2 {
-                continue;
-            }
             let installable = files
                 .indices
                 .iter()
                 .all(|&i| self.repairable.contains(&report.findings[i].path));
+            if let [index] = files.indices.as_slice() {
+                let entry = &self.expected[&report.findings[*index].path];
+                if installable && eq_install::manifest::is_cursor(entry) {
+                    self.single_installs.insert(*index, files.label);
+                }
+                continue;
+            }
             self.groups.push(ScanGroup {
                 files,
                 expanded: false,
@@ -333,7 +340,10 @@ impl Review {
                     }
                 });
             }
-            let (label, color) = if self.tab == Tab::Allowed {
+            let install = self.single_installs.get(&index);
+            let (label, color) = if install.is_some() {
+                ("To install", MINT)
+            } else if self.tab == Tab::Allowed {
                 ("Ignored", MUTED)
             } else {
                 state(f.state)
@@ -341,7 +351,7 @@ impl Review {
             let width = (ui.available_width() - 104. - ui.spacing().item_spacing.x).max(0.);
             ui.allocate_ui(egui::vec2(width, height), |ui| {
                 ui.set_width(width);
-                let name = egui::Label::new(&f.path)
+                let name = egui::Label::new(install.unwrap_or(&f.path))
                     .truncate()
                     .show_tooltip_when_elided(false);
                 ui.add(name).on_hover_ui(|ui| {

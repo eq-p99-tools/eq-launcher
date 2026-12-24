@@ -180,6 +180,15 @@ fn scope(inventory: &crate::Catalog, selection: &Selection) -> Result<Scope> {
     let components: HashSet<_> = selection
         .files
         .iter()
+        // A scan can project an imported pack onto loose game files. Its ID
+        // alone does not request the named pack directory. Keep the content
+        // layers for dependency resolution and server override priority.
+        .filter(|f| {
+            pack_folder(&f.path).is_some()
+                || options
+                    .get(f.component.as_str())
+                    .is_some_and(|o| o.kind == eq_install::Kind::Required)
+        })
         .map(|f| f.component.as_str())
         .collect();
     let extras: Vec<_> = inventory

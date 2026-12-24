@@ -1,0 +1,8 @@
+fixes:
+  - |
+    Launch EQ can still start your installed MA Client while downloads are
+    paused. The notice wraps in the launch bar and appears only once.
+  - |
+    Scan results show a new cursor by name with the status "To install".
+    Existing graphics changes no longer cause a false warning that the
+    cursor cannot be repaired.

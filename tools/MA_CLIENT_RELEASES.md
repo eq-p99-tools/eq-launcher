@@ -55,7 +55,10 @@ accepted version still protects against downgrades.
 
 New installations and upgrades require a current signed MA Client index.
 An unavailable, invalid or expired index stops the check.
-A verified installed client remains available offline.
+When downloads are paused, Launch EQ still verifies and starts the previously
+selected MA Client. The launch menu also keeps a previously accepted MA
+Client available when Titanium is selected. New selections, downloads and
+updates stay disabled until a signed index restores availability.
 
 ## Verifying the release offline
 

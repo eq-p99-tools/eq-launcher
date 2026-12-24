@@ -3,6 +3,76 @@ use eq_install::{Control, manifest, repair, scan};
 use std::fs;
 
 #[test]
+fn imported_graphics_do_not_hide_the_cursor_download_or_real_missing_files() -> Result<()> {
+    use serde_json::json;
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(include_bytes!("../../../../fixtures/demo.json"))?;
+    let path = "cursors/example/arrow.cur";
+    doc["profiles"][0]["optional"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("example"));
+    doc["components"].as_array_mut().unwrap().push(json!({
+        "id":"example", "label":"Example cursor",
+        "publisher":{"page":"https://example.org/", "files":{(path):"https://example.org/arrow.cur"}}
+    }));
+    doc["files"].as_array_mut().unwrap().push(json!({
+        "path":path, "component":"example", "kind":"skin", "size":42, "sha256":"a".repeat(64)
+    }));
+    static MANIFEST: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let bundle = crate::torrents::Bundle::Builtin {
+        manifest: MANIFEST.get_or_init(|| serde_json::to_vec(&doc).unwrap()),
+        pin: "",
+        files: &[],
+    };
+    let mut selection = manifest::resolve(bundle.manifest(), "classic", &["example".into()])?;
+    // The scan sees an imported archive in place, without a named pack folder.
+    selection.files.push(Entry {
+        component: "highres-4x-hd".into(),
+        path: "loose.s3d".into(),
+        kind: eq_install::Kind::Required,
+        size: 12,
+        sha256: "b".repeat(64),
+    });
+    let root = tempfile::tempdir()?;
+    let mut review = Review::load_with_sources(
+        Ok(root.path().join("rules.json")),
+        root.path(),
+        selection.clone(),
+        Some(&bundle),
+        &Control {
+            cancel: &false.into(),
+            progress: &|_, _| {},
+        },
+    );
+    let mut report = Report {
+        revision: selection.revision,
+        findings: vec![Finding {
+            path: path.into(),
+            state: State::Missing,
+            actual: None,
+        }],
+    };
+    let labels = manifest::component_labels(bundle.manifest())?;
+    review.group_files(&report, &labels);
+    let rows = scan_frames(&mut review, &report)(vec![]);
+    assert!(rows.contains_key("Example cursor") && rows.contains_key("To install"));
+    assert!(rows.contains_key("Review changes (1)"));
+    assert!(!rows.keys().any(|name| name.contains("can’t be repaired")));
+    report.findings.push(Finding {
+        path: "loose.s3d".into(),
+        state: State::Missing,
+        actual: None,
+    });
+    review.group_files(&report, &labels);
+    let rows = scan_frames(&mut review, &report)(vec![]);
+    assert!(rows.contains_key("1 file can’t be repaired and will be left alone."));
+    assert!(rows.contains_key("loose.s3d") && rows.contains_key("Missing"));
+    assert!(rows.contains_key("Review changes (1)"));
+    Ok(())
+}
+
+#[test]
 fn managed_update_is_reviewable_but_never_ignorable_as_a_file() -> Result<()> {
     let root = tempfile::tempdir()?;
     let selection = manifest::resolve(

@@ -97,30 +97,25 @@ impl Session {
         self.downloads = downloads;
         if !downloads.ma {
             self.automatic = None;
-            self.ma_dialog = None;
+            if !self
+                .ma_dialog
+                .as_ref()
+                .is_some_and(ma_client::Dialog::is_local_launch)
+            {
+                self.ma_dialog = None;
+            }
             self.selection = None;
         }
     }
 
-    // Never silently switch a saved client.
-    fn unavailable_selection(&self) -> Option<&'static str> {
-        if self.native.is_some() && !self.downloads.ma {
-            if self.checking_ma {
-                return Some("Checking MA Client availability…");
-            }
-            Some(
-                "MA Client is unavailable. Choose Titanium Client or try again after restarting the launcher.",
-            )
-        } else {
-            None
-        }
-    }
-
-    fn check_downloads(&self) -> Result<()> {
-        if let Some(reason) = self.unavailable_selection() {
-            anyhow::bail!(reason);
-        }
-        Ok(())
+    fn launch_notice(&self) -> Option<&str> {
+        self.message.as_deref().or_else(|| {
+            (self.is_ma() && !self.downloads.ma).then_some(if self.checking_ma {
+                "Checking MA Client availability…"
+            } else {
+                "MA Client downloads are paused. You can still play the installed version."
+            })
+        })
     }
 
     pub(super) fn can_restart(&self) -> bool {
@@ -211,7 +206,6 @@ impl Session {
     }
 
     fn preview_game(&self) -> Result<play::Plan> {
-        self.check_downloads()?;
         self.check_remembered_client()?;
         ensure!(!self.active(), "A game launch is already active.");
         if let Some(client) = &self.native {
@@ -244,7 +238,7 @@ impl Session {
     fn alternate_name(&self) -> Option<&'static str> {
         if self.is_ma() {
             Some("Launch Titanium Client")
-        } else if self.downloads.ma && self.alternate.is_some() {
+        } else if self.alternate.is_some() {
             Some("Launch MA Client")
         } else {
             None
@@ -259,12 +253,11 @@ impl Session {
         if self.is_ma() {
             return self.launch_plan(play::preview(&self.root, None)?);
         }
-        ensure!(self.downloads.ma, "MA Client is unavailable.");
         match &self.alternate {
             Some(Choice::Managed) => {
                 self.automatic = None;
                 // Launch verifies the installed release and never installs a missing client.
-                self.ma_dialog = Some(ma_client::Dialog::start(ma_client::Trigger::Launch));
+                self.ma_dialog = Some(ma_client::Dialog::launch(self.downloads.ma));
                 Ok(())
             }
             Some(Choice::Manual(path)) => {
@@ -360,21 +353,27 @@ impl Session {
         if matches!(action, Action::Stay) {
             return;
         }
-        self.ma_dialog = None;
+        let prior = self.ma_dialog.take();
         match action {
             Action::Stay | Action::Close => (),
             Action::Recheck => self.start_auto_update(),
             Action::Unavailable => {
-                self.downloads.ma = false;
-                self.message =
-                    Some("MA Client is unavailable. The launcher checks again at startup.".into());
+                self.set_downloads(Downloads {
+                    ma: false,
+                    ..self.downloads
+                });
+                if prior.is_some_and(|dialog| dialog.is_launch()) {
+                    // The index changed during a launch check. No game has started.
+                    self.ma_dialog = Some(ma_client::Dialog::launch(false));
+                } else if !self.is_ma() {
+                    self.message = Some("MA Client downloads are unavailable.".into());
+                }
             }
             Action::Error(message) => self.message = Some(message),
             Action::Select(path, managed) => self.select_ma(ClientSelection::Local(path, managed)),
             Action::Managed(path, trigger, notice) => {
                 if trigger == Trigger::Launch && !self.is_ma() {
-                    if self.downloads.ma
-                        && self.alternate == Some(Choice::Managed)
+                    if self.alternate == Some(Choice::Managed)
                         && let Err(error) =
                             play::preview_native(&self.root, &path, play::NativeMode::P99)
                                 .and_then(|plan| self.launch_plan(plan))
@@ -436,7 +435,7 @@ impl Session {
                 }
             });
         });
-        if self.is_ma() && self.downloads.ma {
+        if self.is_ma() {
             field(ui, "Start in", |ui| {
                 ui.horizontal_wrapped(|ui| {
                     if choice(ui, !self.offline, "Project 1999").clicked() {

@@ -231,9 +231,11 @@ P99 Login Proxy, NinjaLooter, Internet Archive media and Project 1999 files
 need an enabled entry for your system. Local ISOs, physical CDs and Titanium
 Client remain available independently.
 
-If MA Client becomes unavailable, your files are kept. Choose Titanium
-Client or restart the launcher when the download returns. Utilities already verified
-in this game folder remain available even if their downloads disappear.
+If MA Client downloads are paused, **Launch EQ** can still start your
+installed MA Client. If you switched back to Titanium, use the arrow beside
+**Launch EQ** to launch a previously accepted MA Client for this session.
+New installations and updates wait until downloads resume. Utilities already
+verified in this game folder remain available even if their downloads disappear.
 
 ## Play and optional SSO
 

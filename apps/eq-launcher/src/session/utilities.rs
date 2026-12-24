@@ -197,7 +197,6 @@ impl Session {
     }
 
     pub(crate) fn launch_ui(&mut self, ui: &mut Ui) {
-        let unavailable = self.unavailable_selection();
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let split =
@@ -221,7 +220,7 @@ impl Session {
                     egui::CornerRadius::same(6)
                 };
                 let launch = ui.add_enabled(
-                    idle && !self.active() && unavailable.is_none(),
+                    idle && !self.active(),
                     egui::Button::new(egui::RichText::new("Launch EQ").strong().color(INK))
                         .fill(GOLD)
                         .corner_radius(radius)
@@ -230,13 +229,13 @@ impl Session {
                 if launch.clicked() {
                     if self.managed_client {
                         self.automatic = None;
-                        self.ma_dialog = Some(ma_client::Dialog::start(ma_client::Trigger::Launch));
+                        self.ma_dialog = Some(ma_client::Dialog::launch(self.downloads.ma));
                     } else if let Err(error) = self.launch_game() {
                         self.message = Some(format!("{error:#}"));
                     }
                 }
                 ui.add_space(12.);
-                let message = self.message.as_deref().or(unavailable);
+                let message = self.launch_notice();
                 let client = if self.is_ma() {
                     MA_CLIENT
                 } else {
@@ -244,8 +243,16 @@ impl Session {
                 };
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     if let Some(msg) = message {
-                        ui.add(egui::Label::new(egui::RichText::new(msg).color(GOLD)).truncate())
-                            .on_hover_text(msg);
+                        // The fixed bar fits two lines. For longer errors, egui
+                        // supplies a single tooltip with the full message.
+                        let mut text = egui::text::LayoutJob::simple(
+                            msg.into(),
+                            egui::TextStyle::Body.resolve(ui.style()),
+                            GOLD,
+                            ui.available_width(),
+                        );
+                        text.wrap.max_rows = 2;
+                        ui.add(egui::Label::new(text).wrap());
                     } else if self.restoring.is_none() {
                         ui.colored_label(MUTED, client);
                     }
