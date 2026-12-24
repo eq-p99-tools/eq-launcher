@@ -1572,7 +1572,7 @@ checksum = "773fa9c96dd0dbef887e39d0ed6177f141cce4d68e6041df77570aa3702dfa13"
 
 [[package]]
 name = "eq-install"
-version = "0.1.0-rc.17"
+version = "0.1.0-rc.18"
 dependencies = [
  "anyhow",
  "cabriolet",
@@ -1598,7 +1598,7 @@ dependencies = [
 
 [[package]]
 name = "eq-install-cli"
-version = "0.1.0-rc.17"
+version = "0.1.0-rc.18"
 dependencies = [
  "anyhow",
  "clap",
@@ -1610,7 +1610,7 @@ dependencies = [
 
 [[package]]
 name = "eq-launcher"
-version = "0.1.0-rc.17"
+version = "0.1.0-rc.18"
 dependencies = [
  "anyhow",
  "eframe",
