@@ -195,7 +195,7 @@ fn observed(exe: &Path, control: &Control<'_>) -> Result<Fingerprint> {
 
 // The preference key identifies the utility directory and platform. The
 // preference value binds it to this game directory. Both identities include
-// canonical location, volume, file ID and birth time. The UI opt-in lives in
+// the canonical location and reject a replacement there. The UI opt-in lives in
 // a different file and never grants or revokes trust in the installation.
 fn enrollment(config: &Path, folder: &Root) -> Result<PathBuf> {
     let (_, location, directory) = preferences::identity(&folder.path)?;

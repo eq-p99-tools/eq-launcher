@@ -1,0 +1,4 @@
+fixes:
+  - |
+    On Linux without FUSE, a launcher started with
+    `--appimage-extract-and-run` restarts the same way after an update.

@@ -146,12 +146,13 @@ fn existing_replacement_requires_verified_original_for_switching() -> Result<()>
 fn launch_and_switch_locks_exclude_each_other() -> Result<()> {
     let (_dir, root, _) = setup(STOCK)?;
     fs::create_dir(root.path.join(CACHE))?;
-    let switch = File::create(root.path.join(CACHE).join("switch.lock"))?;
+    let open = || File::create(root.path.join(CACHE).join("switch.lock"));
+    let switch = open()?;
     let guard = launch_guard(&root.path)?.unwrap();
-    let busy = journal::lock_for_switch(&switch).unwrap_err();
+    let busy = journal::lock_for_switch(switch).unwrap_err();
     assert!(busy.to_string().contains("Close the game"));
     drop(guard);
-    journal::lock_for_switch(&switch)?;
+    let _switch = journal::lock_for_switch(open()?)?;
     assert!(launch_guard(&root.path).is_err());
     Ok(())
 }

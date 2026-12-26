@@ -10,6 +10,7 @@ pub mod cursors;
 mod github;
 pub mod installation;
 pub mod launcher_update;
+mod lock;
 pub mod ma_store;
 pub mod ma_update;
 pub mod manifest;

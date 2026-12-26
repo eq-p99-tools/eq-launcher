@@ -119,27 +119,9 @@ fn matches(root: &Root, entry: &Entry, control: &Control<'_>) -> Result<bool> {
         && hash_file(&root.path.join(&entry.path), control)? == entry.sha256)
 }
 
-/// Read-only reconciliation of interrupted repairs. Returns unverified
-/// manifest-relative paths. Never delete scratch files or restore from these
-/// records. A fresh, approved preview can finish the missing work.
-pub fn pending(target: &Path) -> Result<Vec<String>> {
-    let flag = std::sync::atomic::AtomicBool::new(false);
-    pending_with_control(
-        target,
-        &Control {
-            cancel: &flag,
-            progress: &|_, _| {},
-        },
-    )
-}
-
-pub fn pending_with_control(target: &Path, control: &Control<'_>) -> Result<Vec<String>> {
-    let target = Root::open(target)?;
-    let mut unresolved = std::collections::BTreeSet::new();
-    unresolved.extend(super::graphics::pending(&target.path)?);
-    if super::maps::pending(&target.path)? {
-        unresolved.insert("Titanium maps (select the pack again to finish)".to_owned());
-    }
+/// Earlier runs without a completion marker, and what each had planned.
+fn interrupted(target: &Root, control: &Control<'_>) -> Result<Vec<(Root, Record)>> {
+    let mut runs = Vec::new();
     for item in fs::read_dir(&target.path)? {
         check_cancel(control)?;
         let item = item?;
@@ -172,10 +154,58 @@ pub fn pending_with_control(target: &Path, control: &Control<'_>) -> Result<Vec<
         ensure!(bytes.len() as u64 <= LIMIT, "Oversized repair journal");
         let record: Record = serde_json::from_slice(&bytes).context("Invalid repair journal")?;
         ensure!(record.version == 1, "Unsupported repair journal");
-        for (i, entry) in record.files.iter().enumerate() {
-            check_cancel(control)?;
+        for entry in &record.files {
             validate_path(&entry.path)?;
             ensure!(!protected(&entry.path), "Protected path in repair journal");
+        }
+        runs.push((folder, record));
+    }
+    Ok(runs)
+}
+
+/// Close the journals of interrupted runs that have nothing left to do: each file is as
+/// planned, or this run has just installed another version of it. An open journal is compared
+/// with the installation in every check, so a later update of one of its files would look like
+/// unfinished work, with nothing to apply.
+fn close_finished(plan: &Plan, control: &Control<'_>) -> Result<()> {
+    let installed: HashSet<_> = operations(plan).map(|entry| &entry.path).collect();
+    for (folder, record) in interrupted(&plan.target, control)? {
+        let mut done = true;
+        for entry in &record.files {
+            done =
+                done && (installed.contains(&entry.path) || matches(&plan.target, entry, control)?);
+        }
+        if done {
+            publish_record(&folder.path, COMPLETE, b"verified\n")?;
+        }
+    }
+    Ok(())
+}
+
+/// Read-only reconciliation of interrupted repairs. Returns unverified
+/// manifest-relative paths. Never delete scratch files or restore from these
+/// records. A fresh, approved preview can finish the missing work.
+pub fn pending(target: &Path) -> Result<Vec<String>> {
+    let flag = std::sync::atomic::AtomicBool::new(false);
+    pending_with_control(
+        target,
+        &Control {
+            cancel: &flag,
+            progress: &|_, _| {},
+        },
+    )
+}
+
+pub fn pending_with_control(target: &Path, control: &Control<'_>) -> Result<Vec<String>> {
+    let target = Root::open(target)?;
+    let mut unresolved = std::collections::BTreeSet::new();
+    unresolved.extend(super::graphics::pending(&target.path)?);
+    if super::maps::pending(&target.path)? {
+        unresolved.insert("Titanium maps (select the pack again to finish)".to_owned());
+    }
+    for (_, record) in interrupted(&target, control)? {
+        for (i, entry) in record.files.iter().enumerate() {
+            check_cancel(control)?;
             if !matches(&target, entry, control)? {
                 unresolved.insert(entry.path.clone());
             }
@@ -399,6 +429,8 @@ pub(super) fn apply(plan: &Plan, control: &Control<'_>) -> Result<usize> {
     } else {
         publish_record(&folder.path, COMPLETE, b"verified\n")?;
     }
+    // This repair is done. If an older journal stays open, the next one tries again.
+    let _ = close_finished(plan, control);
     Ok(total)
 }
 

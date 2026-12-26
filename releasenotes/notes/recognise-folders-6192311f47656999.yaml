@@ -1,0 +1,9 @@
+fixes:
+  - |
+    On Linux, starting the game or applying changes no longer fails with "Cannot
+    determine installation creation time" when EverQuest is on an NTFS drive
+    that is mounted with `ntfs-3g`.
+  - |
+    On Linux and macOS, the launcher no longer forgets the chosen client when a
+    drive gets another number after a restart. On Linux, it also remembers the
+    client on exFAT drives now. After this update, please choose it once more.

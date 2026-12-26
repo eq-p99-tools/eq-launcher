@@ -66,6 +66,13 @@ impl DownloadBudget {
     }
 }
 
+/// Allow time for a whole download at the configured cap, plus connection
+/// and transfer overhead. Unlimited downloads have no guaranteed throughput.
+pub(crate) fn timeout(size: u64, rate: Option<u64>) -> Duration {
+    let bytes_per_second = rate.unwrap_or(256 * 1024).max(1);
+    Duration::from_secs(120_u64.saturating_add(size.div_ceil(bytes_per_second)))
+}
+
 pub const MAX_MB_PER_SEC: u32 = 10_000;
 // The torrent limiter's one-second budget must fit a full 16 KiB request.
 pub const MIN_UPLOAD_KB_PER_SEC: u32 = 17;
@@ -149,6 +156,14 @@ pub fn save(path: &Path, settings: Settings) -> Result<()> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn timeout_includes_the_paced_transfer_and_overhead() {
+        let bytes = 133_097_736;
+        assert_eq!(timeout(bytes, Some(1_000_000)).as_secs(), 254);
+        assert_eq!(timeout(bytes, Some(60_000_000)).as_secs(), 123);
+        assert_eq!(timeout(bytes, None).as_secs(), 628);
+    }
 
     #[test]
     fn decimal_rates_and_connection_bounds() {

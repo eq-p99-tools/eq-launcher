@@ -2,7 +2,7 @@
 //! proxy details or the offline switch. A restored choice still requires
 //! ordinary preview, managed-release validation and explicit launch.
 use super::{FileSnapshot, check_path};
-use crate::preferences::{self, Preference, identity, read_settings};
+use crate::preferences::{self, Preference, client_identity, read_settings};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -125,7 +125,7 @@ pub fn alternate(settings_path: &Path, root: &Path) -> Result<Option<Choice>> {
 }
 
 fn read_choice(settings_path: &Path, root: &Path, alternate: bool) -> Result<Option<Choice>> {
-    let (folder, location, directory) = identity(root)?;
+    let (folder, location, directory) = client_identity(root)?;
     let entry = read_settings::<Settings>(settings_path, &folder)?.and_then(|settings| {
         settings
             .choices
@@ -148,7 +148,7 @@ fn read_choice(settings_path: &Path, root: &Path, alternate: bool) -> Result<Opt
 }
 
 pub fn save(settings_path: &Path, root: &Path, choice: &Choice) -> Result<()> {
-    let (folder, location, directory) = identity(root)?;
+    let (folder, location, directory) = client_identity(root)?;
     let mut settings = read_settings::<Settings>(settings_path, &folder)?.unwrap_or(Settings {
         version: 1,
         choices: vec![],

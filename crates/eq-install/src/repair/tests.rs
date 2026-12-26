@@ -450,6 +450,85 @@ fn torrent_authorizes_only_missing_eligible_data_then_reuses_local_approval() ->
 }
 
 #[test]
+fn abandoned_stages_are_deleted_but_never_one_in_use() -> Result<()> {
+    let f = Fixture::new();
+    let parent = f.donor.join("private/staging");
+    torrent::remove_abandoned_stages(&parent)?;
+    assert!(!parent.exists());
+
+    // As after a crash, beside a resumable download and other folders.
+    let abandoned = parent.join(".eq-launcher-torrent-abc123");
+    fs::create_dir_all(abandoned.join("zones"))?;
+    fs::write(abandoned.join("zones/one.eqg"), b"abc")?;
+    let others = [
+        ".eq-launcher-resume-v1",
+        "other",
+        ".eq-launcher-torrent-backups",
+        ".eq-launcher-torrent-ab!123",
+    ]
+    .map(|name| parent.join(name));
+    for other in &others {
+        fs::create_dir(other)?;
+    }
+    fs::write(f.target.join("own.dat"), b"own")?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&f.target, parent.join(".eq-launcher-torrent-link"))?;
+
+    // Two launchers download at the same time.
+    let selected = selection(&["zones/one.eqg"]);
+    let stage = || {
+        torrent::preview(
+            &f.target,
+            &parent,
+            &selected,
+            &selected.files,
+            &control(),
+            None,
+        )?
+        .create_stage()
+    };
+    let mut stages = vec![stage()?, stage()?];
+    while let Some(stage) = stages.last() {
+        torrent::remove_abandoned_stages(&parent)?;
+        assert!(stage.path().is_dir() && abandoned.is_dir());
+        let path = stage.path().to_owned();
+        stages.pop();
+        assert!(!path.exists());
+    }
+    torrent::remove_abandoned_stages(&parent)?;
+    assert!(!abandoned.exists());
+    assert!(others.iter().all(|other| other.is_dir()));
+    assert_eq!(fs::read(f.target.join("own.dat"))?, b"own");
+    assert!(stage()?.path().is_dir());
+    Ok(())
+}
+
+#[test]
+fn abandoned_stage_cleanup_refuses_a_redirected_parent_or_ancestor() -> Result<()> {
+    let f = Fixture::new();
+    let alias = f.donor.join("alias");
+    let stage = ".eq-launcher-torrent-ABC123";
+    for dir in [&f.target, &f.target.join("staging")] {
+        fs::create_dir_all(dir.join(stage))?;
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&f.target, &alias)?;
+    #[cfg(windows)]
+    if let Err(error) = std::os::windows::fs::symlink_dir(&f.target, &alias) {
+        if error.raw_os_error() == Some(1314) {
+            return Ok(()); // No permission to create symbolic links.
+        }
+        return Err(error.into());
+    }
+    for parent in [&alias, &alias.join("staging")] {
+        assert!(torrent::remove_abandoned_stages(parent).is_err());
+        assert!(parent.join(stage).is_dir());
+        assert!(!parent.with_added_extension("lock").exists());
+    }
+    Ok(())
+}
+
+#[test]
 fn torrent_invalid_catalog_and_unmatched_entries_cannot_start_staging() -> Result<()> {
     let f = Fixture::new();
     let selected = selection(&["a.dat"]);
@@ -740,6 +819,71 @@ fn donor_disconnect_mid_plan_requires_fresh_review() -> Result<()> {
     let retry = replacements(&f, &paths)?;
     assert!(retry.additions().is_empty());
     assert_eq!(apply(&retry, &control())?, 1);
+    assert!(pending(&f.target)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn finishing_an_interrupted_repair_closes_its_journal() -> Result<()> {
+    let f = Fixture::new();
+    let paths = ["first.dat", "second.dat", "third.dat"];
+    for path in paths {
+        fs::write(f.donor.join(path), b"abc")?;
+        fs::write(f.target.join(path), b"old")?;
+    }
+    let stop = AtomicBool::new(false);
+    let ctl = Control {
+        cancel: &stop,
+        progress: &|done, _| stop.store(done == 1, Ordering::Relaxed),
+    };
+    assert!(apply(&replacements(&f, &paths)?, &ctl).is_err());
+    assert_eq!(pending(&f.target)?, paths[1..]);
+
+    // A repair of one more file leaves the interrupted one unfinished.
+    apply(&replacements(&f, &paths[..2])?, &control())?;
+    assert_eq!(pending(&f.target)?, paths[2..]);
+    apply(&replacements(&f, &paths)?, &control())?;
+    assert!(pending(&f.target)?.is_empty());
+
+    // Later versions of its files are not the interrupted repair's business.
+    let mut update = selection(&paths);
+    update.files[1].sha256 = crate::trust::sha256(b"new");
+    fs::write(f.donor.join(paths[1]), b"new")?;
+    let plan = preview_with_replacements(&f.target, &f.donor, &update, &control(), None)?;
+    assert_eq!(apply(&plan, &control())?, 1);
+    assert!(pending(&f.target)?.is_empty());
+    fs::write(f.target.join(paths[0]), b"own")?;
+    assert!(pending(&f.target)?.is_empty());
+
+    // All originals stay, in the folder of the run that replaced them.
+    let originals = fs::read_dir(&f.target)?
+        .flat_map(|item| fs::read_dir(item.unwrap().path()).into_iter().flatten())
+        .filter(|item| item.as_ref().unwrap().path().extension() == Some("original".as_ref()))
+        .count();
+    assert_eq!(originals, 4);
+    Ok(())
+}
+
+#[test]
+fn an_update_closes_an_interrupted_repair_of_an_older_version() -> Result<()> {
+    let f = Fixture::new();
+    let paths = ["first.dat", "second.dat"];
+    for path in paths {
+        fs::write(f.donor.join(path), b"abc")?;
+        fs::write(f.target.join(path), b"old")?;
+    }
+    let stop = AtomicBool::new(false);
+    let ctl = Control {
+        cancel: &stop,
+        progress: &|_, _| stop.store(true, Ordering::Relaxed),
+    };
+    assert!(apply(&replacements(&f, &paths)?, &ctl).is_err());
+    assert_eq!(pending(&f.target)?, [paths[1]]);
+    let mut update = selection(&paths);
+    update.files[1].sha256 = crate::trust::sha256(b"new");
+    fs::write(f.donor.join(paths[1]), b"new")?;
+    let plan = preview_with_replacements(&f.target, &f.donor, &update, &control(), None)?;
+    assert_eq!(apply(&plan, &control())?, 1);
     assert!(pending(&f.target)?.is_empty());
     Ok(())
 }

@@ -13,7 +13,9 @@ use super::{
     Checkpoint, Index, MAX_ARTIFACT_BYTES, MAX_INDEX_BYTES, Pins, Policy, Purpose, TrustedKey,
 };
 use crate::{
-    Control, manifest,
+    Control,
+    lock::Lock,
+    manifest,
     preferences::{self, Preference},
     repair::torrent::{catalog, remote::Source},
     space,
@@ -521,7 +523,7 @@ fn reserve(root: &Path, bytes: u64) -> Result<()> {
     Ok(())
 }
 
-fn writer_lock(root: &Path) -> Result<File> {
+fn writer_lock(root: &Path) -> Result<Lock> {
     let mut dirs = fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -537,10 +539,7 @@ fn writer_lock(root: &Path) -> Result<File> {
         .create_new(true)
         .open(&path)
     {
-        Ok(lock) => {
-            lock.try_lock()?;
-            Ok(lock)
-        }
+        Ok(file) => Ok(Lock::exclusive(file)?),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             let meta = fs::symlink_metadata(&path)?;
             ensure!(
@@ -552,10 +551,8 @@ fn writer_lock(root: &Path) -> Result<File> {
                 use std::os::windows::fs::MetadataExt;
                 ensure!(meta.file_attributes() & 0x400 == 0, "Redirected cache lock");
             }
-            let lock = File::options().read(true).write(true).open(&path)?;
-            lock.try_lock()
-                .context("Another file list refresh is running")?;
-            Ok(lock)
+            let file = File::options().read(true).write(true).open(&path)?;
+            Lock::exclusive(file).context("Another file list refresh is running")
         }
         Err(e) => Err(e.into()),
     }

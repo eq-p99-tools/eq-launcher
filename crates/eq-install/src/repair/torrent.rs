@@ -7,7 +7,9 @@
 //! the ordinary donor preview. Keep the temporary directory alive through
 //! [super::apply]. As with donors, use trusted, quiescent local directories.
 use super::{Action, Root, check_cancel, check_mounts, linked, load_rules, target_candidate};
-use crate::{Control, Entry, Fingerprint, Kind, Selection, manifest::validate_path, space};
+use crate::{
+    Control, Entry, Fingerprint, Kind, Selection, lock::Lock, manifest::validate_path, space,
+};
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::{HashMap, HashSet},
@@ -49,7 +51,7 @@ fn check_maps(root: &Path, files: &[Entry]) -> Result<()> {
 pub(super) fn guard_maps<'a>(
     root: &Path,
     mut files: impl Iterator<Item = &'a Entry>,
-) -> Result<Option<(fs::File, Option<fs::File>)>> {
+) -> Result<Option<(Lock, Option<Lock>)>> {
     if !files.any(loose_map) {
         return Ok(None);
     }
@@ -364,7 +366,7 @@ impl Plan {
     }
 
     /// Only after approval. Parent creation refuses concurrent replacements.
-    pub fn create_stage(&self) -> Result<tempfile::TempDir> {
+    pub fn create_stage(&self) -> Result<Stage> {
         self.recheck()?;
         let mut path = self.base.path.clone();
         for part in self.parent.strip_prefix(&self.base.path)?.components() {
@@ -382,16 +384,89 @@ impl Plan {
             !self.target.contains(&parent)?,
             "Cannot stage inside the game folder"
         );
+        let in_use = Lock::shared_waiting(stages_lock(&parent.path)?)?;
         let mut temp = tempfile::Builder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             temp.permissions(fs::Permissions::from_mode(0o700));
         }
-        Ok(temp
-            .prefix(".eq-launcher-torrent-")
-            .tempdir_in(&parent.path)?)
+        let dir = temp
+            .prefix(STAGE)
+            .rand_bytes(STAGE_SUFFIX)
+            .tempdir_in(&parent.path)?;
+        Ok(Stage {
+            dir,
+            _in_use: in_use,
+        })
     }
+}
+
+const STAGE: &str = ".eq-launcher-torrent-";
+const STAGE_SUFFIX: usize = 6;
+
+/// A private folder for downloads. Dropping this value deletes it.
+pub struct Stage {
+    dir: tempfile::TempDir,
+    // Declared last: the folder is gone before the lock is released.
+    _in_use: Lock,
+}
+
+impl Stage {
+    pub fn path(&self) -> &Path {
+        self.dir.path()
+    }
+}
+
+/// Shared by every launcher that has a [Stage] in this folder. The file lies beside the folder,
+/// so that an idle staging folder is empty.
+fn stages_lock(parent: &Path) -> std::io::Result<fs::File> {
+    let path = parent.with_added_extension("lock");
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if !meta.is_file() || linked(&meta) => {
+            return Err(std::io::Error::other("Unsafe staging lock"));
+        }
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)
+}
+
+/// Delete the stages of launchers that ended without doing so, as in a crash or a power
+/// failure. Nobody would use them again, and they can hold several gigabytes. Does nothing
+/// while another launcher is downloading.
+pub fn remove_abandoned_stages(parent: &Path) -> Result<()> {
+    // Require the same link-free parent and lock path as create_stage.
+    let (root, path) = locate(parent)?;
+    if root.path != path {
+        return Ok(());
+    }
+    let _lock = match Lock::exclusive(stages_lock(&root.path)?) {
+        Err(fs::TryLockError::WouldBlock) => return Ok(()),
+        locked => locked?,
+    };
+    root.check()?;
+    for item in fs::read_dir(&root.path)? {
+        let item = item?;
+        let name = item.file_name();
+        let Some(suffix) = name.to_str().and_then(|s| s.strip_prefix(STAGE)) else {
+            continue;
+        };
+        if suffix.len() != STAGE_SUFFIX || !suffix.bytes().all(|c| c.is_ascii_alphanumeric()) {
+            continue;
+        }
+        let meta = fs::symlink_metadata(item.path())?;
+        if meta.is_dir() && !linked(&meta) {
+            root.check()?;
+            fs::remove_dir_all(item.path())?;
+        }
+    }
+    Ok(())
 }
 
 // Find the volume on which a private directory would be created. Do not

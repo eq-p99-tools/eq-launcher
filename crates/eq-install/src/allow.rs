@@ -1,6 +1,6 @@
 //! Local display exceptions for scanned differences. Never change a finding,
 //! the expected manifest, or the criteria for accepting a donor file.
-use crate::{Finding, Fingerprint, Selection, State, manifest::validate_path};
+use crate::{Finding, Fingerprint, Selection, State, lock::Lock, manifest::validate_path};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -224,14 +224,13 @@ impl Rules {
         fs::create_dir_all(parent)?;
         let lock_path = self.path.with_added_extension("lock");
         check_path(&lock_path, &self.root)?;
-        let lock = File::options()
+        let file = File::options()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
             .open(lock_path)?;
-        lock.try_lock()
-            .context("another launcher is saving exceptions")?;
+        let _lock = Lock::exclusive(file).context("another launcher is saving exceptions")?;
 
         let mut temp = NamedTempFile::new_in(parent)?;
         temp.write_all(&bytes)?;

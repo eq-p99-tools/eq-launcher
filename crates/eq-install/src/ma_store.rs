@@ -7,13 +7,14 @@
 //! Reinstalling the exact release verifies and reuses it without overwriting.
 use crate::{
     Control, hash_file,
+    lock::Lock,
     preferences::{self, Preference},
     space,
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::{ErrorKind, Read, Write},
     path::{Component, Path, PathBuf},
     sync::atomic::Ordering,
@@ -145,7 +146,7 @@ fn regular(path: &Path) -> Result<Option<u64>> {
             meta.file_attributes() & 0x400 == 0,
             "Refusing a redirected MA Client file"
         );
-        winapi_util::file::information(&File::open(path)?)?.number_of_links()
+        winapi_util::file::information(&fs::File::open(path)?)?.number_of_links()
     };
     #[cfg(unix)]
     let links = std::os::unix::fs::MetadataExt::nlink(&meta);
@@ -154,10 +155,26 @@ fn regular(path: &Path) -> Result<Option<u64>> {
     Ok(Some(meta.len()))
 }
 
+// An antivirus program can remove the file. With no previous release to restore,
+// that counts as not installed, so that the client can be installed again.
+fn installed(root: &Path) -> Result<Option<Pointer>> {
+    let pointer = state(root)?;
+    if let Some(Pointer {
+        active,
+        previous: None,
+        ..
+    }) = &pointer
+        && regular(&active.path(root))?.is_none()
+    {
+        return Ok(None);
+    }
+    Ok(pointer)
+}
+
 // For the Play confirmation label only. Never authorize launch or update
 // from metadata. The worker must still call current() to verify the bytes.
 pub(super) fn has_installation(root: &Path) -> Result<bool> {
-    let Some(pointer) = state(root)? else {
+    let Some(pointer) = installed(root)? else {
         return Ok(false);
     };
     ensure!(
@@ -227,7 +244,7 @@ pub fn preflight(root: &Path, asset: &Asset) -> Result<()> {
 
 // Hold a cooperative OS lock through the whole read-modify-publish cycle.
 // A lock file left after interruption is harmless: the OS releases its lock.
-pub(super) fn lock(root: &Path) -> Result<File> {
+pub(super) fn lock(root: &Path) -> Result<Lock> {
     let mut dirs = fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -238,14 +255,13 @@ pub(super) fn lock(root: &Path) -> Result<File> {
     space::existing_directory(root)?;
     let path = root.join("update.lock");
     regular(&path)?;
-    let lock = OpenOptions::new()
+    let file = OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
         .open(path)?;
-    lock.try_lock().context("Another update is in progress")?;
-    Ok(lock)
+    Lock::exclusive(file).context("Another update is in progress")
 }
 
 pub(super) fn previous(root: &Path) -> Result<Option<Asset>> {
@@ -265,7 +281,7 @@ pub(super) fn record_start(root: &Path) -> Result<()> {
 
 pub fn current(root: &Path, control: &Control<'_>) -> Result<Option<(Asset, PathBuf)>> {
     check_cancel(control)?;
-    let Some(pointer) = state(root)? else {
+    let Some(pointer) = installed(root)? else {
         return Ok(None);
     };
     let path = pointer.active.path(root);
@@ -433,7 +449,21 @@ mod tests {
         assert!(has_installation(root)?);
         assert!(current(root, &control()).is_err());
         fs::remove_file(exe)?;
-        assert!(has_installation(root).is_err());
+        assert!(!has_installation(root)?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_client_whose_file_is_gone_can_be_installed_again() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let c = &control();
+        let item = asset("1.0.0", b"abc");
+        let path = install(root, &item, &b"abc"[..], c)?;
+        fs::remove_file(&path)?;
+        assert_eq!(current(root, c)?, None);
+        assert_eq!(install(root, &item, &b"abc"[..], c)?, path);
+        assert_eq!(current(root, c)?, Some((item, path)));
         Ok(())
     }
 

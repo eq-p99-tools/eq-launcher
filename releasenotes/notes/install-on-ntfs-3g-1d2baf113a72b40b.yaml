@@ -1,0 +1,5 @@
+fixes:
+  - |
+    On Linux, installing Titanium onto an NTFS drive no longer fails with
+    "Invalid argument" at the end or when the download starts. This affected
+    drives mounted with `ntfs-3g`.

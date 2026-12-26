@@ -81,7 +81,7 @@ pub(crate) fn validate_layer(
 /// Dropping this value discards the staged files.
 pub struct Verified {
     plan: repair::Plan,
-    _stage: tempfile::TempDir,
+    _stage: torrent::Stage,
 }
 
 impl Verified {
@@ -91,7 +91,7 @@ impl Verified {
 
     fn finish(
         approved: &torrent::Plan,
-        stage: tempfile::TempDir,
+        stage: torrent::Stage,
         control: &Control<'_>,
         finish_stage: impl FnOnce(&Path) -> Result<()>,
     ) -> Result<Self> {
@@ -250,7 +250,7 @@ impl Release {
     pub fn prepare_public_remaining<'a>(
         &self,
         approved: &torrent::Plan,
-        stage: tempfile::TempDir,
+        stage: torrent::Stage,
         torrent_files: &[Entry],
         settings: Settings,
         control: &Control<'_>,
@@ -271,11 +271,11 @@ impl Release {
         &self,
         visibility: Visibility,
         approved: &torrent::Plan,
-        (torrent_files, prior): (&[Entry], Option<tempfile::TempDir>),
+        (torrent_files, prior): (&[Entry], Option<torrent::Stage>),
         settings: Settings,
         control: &Control<'_>,
         mut source: impl FnMut(&Layer) -> Result<Source<'a>>,
-    ) -> Result<tempfile::TempDir> {
+    ) -> Result<torrent::Stage> {
         active(control.cancel)?;
         settings.validate()?;
         let limits = Limits {

@@ -45,7 +45,7 @@ fn executable(product: &Path) -> PathBuf {
     }
 }
 
-fn installed(runner: &Path) -> Result<PathBuf> {
+pub(super) fn installed(runner: &Path) -> Result<PathBuf> {
     #[cfg(windows)]
     let path = runner.to_owned();
     #[cfg(target_os = "macos")]
@@ -63,7 +63,7 @@ fn installed(runner: &Path) -> Result<PathBuf> {
             path.file_name()
                 .and_then(|s| s.to_str())
                 .is_some_and(|s| s.starts_with("eq-launcher") && s.ends_with(".AppImage")),
-            "Expected an installed eq-launcher AppImage"
+            "This AppImage was renamed. Rename it to eq-launcher.AppImage and start it again to update."
         );
         path
     };
@@ -200,8 +200,21 @@ fn acknowledged(child: &mut Child, wait: Duration) -> Result<bool> {
     Ok(receive.recv_timeout(wait) == Ok(true) && child.try_wait()?.is_none())
 }
 
+/// Ends the whole process group: an AppImage that runs unpacked starts the
+/// launcher as a child of its own.
+#[cfg(unix)]
+fn kill(child: &mut Child) -> io::Result<()> {
+    use rustix::process::{Pid, Signal, kill_process_group};
+    Ok(kill_process_group(Pid::from_child(child), Signal::KILL)?)
+}
+
+#[cfg(not(unix))]
+fn kill(child: &mut Child) -> io::Result<()> {
+    child.kill()
+}
+
 fn stop(child: &mut Child) -> Result<()> {
-    if child.try_wait()?.is_none() && child.kill().is_err() {
+    if child.try_wait()?.is_none() && kill(child).is_err() {
         ensure!(
             child.try_wait()?.is_some(),
             "Could not stop the unresponsive launcher. The prior copy is retained."
@@ -280,10 +293,22 @@ pub(super) fn start(current: &Path, candidate: &Path, directory: TempDir) -> Res
 
 // One namespace operation publishes the new executable or bundle. The old
 // launcher remains available throughout, including a crash between steps.
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 fn exchange(a: &Path, b: &Path) -> Result<()> {
     use rustix::fs::{CWD, RenameFlags, renameat_with};
     renameat_with(CWD, a, CWD, b, RenameFlags::EXCHANGE)?;
+    Ok(())
+}
+
+// exFAT, NFS and ntfs-3g have no RENAME_EXCHANGE. With a copy of the old file,
+// the first name still changes in one step.
+#[cfg(target_os = "linux")]
+fn exchange(a: &Path, b: &Path) -> Result<()> {
+    let copy = b.with_extension("previous");
+    fs::copy(a, &copy)?;
+    File::open(&copy)?.sync_all()?;
+    fs::rename(b, a)?;
+    fs::rename(copy, b)?;
     Ok(())
 }
 
@@ -319,7 +344,7 @@ fn activate(paths: &Layout, pins: &Pins, launch: impl FnOnce(&Path) -> Result<bo
     #[cfg(windows)]
     fs::rename(&backup, &paths.current)?;
     #[cfg(unix)]
-    exchange(&backup, &paths.current)?;
+    exchange(&paths.current, &backup)?;
     anyhow::bail!("Updated launcher failed to start. Previous launcher restored.")
 }
 
@@ -327,6 +352,11 @@ fn command(product: &Path) -> Command {
     let mut cmd = crate::independent_command(&executable(product));
     if let Some(parent) = product.parent() {
         cmd.current_dir(parent);
+    }
+    // --appimage-extract-and-run unpacks here. Without FUSE, a restart needs it too.
+    #[cfg(target_os = "linux")]
+    if env::var("APPDIR").is_ok_and(|dir| dir.contains("/appimage_extracted_")) {
+        cmd.env("APPIMAGE_EXTRACT_AND_RUN", "1");
     }
     #[cfg(target_os = "linux")]
     for name in [
@@ -353,6 +383,23 @@ fn restart(product: &Path) -> Result<bool> {
     Ok(false)
 }
 
+/// Where chmod has no effect, as on exFAT, the update folder is as open as the
+/// launcher's own. Whoever can write to that one can replace the launcher anyway.
+#[cfg(unix)]
+fn check_private(directory: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let open = |path: &Path| {
+        path.metadata()
+            .map(|meta| meta.permissions().mode() & 0o077)
+    };
+    let parent = directory.parent().context("Missing update parent")?;
+    ensure!(
+        open(directory)? & !open(parent)? == 0,
+        "Update directory must be private"
+    );
+    Ok(())
+}
+
 fn run_helper() -> Result<()> {
     let own_exe = env::current_exe()?;
     let dir = own_exe
@@ -360,13 +407,7 @@ fn run_helper() -> Result<()> {
         .context("Missing launcher update directory")?;
     ensure!(own_exe == helper(dir), "Unexpected update helper");
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        ensure!(
-            dir.metadata()?.permissions().mode() & 0o077 == 0,
-            "Update directory must be private"
-        );
-    }
+    check_private(dir)?;
     let pins: Pins = serde_json::from_reader(io::stdin().lock().take(4096))?;
     let me = Pid::from_u32(std::process::id());
     let parent = Pid::from_u32(pins.parent);
@@ -482,6 +523,26 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn the_update_folder_is_no_more_open_than_the_launchers() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir()?;
+        let update = root.path().join("update");
+        fs::create_dir(&update)?;
+        for (own, mode, allowed) in [
+            (0o755, 0o700, true),
+            (0o755, 0o755, true),
+            (0o755, 0o777, false),
+            (0o700, 0o755, false),
+        ] {
+            fs::set_permissions(root.path(), fs::Permissions::from_mode(own))?;
+            fs::set_permissions(&update, fs::Permissions::from_mode(mode))?;
+            assert_eq!(check_private(&update).is_ok(), allowed, "{own:o} {mode:o}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn failed_restart_rolls_back() -> Result<()> {
         let (_root, paths, pins) = fixture()?;
@@ -492,6 +553,23 @@ mod tests {
         .unwrap_err();
         assert!(error.to_string().contains("restored"));
         assert_eq!(digest(&paths.current)?, pins.old);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stopping_a_launcher_stops_its_children() -> Result<()> {
+        let mut child = crate::independent_command(Path::new("/bin/sh"))
+            .args(["-c", "sleep 60 & echo started; wait"])
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut output = child.stdout.take().unwrap();
+        output.read_exact(&mut [0; 8])?;
+        stop(&mut child)?;
+        // The output ends only when no process holds it any more.
+        let (send, receive) = mpsc::channel();
+        thread::spawn(move || send.send(output.read_to_end(&mut Vec::new())));
+        assert_eq!(receive.recv_timeout(Duration::from_secs(10))??, 0);
         Ok(())
     }
 

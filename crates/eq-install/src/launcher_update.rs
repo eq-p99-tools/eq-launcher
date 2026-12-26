@@ -196,6 +196,12 @@ fn receive(
     Ok(())
 }
 
+// Alongside the prepared image we first have the downloaded package, then
+// a copy of the old image during activation or the new one during rollback.
+fn appimage_scratch(installed: &Path, incoming: u64) -> Result<u64> {
+    Ok(incoming.max(fs::metadata(installed)?.len()))
+}
+
 impl Offer {
     fn recheck(&self, root: &Path, control: &Control<'_>) -> Result<()> {
         active(control)?;
@@ -212,13 +218,15 @@ impl Offer {
     /// Call only after approval. On success exit the GUI promptly to release
     /// the executable. A failure before the handoff drops the private stage.
     pub fn install(self, control: &Control<'_>) -> Result<()> {
+        // The handoff checks this too, but only once all is downloaded.
+        handoff::installed(&std::env::current_exe()?)?;
         let root = state()?;
         let _lock = ma_store::lock(&root)?;
         self.recheck(&root, control)?;
         let parent = self.current.parent().context("Missing launcher folder")?;
         let helper = fs::metadata(std::env::current_exe()?)?.len();
-        let expanded = if cfg!(target_os = "linux") {
-            self.size()
+        let scratch = if cfg!(target_os = "linux") {
+            appimage_scratch(&self.current, self.size())?
         } else {
             MAX_BYTES
         };
@@ -230,7 +238,7 @@ impl Offer {
         space::check(&space::Plan {
             additions: vec![
                 allocation(self.size()),
-                allocation(expanded),
+                allocation(scratch),
                 allocation(helper),
             ],
             ..Default::default()
@@ -276,6 +284,17 @@ impl Offer {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn appimage_scratch_covers_the_larger_of_both_versions() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let installed = temp.path().join("eq-launcher.AppImage");
+        fs::write(&installed, b"previous")?;
+        assert_eq!(appimage_scratch(&installed, 3)?, 8);
+        assert_eq!(appimage_scratch(&installed, 10)?, 10);
+        Ok(())
+    }
+
     #[test]
     fn download_rejects_tampering_truncation_extra_bytes_and_cancellation() -> Result<()> {
         let temp = tempfile::tempdir()?;

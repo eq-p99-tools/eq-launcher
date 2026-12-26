@@ -118,38 +118,98 @@ fn digest(bytes: &[u8]) -> Result<String> {
     Ok(key)
 }
 
-// The path distinguishes installations even when an old directory is moved.
-// The volume, file ID and birth time reject a replacement at the same path,
-// including reuse of an inode. Changes to files inside do not change the directory identity.
+/// Volume and file ID. They tell directories apart however their paths are
+/// spelled, but on Unix only until the next restart: device numbers follow the
+/// order in which drives are found, and Linux numbers the files on an exFAT
+/// drive anew with every mount.
+pub(crate) fn volume_and_file(directory: &Path) -> Result<(u64, u64)> {
+    #[cfg(unix)]
+    let (volume, index) = {
+        use std::os::unix::fs::MetadataExt;
+        let meta = directory.metadata()?;
+        (meta.dev(), meta.ino())
+    };
+    #[cfg(windows)]
+    let (volume, index) = {
+        let handle = winapi_util::Handle::from_path_any(directory)?;
+        let info = winapi_util::file::information(&handle)?;
+        (info.volume_serial_number(), info.file_index())
+    };
+    ensure!(
+        volume != 0 && index != 0,
+        "Cannot identify installation folder"
+    );
+    Ok((volume, index))
+}
+
+// Ordinary client selection can survive a device number change. Permission
+// to seed or use a helper stays bound to the actual volume and file.
 pub(crate) fn identity(path: &Path) -> Result<(Root, String, String)> {
+    identify(path, Purpose::Enrollment)
+}
+
+pub(crate) fn client_identity(path: &Path) -> Result<(Root, String, String)> {
+    identify(path, Purpose::ClientChoice)
+}
+
+#[derive(Clone, Copy)]
+enum Purpose {
+    Enrollment,
+    ClientChoice,
+}
+
+fn directory_key(
+    purpose: Purpose,
+    volume: u64,
+    index: u64,
+    created: Option<u128>,
+    exfat: bool,
+) -> String {
+    match (purpose, created) {
+        (Purpose::ClientChoice, Some(time)) if exfat => format!("created:{time}"),
+        (Purpose::ClientChoice, Some(time)) if cfg!(unix) => format!("file:{index}:{time}"),
+        (_, Some(time)) => format!("{volume}:{index}:{time}"),
+        (_, None) => format!("file:{volume}:{index}"),
+    }
+}
+
+#[test]
+fn a_shared_birth_time_never_grants_another_folder_consent() {
+    for created in [Some(42), None] {
+        let key = |v, i| directory_key(Purpose::Enrollment, v, i, created, true);
+        assert_ne!(key(1, 2), key(1, 3));
+        assert_ne!(key(1, 2), key(2, 2));
+    }
+    let choice = |v, i, exfat| directory_key(Purpose::ClientChoice, v, i, Some(42), exfat);
+    assert_ne!(choice(1, 2, false), choice(1, 3, false));
+    assert_eq!(choice(1, 2, true), choice(2, 3, true));
+    if cfg!(unix) {
+        assert_eq!(choice(1, 2, false), choice(2, 2, false));
+    }
+}
+
+fn identify(path: &Path, purpose: Purpose) -> Result<(Root, String, String)> {
     ensure!(
         path.is_absolute() && !path.components().any(|c| c == Component::ParentDir),
         "Choose an absolute installation path without '..'"
     );
     let root = Root::open(path)?;
     let location = digest(root.path.as_os_str().as_encoded_bytes())?;
-    let meta = root.path.metadata()?;
-    let created = meta
-        .created()
-        .context("Cannot determine installation creation time")?
-        .duration_since(UNIX_EPOCH)?
-        .as_nanos();
-    #[cfg(unix)]
-    let (volume, index) = {
-        use std::os::unix::fs::MetadataExt;
-        (meta.dev(), meta.ino())
-    };
-    #[cfg(windows)]
-    let (volume, index) = {
-        let handle = winapi_util::Handle::from_path_any(&root.path)?;
-        let info = winapi_util::file::information(&handle)?;
-        (info.volume_serial_number(), info.file_index())
-    };
-    ensure!(
-        volume != 0 && index != 0 && created != 0,
-        "Cannot identify installation folder"
-    );
-    let directory = digest(format!("{volume}:{index}:{created}").as_bytes())?;
+    let (volume, index) = volume_and_file(&root.path)?;
+    let created = root.path.metadata()?.created();
+    let created = created
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|time| time.as_nanos())
+        .filter(|time| *time != 0);
+    // Linux assigns new inode numbers to exFAT files at each mount.
+    #[cfg(target_os = "linux")]
+    let exfat = matches!(purpose, Purpose::ClientChoice)
+        && rustix::fs::statfs(&root.path).is_ok_and(|fs| fs.f_type == 0x2011_bab0);
+    #[cfg(not(target_os = "linux"))]
+    let exfat = false;
+    let directory = directory_key(purpose, volume, index, created, exfat);
+    let directory = digest(directory.as_bytes())?;
     root.check()?;
     Ok((root, location, directory))
 }
