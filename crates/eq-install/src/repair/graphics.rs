@@ -619,13 +619,13 @@ pub fn apply(plan: &Plan, control: &Control<'_>) -> Result<usize> {
     check_mounts(target, &lock)?;
     target.size(&lock, true)?;
     check_mounts(target, &lock)?;
-    let lock = File::options()
+    let file = File::options()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(target.path.join(&lock.path))?;
-    journal::lock_for_switch(&lock)?;
+    let _lock = journal::lock_for_switch(file)?;
     drop(startup);
     Journal::check(target, plan.prior.as_ref())?;
     signed::single_link(&target.path.join(CACHE).join("switch.lock"))?;

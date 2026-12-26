@@ -1,0 +1,4 @@
+fixes:
+  - |
+    On Linux, the launcher can also update itself on NTFS, exFAT and network
+    drives.

@@ -570,19 +570,33 @@ fn publish(plan: &Plan, payload: &Path, control: &Control<'_>) -> Result<()> {
 
 fn publish_new(payload: &Path, destination: &Path) -> Result<()> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    rustix::fs::renameat_with(
-        rustix::fs::CWD,
-        payload,
-        rustix::fs::CWD,
-        destination,
-        rustix::fs::RenameFlags::NOREPLACE,
-    )?;
+    {
+        use rustix::{
+            fs::{CWD, RenameFlags, renameat_with},
+            io::Errno,
+        };
+        match renameat_with(CWD, payload, CWD, destination, RenameFlags::NOREPLACE) {
+            Err(Errno::INVAL | Errno::NOTSUP) => publish_over_own(payload, destination)?,
+            result => result?,
+        }
+    }
     #[cfg(windows)]
     // TempPath requests a same-volume Windows move without REPLACE_EXISTING.
     // The enclosing TempDir owns the directory tree on failure.
     tempfile::TempPath::try_from_path(payload)?.persist_noclobber(destination)?;
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     anyhow::bail!("Scratch installation requires Windows, Linux or macOS");
+    Ok(())
+}
+
+/// For NFS and FUSE drivers such as ntfs-3g, which refuse all rename flags.
+/// Creating the folder claims its name. The rename replaces only that empty one.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn publish_over_own(payload: &Path, destination: &Path) -> Result<()> {
+    fs::create_dir(destination)?;
+    fs::rename(payload, destination).inspect_err(|_| {
+        let _ = fs::remove_dir(destination);
+    })?;
     Ok(())
 }
 

@@ -2,7 +2,7 @@
 //! The active catalog's exact SHA-256 authorizes every hit, including after
 //! a publisher replaces a torrent under the same name.
 use super::*;
-use crate::{preferences::read_bytes, space};
+use crate::{lock::Lock, preferences::read_bytes, space};
 use std::{
     io::Write as _,
     path::{Component, Path},
@@ -71,12 +71,12 @@ fn save(dir: &Path, layer: &Layer, old: Option<&[u8]>, bytes: &[u8]) -> Result<(
     // Serialize only the space check and publication, including other
     // instances. A busy lock merely skips this opportunistic write.
     let lock = dir.join("cache.lock");
-    let writer = if read_bytes(&lock, 0)?.is_some() {
+    let file = if read_bytes(&lock, 0)?.is_some() {
         File::options().read(true).write(true).open(lock)?
     } else {
         File::create_new(lock)?
     };
-    writer.try_lock()?;
+    let _lock = Lock::exclusive(file)?;
     let mut remaining = MAX_SELECTED - bytes.len();
     for (index, item) in dir.read_dir()?.enumerate() {
         ensure!(

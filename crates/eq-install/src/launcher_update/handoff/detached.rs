@@ -27,7 +27,11 @@ fn main() {
     }
     assert!(args.next().is_none());
     #[cfg(target_os = "linux")]
-    assert!(env::var_os("APPIMAGE").is_none());
+    {
+        assert!(env::var_os("APPIMAGE").is_none());
+        let unpacked = env::var_os("APPIMAGE_EXTRACT_AND_RUN").is_some();
+        assert_eq!(unpacked, !Path::new("reject").exists());
+    }
     let until = Instant::now() + Duration::from_secs(20);
     while !Path::new("probe").exists() {
         if Instant::now() >= until || !Path::new("attempt").exists() {
@@ -116,7 +120,17 @@ fn native_restart_and_rollback() -> Result<()> {
             .current_dir(&root)
             .env(CHILD, mode);
         #[cfg(target_os = "linux")]
-        child.env("APPIMAGE", "stale-parent.AppImage");
+        child
+            .env_remove("APPIMAGE_EXTRACT_AND_RUN")
+            .env("APPIMAGE", "stale-parent.AppImage")
+            .env(
+                "APPDIR",
+                if mode == "ready" {
+                    "/tmp/appimage_extracted_0"
+                } else {
+                    "/tmp/.mount_eq-lau0"
+                },
+            );
         ensure!(child.status()?.success(), "Handoff child failed ({mode})");
 
         // No probe exists until the helper has exited. Merely creating a

@@ -1,0 +1,5 @@
+fixes:
+  - |
+    **Apply changes** now asks you to close a running EQ client before it
+    downloads anything. Until now it noticed only when the download was
+    complete, and then discarded the downloaded files.

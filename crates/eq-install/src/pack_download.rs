@@ -13,7 +13,7 @@ use crate::{
     repair::{Root, check_mounts, torrent},
     space::{self, Allocation},
     titanium::fetch::Pace,
-    transfers::Settings,
+    transfers::{self, Settings},
 };
 use anyhow::{Context, Result, ensure};
 use reqwest::{
@@ -156,9 +156,7 @@ fn request(source: &str, size: u64, settings: Settings, control: &Control<'_>) -
     active(control)?;
     let response = client()?
         .get(source)
-        .timeout(Duration::from_secs(
-            120 + size / settings.bytes_per_second().unwrap_or(256 * 1024),
-        ))
+        .timeout(transfers::timeout(size, settings.bytes_per_second()))
         .header(header::ACCEPT_ENCODING, "identity")
         .send()
         .map_err(|e| e.without_url())

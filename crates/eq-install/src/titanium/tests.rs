@@ -90,6 +90,16 @@ fn archive_retry_and_failed_zip_cleanup_require_fresh_space() -> Result<()> {
 
 #[test]
 fn even_a_racing_empty_directory_must_survive_publication() -> Result<()> {
+    publication_replaces_nothing(publish_new)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn nothing_is_replaced_without_rename_flags_either() -> Result<()> {
+    publication_replaces_nothing(publish_over_own)
+}
+
+fn publication_replaces_nothing(publish: fn(&Path, &Path) -> Result<()>) -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path().canonicalize()?;
     let payload = root.join("staged");
@@ -106,13 +116,13 @@ fn even_a_racing_empty_directory_must_survive_publication() -> Result<()> {
             }
         }
         let original = Handle::from_path(&dst)?;
-        assert!(publish_new(&payload, &dst).is_err());
+        assert!(publish(&payload, &dst).is_err());
         assert_eq!(original, Handle::from_path(&dst)?);
         assert!(!dst.join("asset.dat").exists());
         assert_eq!(fs::read(payload.join("asset.dat"))?, b"synthetic");
     }
     let dst = root.join("new");
-    publish_new(&payload, &dst)?;
+    publish(&payload, &dst)?;
     assert_eq!(fs::read(dst.join("asset.dat"))?, b"synthetic");
     Ok(())
 }

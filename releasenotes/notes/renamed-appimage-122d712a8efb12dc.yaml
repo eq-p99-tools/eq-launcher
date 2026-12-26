@@ -1,0 +1,4 @@
+fixes:
+  - |
+    On Linux, updating a renamed launcher AppImage now tells you before the
+    download which name it needs.

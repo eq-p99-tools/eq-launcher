@@ -1,0 +1,4 @@
+fixes:
+  - |
+    An interrupted repair is closed once its files are in place. Before, a
+    later update of one of them brought the warning about it back for good.

@@ -1,6 +1,7 @@
 //! A journal records what may have reached disk, never permission to write.
 //! Recovery always uses a fresh manifest, byte checks and an approved preview.
 use super::*;
+use crate::lock::Lock;
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -125,13 +126,12 @@ pub fn pending(target: &Path) -> Result<Vec<String>> {
 /// lock. Creating the in-game cache on a normal launch would incorrectly
 /// mark an independent installation as managed. Key by directory identity
 /// so that different spellings of the same folder share the gate.
-pub(crate) fn startup_lock(root: &Path) -> Result<File> {
-    let (_, _, directory) = crate::preferences::identity(root)?;
-    let parent = crate::config_dir()?.join("graphics-locks");
-    startup_lock_in(&parent, &directory)
+pub(crate) fn startup_lock(root: &Path) -> Result<Lock> {
+    startup_lock_in(&crate::config_dir()?.join("graphics-locks"), root)
 }
 
-fn startup_lock_in(parent: &Path, directory: &str) -> Result<File> {
+fn startup_lock_in(parent: &Path, game: &Path) -> Result<Lock> {
+    let (volume, index) = crate::preferences::volume_and_file(game)?;
     let mut dirs = fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -140,7 +140,7 @@ fn startup_lock_in(parent: &Path, directory: &str) -> Result<File> {
     }
     dirs.recursive(true).create(parent)?;
     let root = Root::open(parent)?;
-    let entry = internal(&format!("{directory}.lock"));
+    let entry = internal(&format!("{volume}-{index}.lock"));
     size(&root, &entry)?;
     let file = File::options()
         .read(true)
@@ -148,26 +148,29 @@ fn startup_lock_in(parent: &Path, directory: &str) -> Result<File> {
         .create(true)
         .truncate(false)
         .open(root.path.join(entry.path))?;
-    file.try_lock()
-        .context("Another launch or graphics switch is starting. Try again.")?;
-    Ok(file)
+    Lock::exclusive(file).context("Another launch or graphics switch is starting. Try again.")
 }
 
 #[cfg(test)]
 #[test]
 fn first_switch_and_first_launch_cannot_both_pass_the_gate() -> Result<()> {
     let base = tempfile::tempdir()?;
-    let gate = startup_lock_in(base.path(), "first")?;
-    assert!(startup_lock_in(base.path(), "first").is_err());
-    drop(startup_lock_in(base.path(), "other")?);
+    let locks = base.path().join("locks");
+    // Made right after one another, both usually have the same birth time.
+    let [first, other] = ["first", "other"].map(|name| base.path().join(name));
+    fs::create_dir(&first)?;
+    fs::create_dir(&other)?;
+    let gate = startup_lock_in(&locks, &first)?;
+    assert!(startup_lock_in(&locks, &first).is_err());
+    drop(startup_lock_in(&locks, &other)?);
     drop(gate);
-    drop(startup_lock_in(base.path(), "first")?);
+    drop(startup_lock_in(&locks, &first)?);
     Ok(())
 }
 
-pub(super) fn lock_for_switch(file: &File) -> Result<()> {
-    match file.try_lock() {
-        Ok(()) => Ok(()),
+pub(super) fn lock_for_switch(file: File) -> Result<Lock> {
+    match Lock::exclusive(file) {
+        Ok(lock) => Ok(lock),
         Err(std::fs::TryLockError::WouldBlock) => anyhow::bail!(
             "Graphics files are in use. Close the game or wait for the current graphics switch to finish, then try again."
         ),
@@ -177,14 +180,12 @@ pub(super) fn lock_for_switch(file: &File) -> Result<()> {
 
 /// Hold the shared lock through spawn. A concurrent switch must also check
 /// that the game is idle after creating its exclusive lock.
-pub(crate) fn launch_guard(root: &Path) -> Result<Option<File>> {
+pub(crate) fn launch_guard(root: &Path) -> Result<Option<Lock>> {
     let target = Root::open(root)?;
     let lock = internal(".eq-launcher-graphics/switch.lock");
     let guard = if size(&target, &lock)?.is_some() {
         let file = File::open(target.path.join(lock.path))?;
-        file.try_lock_shared()
-            .context("Wait for the graphics switch to finish.")?;
-        Some(file)
+        Some(Lock::shared(file).context("Wait for the graphics switch to finish.")?)
     } else {
         None
     };

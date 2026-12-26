@@ -129,6 +129,19 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_without_a_birth_time_keeps_its_choice() -> Result<()> {
+        // Like the drives that ntfs-3g mounts, /proc has none.
+        let root = Path::new("/proc");
+        assert!(root.metadata()?.created().is_err());
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("seeding.json");
+        save(&path, root, true)?;
+        assert_eq!(load(&path, root)?, Some(true));
+        Ok(())
+    }
+
     #[test]
     fn invalid_storage_never_grants_consent_or_replaces_data() -> Result<()> {
         let temp = tempfile::tempdir()?;

@@ -4,7 +4,9 @@
 use super::super::{INVENTORY, active, inventory};
 use super::{Package, archive};
 use crate::{
-    Control, Entry, Kind, fingerprint, manifest,
+    Control, Entry, Kind, fingerprint,
+    lock::Lock,
+    manifest,
     repair::{Root, check_mounts},
     space::{self, Allocation, VolumeBudget},
 };
@@ -399,14 +401,13 @@ pub fn apply(plan: &Plan, control: &Control<'_>) -> Result<()> {
         size(root, &lock)?.unwrap_or(0) == 0,
         "Unexpected P99 lock contents"
     );
-    let lock = File::options()
+    let file = File::options()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(root.path.join(LOCK))?;
-    lock.try_lock()
-        .context("Another P99 update is in progress")?;
+    let _lock = Lock::exclusive(file).context("Another P99 update is in progress")?;
     plan.recheck(false, control)?;
     plan.budget()?;
 

@@ -1,0 +1,4 @@
+fixes:
+  - |
+    If the file of your installed MA Client is gone, for example because an
+    antivirus program removed it, selecting **MA Client** installs it again.

@@ -432,6 +432,8 @@ Existing maps, skins and settings are preserved. Close the game before
 making changes. Use stable, trusted directories without links or concurrent
 writers. Space checks cannot reserve a drive against other programs. A crash can leave a temporary
 `.eq-launcher-*.part` file in the installation.
+Downloads that a crash leaves in the launcher's settings folder are deleted
+at the next **Review changes**.
 
 ## Installing maps and graphics
 

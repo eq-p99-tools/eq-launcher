@@ -1,0 +1,5 @@
+fixes:
+  - |
+    A crash or power failure during an installation no longer leaves up to
+    several gigabytes of downloads behind in the launcher's settings folder.
+    The next **Review changes** deletes them.

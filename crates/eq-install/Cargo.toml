@@ -29,7 +29,7 @@ md5 = "0.7"
 sysinfo = { version = "0.40.1", default-features = false, features = ["system"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "process"] }
 
 [target.'cfg(windows)'.dependencies]
 winapi-util = "0.1"

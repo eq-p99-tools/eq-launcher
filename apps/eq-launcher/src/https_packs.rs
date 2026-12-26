@@ -432,6 +432,8 @@ pub fn combined_preview(
     options: &crate::job::PreviewOptions,
 ) -> Result<Preview> {
     bundle.recheck(control)?;
+    // Before the space check. What cannot be deleted now is tried again next time.
+    let _ = torrent::remove_abandoned_stages(staging);
     // Reconstruct and authenticate publisher choices only for named packs.
     let publisher = if selection
         .files
@@ -639,6 +641,8 @@ impl Preview {
         status: &dyn Fn(crate::job::Phase),
     ) -> Result<usize> {
         ensure!(!control.cancel.load(Ordering::Relaxed), "cancelled");
+        // Installing the files checks this too, but only once all are downloaded.
+        eq_install::play::check_idle(root)?;
         self.bundle.recheck(control)?;
         if let Some(message) = self.space_error() {
             anyhow::bail!("{message}")
@@ -865,6 +869,11 @@ impl Preview {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+    use std::{
+        io::{BufRead, BufReader},
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
 
     // Synthetic launcher data only. Never fetch the declared URLs.
     fn fixture(extra_archive: bool) -> Result<crate::Catalog> {
@@ -1347,6 +1356,17 @@ mod tests {
         assert!(!closed.keys().any(|name| name.starts_with("uifiles/")));
     }
 
+    /// A renamed copy of this test program stands in for a running client,
+    /// until its input closes.
+    #[test]
+    fn synthetic_client() -> Result<()> {
+        if std::env::current_exe()?.file_name() == Some("eqgame.exe".as_ref()) {
+            println!("client ready");
+            std::io::stdin().read_line(&mut String::new())?;
+        }
+        Ok(())
+    }
+
     #[test]
     fn one_review_routes_new_packs_and_repairs_without_duplicate_files() -> Result<()> {
         // Both transports offer demo.xml. Only the publisher has second.xml.
@@ -1426,6 +1446,32 @@ mod tests {
         assert_eq!(fresh.download_bytes(), 123 + 11);
         assert!(fresh.budgets().len() == 1 && fresh.space_error().is_none());
         check_pack_disclosure(&fresh);
+        // A running client is reported before either transfer starts.
+        let guard = crate::tests::session_process_guard();
+        let client = game.join("eqgame.exe");
+        std::fs::copy(std::env::current_exe()?, &client)?;
+        let mut running = Command::new(&client)
+            .args(["--exact", "https_packs::tests::synthetic_client"])
+            .arg("--nocapture")
+            .current_dir(&game)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut output = BufReader::new(running.stdout.take().unwrap()).lines();
+        assert!(output.any(|line| line.is_ok_and(|line| line.contains("client ready"))));
+        let err = fresh.apply(&game, &ctl, &|_| {}).unwrap_err();
+        assert!(err.to_string().contains("running"), "{err:#}");
+        drop(running.stdin.take());
+        running.wait()?;
+        // Windows may still list or lock it for a moment.
+        let until = Instant::now() + Duration::from_secs(5);
+        while eq_install::play::check_idle(&game).is_err() || std::fs::remove_file(&client).is_err()
+        {
+            assert!(Instant::now() < until, "The stand-in client is still there");
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        drop(guard);
+
         let err = fresh.apply(&game, &ctl, &|_| {}).unwrap_err();
         assert!(
             err.to_string().contains("Missing bundled metadata"),
@@ -1477,7 +1523,11 @@ mod tests {
         );
 
         std::fs::write(game.join("classic.dat"), b"classic.dat")?;
+        // As left by a crash during an installation.
+        let abandoned = stage.join(".eq-launcher-torrent-abc123");
+        std::fs::create_dir_all(&abandoned)?;
         let only_pack = check()?;
+        assert!(!abandoned.exists());
         assert!(only_pack.torrent_files.is_empty());
         assert_eq!(only_pack.download_bytes(), 123);
         std::fs::create_dir_all(game.join("uifiles/demo-rustle"))?;
