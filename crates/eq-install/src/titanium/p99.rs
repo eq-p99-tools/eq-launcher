@@ -5,12 +5,10 @@ pub mod update;
 use super::{
     Allocation, Control, Entry, File, Path, PathBuf, Result, active, ensure, fs, manifest, space,
 };
-use crate::{Kind, manifest::P99Release, transfers::Settings};
+use crate::{Kind, manifest::P99Release, transfers::Settings, trust::sha256};
 use anyhow::Context;
-use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt::Write,
     sync::Arc,
 };
 
@@ -129,10 +127,7 @@ impl Package {
             version >= 62 && bytes.len() <= LIMIT as usize,
             "Unsupported P99 files"
         );
-        let mut digest = String::with_capacity(64);
-        for byte in Sha256::digest(&bytes) {
-            write!(digest, "{byte:02x}")?;
-        }
+        let digest = sha256(&bytes);
         if let Some(release) = pin {
             release.validate()?;
             ensure!(
@@ -458,12 +453,7 @@ fn selected_release_is_pinned_before_inspection_for_both_sources() -> Result<()>
         version: 63,
         url: "https://www.project1999.com/files/P99FilesV63.zip".into(),
         size: bytes.len() as u64,
-        sha256: Sha256::digest(&bytes)
-            .iter()
-            .fold(String::new(), |mut s, byte| {
-                write!(s, "{byte:02x}").unwrap();
-                s
-            }),
+        sha256: sha256(&bytes),
     };
     release.validate()?;
     let control = Control {

@@ -1,12 +1,16 @@
 //! Local display exceptions for scanned differences. Never change a finding,
 //! the expected manifest, or the criteria for accepting a donor file.
-use crate::{Finding, Fingerprint, Selection, State, lock::Lock, manifest::validate_path};
+use crate::{
+    Finding, Fingerprint, Selection, State, linked,
+    lock::Lock,
+    manifest::validate_path,
+    trust::{sha256, valid_pin},
+};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, File, Metadata},
+    fs::{self, File},
     io::{ErrorKind, Write},
     path::{Component, Path, PathBuf},
 };
@@ -41,24 +45,6 @@ pub struct Rules {
     active: BTreeMap<String, Rule>,
     others: Vec<Rule>,
     snapshot: Option<Vec<u8>>,
-}
-
-fn digest_ok(hash: &str) -> bool {
-    hash.len() == 64
-        && hash
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-}
-
-fn linked(meta: &Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const REPARSE_POINT: u32 = 0x400;
-        meta.file_attributes() & REPARSE_POINT != 0
-    }
-    #[cfg(not(windows))]
-    meta.is_symlink()
 }
 
 // Refuse redirected storage and aliased ancestors before making directories.
@@ -108,11 +94,7 @@ impl Rules {
         check_path(&path, &root)?;
         let snapshot = read(&path)?;
         // Keep machine-specific absolute paths out of the file.
-        let mut installation = String::with_capacity(64);
-        for byte in Sha256::digest(root.as_os_str().as_encoded_bytes()) {
-            use std::fmt::Write;
-            write!(installation, "{byte:02x}")?;
-        }
+        let installation = sha256(root.as_os_str().as_encoded_bytes());
         let mut expected = BTreeMap::new();
         for entry in &selection.files {
             validate_path(&entry.path)?;
@@ -121,7 +103,7 @@ impl Rules {
                 sha256: entry.sha256.clone(),
             };
             ensure!(
-                digest_ok(&fp.sha256) && expected.insert(entry.path.clone(), fp).is_none(),
+                valid_pin(&fp.sha256) && expected.insert(entry.path.clone(), fp).is_none(),
                 "invalid selection for exceptions"
             );
         }
@@ -134,10 +116,10 @@ impl Rules {
             for rule in store.rules {
                 validate_path(&rule.path)?;
                 ensure!(
-                    digest_ok(&rule.installation)
+                    valid_pin(&rule.installation)
                         && !rule.generation.trim().is_empty()
-                        && digest_ok(&rule.expected.sha256)
-                        && digest_ok(&rule.actual.sha256)
+                        && valid_pin(&rule.expected.sha256)
+                        && valid_pin(&rule.actual.sha256)
                         && rule.expected != rule.actual
                         && seen.insert((
                             rule.installation.clone(),
@@ -174,7 +156,7 @@ impl Rules {
         }
         let expected = self.expected.get(&finding.path)?;
         let actual = finding.actual.as_ref()?;
-        (expected != actual && digest_ok(&actual.sha256)).then_some((expected, actual))
+        (expected != actual && valid_pin(&actual.sha256)).then_some((expected, actual))
     }
 
     /// True only for the exact selected path and both matching fingerprints.

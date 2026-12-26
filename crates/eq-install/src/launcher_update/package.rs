@@ -1,6 +1,6 @@
 //! Extract a previously authenticated, size-checked release into private
 //! staging. No artifact is run. The caller owns the temporary directory.
-use crate::Control;
+use crate::{Control, trust::valid_pin};
 use anyhow::{Context, Result, ensure};
 use std::{
     fs::{self, File},
@@ -47,10 +47,7 @@ pub(super) fn prepare(
 ) -> Result<PathBuf> {
     active(control)?;
     ensure!(
-        executable_sha256.len() == 64
-            && executable_sha256
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+        valid_pin(executable_sha256),
         "Invalid launcher executable pin"
     );
     let package = std::path::absolute(package)?;

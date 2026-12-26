@@ -1,5 +1,5 @@
 use super::*;
-use crate::Kind;
+use crate::{Kind, trust::sha256};
 use std::{fs, io::Cursor, sync::atomic::AtomicBool};
 use zip::{ZipWriter, write::SimpleFileOptions};
 
@@ -234,7 +234,7 @@ fn archive(bytes: &[u8]) -> Archive {
     Archive {
         url: "https://www.eqinterface.com/test.zip".into(),
         size: bytes.len() as u64,
-        sha256: hex(Sha256::new().chain_update(bytes)),
+        sha256: sha256(bytes),
         strip_prefix: "Skin".into(),
         destination: "uifiles/test".into(),
     }
@@ -246,7 +246,7 @@ fn target() -> Entry {
         component: "skin".into(),
         kind: Kind::Skin,
         size: DATA.len() as u64,
-        sha256: hex(Sha256::new().chain_update(DATA)),
+        sha256: sha256(DATA),
     }
 }
 
@@ -273,7 +273,7 @@ fn flat_zip_stages_only_selected_members_in_the_named_s3d_folder() -> Result<()>
         path: format!("{}/skin.bmp", a.destination),
         component: "example".into(),
         size: payload.len() as u64,
-        sha256: hex(Sha256::new().chain_update(payload)),
+        sha256: sha256(payload),
         ..target()
     };
     let dir = tempfile::tempdir()?;

@@ -11,7 +11,12 @@ use super::{
     catalog::{Catalog, Layer},
     check_cancel, linked,
 };
-use crate::{Control, Entry, titanium::fetch::Pace, transfers::Settings};
+use crate::{
+    Control, Entry,
+    titanium::fetch::Pace,
+    transfers::Settings,
+    trust::{sha256, valid_pin},
+};
 use anyhow::{Context, Result, ensure};
 use reqwest::{
     StatusCode, Url,
@@ -19,10 +24,9 @@ use reqwest::{
     header::{self, HeaderMap},
     redirect,
 };
-use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    fmt::{self, Write},
+    fmt,
     fs::{self, File},
     io::Read,
     path::PathBuf,
@@ -101,21 +105,11 @@ impl Source {
     /// Return the exact pinned bytes. Parse these bytes with [super::catalog::parse]
     /// or pass them to the transfer engine's release authenticator.
     pub fn catalog(&self, pin: &str, settings: Settings, control: &Control<'_>) -> Result<Vec<u8>> {
-        ensure!(
-            pin.len() == 64
-                && pin
-                    .bytes()
-                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
-            "Expected a lowercase SHA-256 catalog pin"
-        );
+        ensure!(valid_pin(pin), "Expected a lowercase SHA-256 catalog pin");
         let mut reader = Reader::open(self, settings, control)?;
         report(control, 0, 1)?;
         let data = reader.read("catalog.json", MAX_DOCUMENT, control)?;
-        let mut actual = String::with_capacity(64);
-        for byte in Sha256::digest(&data) {
-            write!(actual, "{byte:02x}")?;
-        }
-        ensure!(actual == pin, "Catalog SHA-256 mismatch");
+        ensure!(sha256(&data) == pin, "Catalog SHA-256 mismatch");
         report(control, 1, 1)?;
         Ok(data)
     }

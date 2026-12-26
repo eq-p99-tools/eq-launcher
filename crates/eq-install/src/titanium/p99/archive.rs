@@ -1,6 +1,6 @@
 //! Restricted P99 patch ZIPs. No archive permissions, links or programs are
 //! applied or executed. Content hashes identify bytes, not their publisher.
-use crate::{Control, manifest::validate_path};
+use crate::{Control, manifest::validate_path, trust::hex};
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
@@ -315,15 +315,10 @@ fn visit(
             entry.read(&mut [0])? == 0,
             "P99 member exceeds declared size"
         );
-        use std::fmt::Write as _;
-        let mut sha256 = String::with_capacity(64);
-        for byte in hash.finalize() {
-            write!(sha256, "{byte:02x}")?;
-        }
         let item = Item {
             path: name.into(),
             size,
-            sha256,
+            sha256: hex(&hash.finalize()),
         };
         cancel(control)?;
         accept(&item, &buffer)?;

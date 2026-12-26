@@ -19,14 +19,14 @@
 //! approval. A new selection or a reconnected share needs a new preview.
 
 use crate::{
-    Control, Entry, Finding, Fingerprint, Kind, Selection, State, allow::Rules, hash_file,
+    Control, Entry, Finding, Fingerprint, Kind, Selection, State, allow::Rules, hash_file, linked,
     manifest::validate_path,
 };
 use anyhow::{Context, Result, ensure};
 use same_file::Handle;
 use std::{
     collections::{HashMap, HashSet},
-    fs::{self, File, Metadata},
+    fs::{self, File},
     io::{ErrorKind, Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, atomic::Ordering},
@@ -126,18 +126,6 @@ fn check_dir(path: &Path) -> Result<()> {
         );
     }
     Ok(())
-}
-
-#[cfg(windows)]
-fn linked(meta: &Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    const REPARSE_POINT: u32 = 0x400;
-    meta.file_attributes() & REPARSE_POINT != 0
-}
-
-#[cfg(not(windows))]
-fn linked(meta: &Metadata) -> bool {
-    meta.is_symlink()
 }
 
 fn check_cancel(control: &Control<'_>) -> Result<()> {

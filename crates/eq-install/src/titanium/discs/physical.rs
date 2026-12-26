@@ -7,6 +7,7 @@ use crate::{
     repair::Root,
     space,
     titanium::{CABINET_SHA256, active},
+    trust::hex,
 };
 use cabriolet::{cab::mszip::decode_folder_limited, installshield::parse_header_data};
 use sha2::{Digest, Sha256};
@@ -19,15 +20,6 @@ pub(in crate::titanium) type NextDisc<'a> =
     dyn FnMut(usize, Option<&str>, u64) -> Result<PathBuf> + 'a;
 
 const BLOCK: usize = 1024 * 1024;
-
-fn hex(hash: &[u8]) -> String {
-    use std::fmt::Write;
-    hash.iter()
-        .fold(String::with_capacity(64), |mut out, byte| {
-            write!(out, "{byte:02x}").unwrap();
-            out
-        })
-}
 
 // First pass checks the whole published SHA-256 and retains only a small
 // digest table. Authenticate every block on the second pass too: even a

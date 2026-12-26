@@ -3,10 +3,9 @@
 //! inside it cannot establish trust in the catalog itself. No torrent is
 //! generated, modified, read from the network, or written here.
 use super::{eligible, validate};
-use crate::{Entry, manifest::validate_path};
+use crate::{Entry, manifest::validate_path, trust::sha256};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
@@ -73,13 +72,8 @@ impl Layer {
             !bytes.is_empty() && bytes.len() <= MAX_BYTES,
             "Invalid torrent size"
         );
-        use std::fmt::Write;
-        let mut actual = String::with_capacity(64);
-        for byte in Sha256::digest(bytes) {
-            write!(actual, "{byte:02x}")?;
-        }
         ensure!(
-            actual == self.sha256,
+            sha256(bytes) == self.sha256,
             "Torrent SHA-256 mismatch for {}",
             self.id
         );

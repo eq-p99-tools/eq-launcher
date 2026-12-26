@@ -9,6 +9,7 @@
 use super::{Action, Root, check_cancel, check_mounts, linked, load_rules, target_candidate};
 use crate::{
     Control, Entry, Fingerprint, Kind, Selection, lock::Lock, manifest::validate_path, space,
+    trust::valid_pin,
 };
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -510,14 +511,7 @@ fn validate(files: &[Entry], mut cancelled: impl FnMut() -> Result<()>) -> Resul
     for file in files {
         cancelled()?;
         validate_path(&file.path)?;
-        ensure!(
-            file.sha256.len() == 64
-                && file
-                    .sha256
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
-            "Invalid file checksum"
-        );
+        ensure!(valid_pin(&file.sha256), "Invalid file checksum");
         for (end, _) in file.path.match_indices('/') {
             let dir = &file.path[..end];
             let stored = paths.entry(dir.to_ascii_lowercase()).or_insert(Some(dir));

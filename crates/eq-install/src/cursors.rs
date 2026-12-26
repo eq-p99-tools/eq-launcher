@@ -6,6 +6,7 @@ use crate::{
     play,
     repair::{Root, check_mounts, graphics, recovery::sync_dir},
     space,
+    trust::{sha256, valid_pin},
 };
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -33,18 +34,13 @@ pub struct Plan {
 fn stamp(bytes: &[u8]) -> Fingerprint {
     Fingerprint {
         size: bytes.len() as u64,
-        sha256: crate::trust::sha256(bytes),
+        sha256: sha256(bytes),
     }
 }
 
 fn pin(entry: &Entry) -> Result<Fingerprint> {
     ensure!(
-        (1..=LIMIT).contains(&entry.size)
-            && entry.sha256.len() == 64
-            && entry
-                .sha256
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+        (1..=LIMIT).contains(&entry.size) && valid_pin(&entry.sha256),
         "Invalid cursor fingerprint"
     );
     Ok(Fingerprint {

@@ -2,7 +2,10 @@
 //! proxy details or the offline switch. A restored choice still requires
 //! ordinary preview, managed-release validation and explicit launch.
 use super::{FileSnapshot, check_path};
-use crate::preferences::{self, Preference, client_identity, read_settings};
+use crate::{
+    preferences::{self, Preference, client_identity, read_settings},
+    trust::valid_pin,
+};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -42,13 +45,6 @@ struct Saved {
 struct Settings {
     version: u32,
     choices: Vec<Saved>,
-}
-
-fn hash(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 pub(super) fn client_name(name: &str) -> bool {
@@ -102,11 +98,13 @@ impl Preference for Settings {
         let mut seen = HashSet::new();
         for entry in &self.choices {
             ensure!(
-                hash(&entry.location) && hash(&entry.directory) && seen.insert(&entry.location),
+                valid_pin(&entry.location)
+                    && valid_pin(&entry.directory)
+                    && seen.insert(&entry.location),
                 "Invalid or duplicate installation"
             );
             match (&entry.choice, &entry.sha256) {
-                (Choice::Manual(path), Some(digest)) if hash(digest) => manual(path)?,
+                (Choice::Manual(path), Some(digest)) if valid_pin(digest) => manual(path)?,
                 (Choice::Original | Choice::Managed, None) => {}
                 _ => anyhow::bail!("Invalid client preference"),
             }
