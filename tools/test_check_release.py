@@ -194,6 +194,63 @@ class CheckRelease(unittest.TestCase):
         self.write_metadata()
         self.call(*flags, reason=b"trusted build")
 
+    def late_mac(self, version="0.1.2"):
+        self.dmg = self.assets / f"eq-client-v{version}-{MAC}.dmg"
+        self.dmg.write_bytes(b"sample" + b"koly".ljust(512, b"\0"))
+        self.late = self.assets / "SHA256SUMS-macos"
+        self.late.write_bytes(f"{sha(self.dmg.read_bytes())}  {self.dmg.name}\n".encode())
+
+    def test_late_mac_files_leave_the_base_record_and_index_unchanged(self):
+        for version, *preview in (("0.1.2",), ("0.1.3-rc.1", "--ma-preview")):
+            with self.subTest(version):
+                self.setUp()
+                self.ma_release(version)
+                flags = [*preview, *self.pinned(*preview), "--ma-index-assets"]
+                index = self.call(*flags, valid=True)
+                self.late_mac(version)
+                self.assertEqual(self.call(*flags, valid=True), index)
+                self.call("--record", *preview, reason=b"unexpected or missing draft assets")
+                self.win.write_bytes(self.win.read_bytes() + b"changed")
+                self.write_metadata()
+                self.call(*flags, reason=b"trusted build")
+
+    def test_late_mac_files_must_be_a_matching_pair(self):
+        self.ma_release("0.1.2")
+        flags = self.pinned()
+        self.late_mac()
+        dmg, sums = self.dmg.read_bytes(), self.late.read_bytes()
+        for path in (self.dmg, self.late):
+            data = path.read_bytes()
+            path.unlink()
+            self.call(*flags, reason=b"unexpected or missing draft assets")
+            path.write_bytes(data)
+        extra = self.assets / "extra"
+        extra.write_bytes(b"extra")
+        self.call(*flags, reason=b"unexpected or missing draft assets")
+        extra.unlink()
+        for invalid in (sums[:-1], sums + sums, sums.replace(b"  ", b" "),
+                        sums.replace(b"\n", b"\r\n"), sums.replace(b"0.1.2", b"0.1.3"), b"0" * 64 + sums[64:]):
+            self.late.write_bytes(invalid)
+            self.call(*flags, reason=b"SHA256SUMS-macos differs")
+        self.late.write_bytes(sums)
+        self.dmg.write_bytes(b"new" + dmg)
+        self.call(*flags, reason=b"SHA256SUMS-macos differs")
+        self.dmg.write_bytes(b"wrong".ljust(512, b"\0"))
+        self.call(*flags, reason=b"UDIF")
+
+    def test_late_mac_files_are_refused_beside_a_declared_mac_build(self):
+        self.universal_release()
+        self.args += self.pin
+        flags = self.pinned()
+        self.late_mac()
+        self.call(*flags, reason=b"unexpected or missing draft assets")
+
+    def test_historical_release_refuses_late_mac_files(self):
+        self.ma_release("0.1.1")
+        flags = self.pinned()
+        self.late_mac("0.1.1")
+        self.call(*flags, reason=b"unexpected or missing draft assets")
+
     def test_ma_historical_release_cannot_add_mac(self):
         self.ma_release("0.1.1")
         self.call("--record", "--target", MAC, reason=b"target set")
