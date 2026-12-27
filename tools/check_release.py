@@ -30,6 +30,7 @@ VERSION = rf"{STABLE}(?:-rc\.{NUMBER})?"
 PRE_ID = rf"(?:{NUMBER}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
 MA_PREVIEW = rf"{STABLE}-{PRE_ID}(?:\.{PRE_ID})*"
 MA_METADATA = "eq-client-release.json"
+MA_LATE_SUMS = "SHA256SUMS-macos"
 # Canonical --record from eq-client run 50594106727. Pins the complete five-file
 # Windows release including its original commit, workflow, size and checksums.
 MA_BOOTSTRAP_PIN = "83f944e6534a53e9467e8a8d3a7cdfa8975e9923886c9989d6697d19f35290af"
@@ -179,6 +180,17 @@ def check_ma_metadata(args, raw, assets):
             "MA Client metadata differs from expected release or measured executables")
 
 
+def check_late_mac(args, root):
+    # The client's late Mac job adds these two after the seven base files, which
+    # never mention them. This only shows that the pair belongs together.
+    dmg = f"eq-client-{args.tag}-{MAC}.dmg"
+    _, sums = inspect(root / MA_LATE_SUMS, capture=True)
+    row, _ = inspect(root / dmg, MAC)
+    require(row["size"] <= 512 * 1024 * 1024, "oversized MA Client")
+    require(sums == f"{row['sha256']}  {dmg}\n".encode(),
+            f"{MA_LATE_SUMS} differs from the Mac image")
+
+
 def snapshot(args):
     require(args.tag == "v" + args.version, "mismatched tag")
     require(re.fullmatch("[0-9a-f]{40}", args.commit), "expected full lowercase commit")
@@ -198,7 +210,17 @@ def snapshot(args):
     root = args.directory.absolute()
     check_path(root, directory=True)
     names = set(binaries).union(companions)
-    require({p.name for p in root.iterdir()} == names, "unexpected or missing draft assets")
+    present = {p.name for p in root.iterdir()}
+    # A trusted build never holds the late Mac pair, so --record refuses it.
+    late = (args.product == "eq-client" and MAC not in args.target and not args.record
+            and args.version not in ("0.1.0", "0.1.1") and MA_LATE_SUMS in present)
+    if late:
+        names |= {MA_LATE_SUMS, f"eq-client-{args.tag}-{MAC}.dmg"}
+    require(present == names, "unexpected or missing draft assets")
+    if late:
+        check_late_mac(args, root)
+        print("Late Mac files match each other but are not in the build record. "
+              "Verify their attestations separately.", file=sys.stderr)
 
     files = []
     for name in companions:

@@ -86,6 +86,16 @@ hex, two spaces, the basename and an LF on each line.
 6. `SOURCE_COMMIT`
 7. `eq-client-release.json`
 
+The client can also add the signed Mac image later, as
+`eq-client-vX.Y.Z-universal-apple-darwin.dmg` and `SHA256SUMS-macos`. The
+seven base files stay unchanged and never mention them. Leave
+`INCLUDE_MACOS` unset for such a release. The checker accepts the pair in the
+download directory, but not in the trusted build, and requires the checksum
+file to match the image. It refuses either file alone. The build record and
+the signed index don't cover the pair, so verify its
+[attestations](https://github.com/eq-p99-tools/eq-client/blob/main/docs/releasing.md#verify-the-late-mac-files)
+separately.
+
 The [offline checker](check_release.py) reproduces the client collector's
 exact JSON from the expected run identity and measured bytes. It binds the installed
 universal app to the measured DMG through the native receipt. It never
