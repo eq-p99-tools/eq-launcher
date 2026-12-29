@@ -238,6 +238,7 @@ mod tests {
     }
 
     fn click_label(app: &mut Launcher, ctx: &egui::Context, label: &str) {
+        frame(app, ctx, Vec::new());
         let out = frame(app, ctx, Vec::new());
         let pos = out
             .shapes
