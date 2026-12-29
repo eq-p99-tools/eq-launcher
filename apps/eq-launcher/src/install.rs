@@ -253,15 +253,17 @@ impl Wizard {
     pub(super) fn pending_worker() -> (Self, mpsc::Sender<Result<PathBuf>>) {
         let (_, prompts) = mpsc::channel();
         let (tx, result) = mpsc::channel();
-        let mut wizard = Self::default();
-        wizard.worker = Some(Worker {
-            drive: None,
-            prompts,
-            prompt: None,
-            progress: Arc::new(Mutex::new(History::new())),
-            stop: Arc::new(AtomicBool::new(false)),
-            result,
-        });
+        let wizard = Self {
+            worker: Some(Worker {
+                drive: None,
+                prompts,
+                prompt: None,
+                progress: Arc::new(Mutex::new(History::new())),
+                stop: Arc::new(AtomicBool::new(false)),
+                result,
+            }),
+            ..Self::default()
+        };
         (wizard, tx)
     }
 
