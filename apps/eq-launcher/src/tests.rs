@@ -819,28 +819,28 @@ fn has_command(out: &egui::FullOutput, command: &egui::ViewportCommand) -> bool 
         .any(|viewport| viewport.commands.contains(command))
 }
 
-fn run_frame<R>(ctx: &egui::Context, f: impl FnOnce(&egui::Context) -> R) -> R {
-    let mut result = None;
+fn run_frame(ctx: &egui::Context, f: impl FnOnce(&egui::Context)) {
     let mut out = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, DEFAULT_SIZE)),
             ..Default::default()
         },
-        |ui| result = Some(f(ui.ctx())),
+        |ui| f(ui.ctx()),
     );
     out.textures_delta.clear();
-    result.expect("frame closure ran")
 }
 
 fn closes_after_work(app: &mut Launcher, ctx: &egui::Context) {
+    let mut closed = false;
     for _ in 0..8 {
         let out = frame_with_close(app, ctx, false);
         assert!(!has_command(&out, &egui::ViewportCommand::CancelClose));
         if has_command(&out, &egui::ViewportCommand::Close) {
-            return;
+            closed = true;
+            break;
         }
     }
-    panic!("window did not send Close after the transfer ended");
+    assert!(closed, "window did not send Close after the transfer ended");
 }
 
 #[test]
@@ -905,7 +905,7 @@ fn closing_during_a_version_update_cancels_then_closes_the_window() -> Result<()
 
     result.send(Err(anyhow::anyhow!("cancelled")))?;
     for _ in 0..100 {
-        let _ = run_frame(&ctx, |ctx| {
+        run_frame(&ctx, |ctx| {
             app.versions.as_mut().unwrap().poll(ctx, &mut app.session);
         });
         if !app.versions.as_ref().is_some_and(versions::Check::updating) {
@@ -933,7 +933,7 @@ fn closing_during_a_self_update_cancels_then_closes_the_window() -> Result<()> {
 
     result.send(Err(anyhow::anyhow!("cancelled")))?;
     for _ in 0..4 {
-        let _ = run_frame(&ctx, |ctx| app.updates.draw(ctx, false));
+        run_frame(&ctx, |ctx| app.updates.draw(ctx, false));
         if !app.updates.working() {
             break;
         }
