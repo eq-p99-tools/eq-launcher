@@ -117,11 +117,12 @@ impl Launcher {
         if let Some(result) = ready(&mut self.loading.resources) {
             let result = result.unwrap_or_else(|_| Err(anyhow!("Download list check stopped")));
             let resources = match result {
-                Ok(resources) => resources,
+                Ok(resources) => {
+                    self.resources_error = None;
+                    resources
+                }
                 Err(error) => {
-                    self.inventory_error = Some(format!(
-                        "Couldn’t verify the signed download list. Check your connection and system clock, then retry. {error:#}"
-                    ));
+                    self.resources_error = Some(format!("{error:#}"));
                     None
                 }
             };
@@ -206,6 +207,69 @@ mod tests {
         }
     }
 
+    fn frame(
+        app: &mut Launcher,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    crate::DEFAULT_SIZE,
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        );
+        out.textures_delta.clear();
+        out
+    }
+
+    fn labels(out: &egui::FullOutput) -> Vec<String> {
+        out.shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn click_label(app: &mut Launcher, ctx: &egui::Context, label: &str) {
+        let out = frame(app, ctx, Vec::new());
+        let pos = out
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("Missing {label}"));
+        let mut events = vec![egui::Event::PointerMoved(pos)];
+        events.extend([true, false].map(|pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }));
+        frame(app, ctx, events);
+    }
+
+    fn restored_downloads() -> crate::job::Downloads {
+        crate::job::Downloads {
+            ma: false,
+            proxy_listed: true,
+            ninja_listed: false,
+            proxy: true,
+            ninjalooter: None,
+            archive: true,
+        }
+    }
+
     #[test]
     fn play_and_packs_do_not_wait_for_unrelated_feeds() -> Result<()> {
         let mut app = Launcher::new()?;
@@ -232,8 +296,11 @@ mod tests {
     }
 
     #[test]
-    fn failed_resource_list_shows_retry_and_a_clean_retry_restores_downloads() -> Result<()> {
+    fn failed_resource_list_keeps_zones_and_packs_open_and_shows_retry() -> Result<()> {
         let mut app = Launcher::new()?;
+        let temp = tempfile::tempdir()?;
+        app.target = Some(temp.path().to_owned());
+        app.files = true;
         app.loading.resources = Some(thread::spawn(|| Err(anyhow!("offline resource list"))));
         app.loading.packs = Some(thread::spawn(|| {
             let bundle = Bundle::test_only();
@@ -242,69 +309,96 @@ mod tests {
         }));
         app.loading.ma = Some(thread::spawn(|| false));
         wait_for(&mut app, |app| !app.loading.pending());
-        assert!(app.inventory_error.is_some());
+        assert!(app.inventory_error.is_none());
+        assert!(app.resources_error.is_some());
         assert!(app.bundle.is_some());
         assert!(!app.session.downloads.archive && !app.session.downloads.proxy);
 
+        app.enter_pack_selection();
+        assert!(
+            app.catalog.client.is_some(),
+            "zones and packs still open when only the download list failed"
+        );
+        assert!(!app.catalog.options.is_empty());
+        let first = app.catalog.options[0].id.clone();
+        app.catalog.set_extra(0, true);
+        assert!(app.catalog.extras.contains(&first));
+        app.job = None;
+
         let ctx = egui::Context::default();
         crate::theme(&ctx);
-        let mut output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    crate::DEFAULT_SIZE,
-                )),
-                ..Default::default()
-            },
-            |ui| app.draw(ui),
-        );
-        output.textures_delta.clear();
-        let retry = output
-            .shapes
-            .iter()
-            .find_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) if text.galley.text() == "Retry file list" => {
-                    Some(text.visual_bounding_rect().center())
-                }
-                _ => None,
-            })
-            .expect("Retry appears when only the resource list failed");
-        let mut events = vec![egui::Event::PointerMoved(retry)];
-        events.extend([true, false].map(|pressed| egui::Event::PointerButton {
-            pos: retry,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
+        let visible = labels(&frame(&mut app, &ctx, Vec::new()));
+        assert!(visible.iter().any(|label| {
+            label == "Couldn’t load the list of downloads. Check your connection, then retry."
         }));
-        let mut output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    crate::DEFAULT_SIZE,
-                )),
-                events,
-                ..Default::default()
-            },
-            |ui| app.draw(ui),
+        assert!(
+            !visible
+                .iter()
+                .any(|label| label.starts_with("Couldn’t verify"))
         );
-        output.textures_delta.clear();
+        click_label(&mut app, &ctx, "Retry file list");
+        assert!(app.job.is_some() && matches!(app.refresh, Some(Pending::Full { .. })));
+        assert!(app.resources_error.is_none());
+        app.job = None;
+        let pending = app.refresh.take().unwrap();
+        app.finish_inventory(
+            pending,
+            Ok(Bundle::test_only()),
+            Some(crate::job::Downloads::default()),
+            Some("still offline".into()),
+        );
+        assert!(app.inventory_error.is_none());
+        assert_eq!(app.resources_error.as_deref(), Some("still offline"));
+
+        click_label(&mut app, &ctx, "Retry file list");
         assert!(app.job.is_some() && matches!(app.refresh, Some(Pending::Full { .. })));
         app.job = None;
         let pending = app.refresh.take().unwrap();
         app.finish_inventory(
             pending,
             Ok(Bundle::test_only()),
-            Some(crate::job::Downloads {
-                ma: false,
-                proxy_listed: true,
-                ninja_listed: false,
-                proxy: true,
-                ninjalooter: None,
-                archive: true,
-            }),
+            Some(restored_downloads()),
             None,
         );
         assert!(app.inventory_error.is_none());
+        assert!(app.resources_error.is_none());
+        assert!(app.session.downloads.archive && app.session.downloads.proxy);
+        Ok(())
+    }
+
+    #[test]
+    fn both_lists_failing_show_both_notices_and_one_retry_fixes_both() -> Result<()> {
+        let mut app = Launcher::new()?;
+        app.loading.resources = Some(thread::spawn(|| Err(anyhow!("offline resource list"))));
+        app.loading.packs = Some(thread::spawn(|| Err(anyhow!("offline pack list"))));
+        app.loading.ma = Some(thread::spawn(|| false));
+        wait_for(&mut app, |app| !app.loading.pending());
+        assert!(app.inventory_error.is_some());
+        assert!(app.resources_error.is_some());
+        assert!(app.bundle.is_none());
+
+        let ctx = egui::Context::default();
+        crate::theme(&ctx);
+        let visible = labels(&frame(&mut app, &ctx, Vec::new()));
+        assert!(visible.iter().any(|label| {
+            label == "Couldn’t verify the list of zones and packs. Check your connection and system clock, then retry."
+        }));
+        assert!(visible.iter().any(|label| {
+            label == "Couldn’t load the list of downloads. Check your connection, then retry."
+        }));
+        click_label(&mut app, &ctx, "Retry file list");
+        assert!(app.job.is_some() && matches!(app.refresh, Some(Pending::Full { .. })));
+        assert!(app.inventory_error.is_none() && app.resources_error.is_none());
+        app.job = None;
+        let pending = app.refresh.take().unwrap();
+        app.finish_inventory(
+            pending,
+            Ok(Bundle::test_only()),
+            Some(restored_downloads()),
+            None,
+        );
+        assert!(app.inventory_error.is_none() && app.resources_error.is_none());
+        assert!(app.bundle.is_some());
         assert!(app.session.downloads.archive && app.session.downloads.proxy);
         Ok(())
     }

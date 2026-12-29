@@ -595,6 +595,7 @@ struct Launcher {
     scan_refresh: Option<Job>,
     scan_ma: Option<bool>,
     inventory_error: Option<String>,
+    resources_error: Option<String>,
     sharing: Option<sharing::Sharing>,
     pending_sharing_setup: bool,
     target: Option<PathBuf>,
@@ -635,6 +636,7 @@ impl Launcher {
             scan_refresh: None,
             scan_ma: None,
             inventory_error: None,
+            resources_error: None,
             sharing: None,
             pending_sharing_setup: false,
             target: None,
@@ -1763,12 +1765,21 @@ impl Launcher {
             self.results(ui);
             return;
         }
-        if let Some(message) = &self.inventory_error {
-            ui.colored_label(
-                GOLD,
-                "Couldn’t verify the list of zones and packs. Check your connection and system clock, then retry.",
-            )
-            .on_hover_text(message);
+        if self.inventory_error.is_some() || self.resources_error.is_some() {
+            if let Some(message) = &self.inventory_error {
+                ui.colored_label(
+                    GOLD,
+                    "Couldn’t verify the list of zones and packs. Check your connection and system clock, then retry.",
+                )
+                .on_hover_text(message);
+            }
+            if let Some(message) = &self.resources_error {
+                ui.colored_label(
+                    GOLD,
+                    "Couldn’t load the list of downloads. Check your connection, then retry.",
+                )
+                .on_hover_text(message);
+            }
             let idle = self.job.is_none()
                 && !self.confirming
                 && self

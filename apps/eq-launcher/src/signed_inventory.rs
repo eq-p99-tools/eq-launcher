@@ -46,7 +46,9 @@ impl Launcher {
         self.output = None;
         self.review = None;
         self.confirming = false;
-        let retry = self.inventory_error.take().is_some();
+        let inventory_retry = self.inventory_error.take().is_some();
+        let resources_retry = self.resources_error.take().is_some();
+        let retry = inventory_retry || resources_retry;
         self.refresh = Some(Pending::Full {
             request: request.map(Box::new),
             retry,
@@ -117,6 +119,7 @@ impl Launcher {
                 ));
             }
             self.session.set_downloads(downloads);
+            self.resources_error = resources_error;
         }
         // An existing scan may finish first. Never allow a late result for
         // superseded data to replace the prompt to review the new selection.
@@ -155,6 +158,7 @@ impl Launcher {
         downloads: Option<crate::job::Downloads>,
         resources_error: Option<String>,
     ) {
+        let resources_checked = matches!(pending, Pending::Full { .. });
         let request = match pending {
             Pending::Files => None,
             Pending::Full { request, retry } => {
@@ -168,15 +172,10 @@ impl Launcher {
                 request.map(|request| *request)
             }
         };
-        if let Err(e) = result.and_then(|bundle| {
-            self.use_inventory(bundle, request)?;
-            if let Some(error) = resources_error {
-                self.inventory_error = Some(format!(
-                    "Couldn’t verify the signed download list. Check your connection and system clock, then retry. {error}"
-                ));
-            }
-            Ok(())
-        }) {
+        if resources_checked {
+            self.resources_error = resources_error;
+        }
+        if let Err(e) = result.and_then(|bundle| self.use_inventory(bundle, request)) {
             self.review_return = None;
             self.output = None;
             self.review = None;
