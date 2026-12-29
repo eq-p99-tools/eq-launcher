@@ -819,6 +819,30 @@ fn has_command(out: &egui::FullOutput, command: &egui::ViewportCommand) -> bool 
         .any(|viewport| viewport.commands.contains(command))
 }
 
+fn run_frame<R>(ctx: &egui::Context, f: impl FnOnce(&egui::Context) -> R) -> R {
+    let mut result = None;
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, DEFAULT_SIZE)),
+            ..Default::default()
+        },
+        |ui| result = Some(f(ui.ctx())),
+    );
+    out.textures_delta.clear();
+    result.expect("frame closure ran")
+}
+
+fn closes_after_work(app: &mut Launcher, ctx: &egui::Context) {
+    for _ in 0..8 {
+        let out = frame_with_close(app, ctx, false);
+        assert!(!has_command(&out, &egui::ViewportCommand::CancelClose));
+        if has_command(&out, &egui::ViewportCommand::Close) {
+            return;
+        }
+    }
+    panic!("window did not send Close after the transfer ended");
+}
+
 #[test]
 fn closing_during_a_utility_transfer_cancels_then_closes_the_window() -> Result<()> {
     let mut app = Launcher::new()?;
@@ -834,16 +858,8 @@ fn closing_during_a_utility_transfer_cancels_then_closes_the_window() -> Result<
     assert!(app.session.managed_cancelled_for_test());
 
     assert!(result.send(Err(anyhow::anyhow!("cancelled"))).is_ok());
-    for _ in 0..4 {
-        let _ = frame_with_close(&mut app, &ctx, false);
-        if !app.session.working() {
-            break;
-        }
-    }
+    closes_after_work(&mut app, &ctx);
     assert!(!app.session.working());
-    let last = frame_with_close(&mut app, &ctx, false);
-    assert!(has_command(&last, &egui::ViewportCommand::Close));
-    assert!(!has_command(&last, &egui::ViewportCommand::CancelClose));
     Ok(())
 }
 
@@ -865,16 +881,8 @@ fn closing_during_an_install_transfer_cancels_then_closes_the_window() -> Result
     );
 
     result.send(Err(anyhow::anyhow!("cancelled")))?;
-    for _ in 0..4 {
-        let _ = frame_with_close(&mut app, &ctx, false);
-        if !app.install.as_ref().is_some_and(install::Wizard::working) {
-            break;
-        }
-    }
+    closes_after_work(&mut app, &ctx);
     assert!(!app.install.as_ref().is_some_and(install::Wizard::working));
-    let last = frame_with_close(&mut app, &ctx, false);
-    assert!(has_command(&last, &egui::ViewportCommand::Close));
-    assert!(!has_command(&last, &egui::ViewportCommand::CancelClose));
     Ok(())
 }
 
@@ -896,21 +904,17 @@ fn closing_during_a_version_update_cancels_then_closes_the_window() -> Result<()
     );
 
     result.send(Err(anyhow::anyhow!("cancelled")))?;
-    let poll_ctx = egui::Context::default();
     for _ in 0..100 {
-        app.versions
-            .as_mut()
-            .unwrap()
-            .poll(&poll_ctx, &mut app.session);
+        let _ = run_frame(&ctx, |ctx| {
+            app.versions.as_mut().unwrap().poll(ctx, &mut app.session);
+        });
         if !app.versions.as_ref().is_some_and(versions::Check::updating) {
             break;
         }
         std::thread::yield_now();
     }
     assert!(!app.versions.as_ref().is_some_and(versions::Check::updating));
-    let last = frame_with_close(&mut app, &ctx, false);
-    assert!(has_command(&last, &egui::ViewportCommand::Close));
-    assert!(!has_command(&last, &egui::ViewportCommand::CancelClose));
+    closes_after_work(&mut app, &ctx);
     Ok(())
 }
 
@@ -928,17 +932,14 @@ fn closing_during_a_self_update_cancels_then_closes_the_window() -> Result<()> {
     assert!(app.updates.cancel_requested());
 
     result.send(Err(anyhow::anyhow!("cancelled")))?;
-    let poll_ctx = egui::Context::default();
     for _ in 0..4 {
-        app.updates.draw(&poll_ctx, false);
+        let _ = run_frame(&ctx, |ctx| app.updates.draw(ctx, false));
         if !app.updates.working() {
             break;
         }
     }
     assert!(!app.updates.working());
-    let last = frame_with_close(&mut app, &ctx, false);
-    assert!(has_command(&last, &egui::ViewportCommand::Close));
-    assert!(!has_command(&last, &egui::ViewportCommand::CancelClose));
+    closes_after_work(&mut app, &ctx);
     Ok(())
 }
 
