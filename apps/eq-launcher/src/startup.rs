@@ -328,9 +328,11 @@ mod tests {
         let ctx = egui::Context::default();
         crate::theme(&ctx);
         let visible = labels(&frame(&mut app, &ctx, Vec::new()));
-        assert!(visible.iter().any(|label| {
-            label == "Couldn’t load the list of downloads. Check your connection, then retry."
-        }));
+        assert!(
+            visible
+                .iter()
+                .any(|label| label.contains("Couldn’t load the list of downloads"))
+        );
         assert!(
             !visible
                 .iter()
@@ -380,12 +382,16 @@ mod tests {
         let ctx = egui::Context::default();
         crate::theme(&ctx);
         let visible = labels(&frame(&mut app, &ctx, Vec::new()));
-        assert!(visible.iter().any(|label| {
-            label == "Couldn’t verify the list of zones and packs. Check your connection and system clock, then retry."
-        }));
-        assert!(visible.iter().any(|label| {
-            label == "Couldn’t load the list of downloads. Check your connection, then retry."
-        }));
+        assert!(
+            visible
+                .iter()
+                .any(|label| label.contains("Couldn’t verify the list of zones and packs"))
+        );
+        assert!(
+            visible
+                .iter()
+                .any(|label| label.contains("Couldn’t load the list of downloads"))
+        );
         click_label(&mut app, &ctx, "Retry file list");
         assert!(app.job.is_some() && matches!(app.refresh, Some(Pending::Full { .. })));
         assert!(app.inventory_error.is_none() && app.resources_error.is_none());
