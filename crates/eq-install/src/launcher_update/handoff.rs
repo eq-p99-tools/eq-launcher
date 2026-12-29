@@ -312,8 +312,12 @@ fn exchange(a: &Path, b: &Path) -> Result<()> {
     Ok(())
 }
 
+fn link_file(from: &Path, to: &Path) -> io::Result<()> {
+    fs::hard_link(from, to)
+}
+
 fn activate(paths: &Layout, pins: &Pins, launch: impl FnOnce(&Path) -> Result<bool>) -> Result<()> {
-    activate_with(paths, pins, launch, |from, to| fs::hard_link(from, to))
+    activate_with(paths, pins, launch, link_file)
 }
 
 fn activate_with(

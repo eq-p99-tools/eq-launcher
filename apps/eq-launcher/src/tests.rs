@@ -838,7 +838,7 @@ fn closing_during_a_utility_transfer_cancels_then_closes_the_window() -> Result<
             .is_some_and(utility_setup::Job::cancelled)
     );
 
-    result.send(Err(anyhow::anyhow!("cancelled")))?;
+    assert!(result.send(Err(anyhow::anyhow!("cancelled"))).is_ok());
     for _ in 0..4 {
         let _ = frame_with_close(&mut app, &ctx, false);
         if !app.session.working() {
