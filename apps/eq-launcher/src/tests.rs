@@ -824,19 +824,14 @@ fn closing_during_a_utility_transfer_cancels_then_closes_the_window() -> Result<
     let mut app = Launcher::new()?;
     app.session.visible = true;
     let (job, result) = utility_setup::Job::pending();
-    app.session.managed = Some(job);
+    app.session.set_managed_for_test(Some(job));
     let ctx = egui::Context::default();
     theme(&ctx);
 
     let first = frame_with_close(&mut app, &ctx, true);
     assert!(has_command(&first, &egui::ViewportCommand::CancelClose));
     assert!(!has_command(&first, &egui::ViewportCommand::Close));
-    assert!(
-        app.session
-            .managed
-            .as_ref()
-            .is_some_and(utility_setup::Job::cancelled)
-    );
+    assert!(app.session.managed_cancelled_for_test());
 
     assert!(result.send(Err(anyhow::anyhow!("cancelled"))).is_ok());
     for _ in 0..4 {
@@ -901,8 +896,12 @@ fn closing_during_a_version_update_cancels_then_closes_the_window() -> Result<()
     );
 
     result.send(Err(anyhow::anyhow!("cancelled")))?;
+    let poll_ctx = egui::Context::default();
     for _ in 0..100 {
-        app.versions.as_mut().unwrap().poll(&ctx, &mut app.session);
+        app.versions
+            .as_mut()
+            .unwrap()
+            .poll(&poll_ctx, &mut app.session);
         if !app.versions.as_ref().is_some_and(versions::Check::updating) {
             break;
         }
@@ -929,8 +928,9 @@ fn closing_during_a_self_update_cancels_then_closes_the_window() -> Result<()> {
     assert!(app.updates.cancel_requested());
 
     result.send(Err(anyhow::anyhow!("cancelled")))?;
+    let poll_ctx = egui::Context::default();
     for _ in 0..4 {
-        app.updates.draw(&ctx, false);
+        app.updates.draw(&poll_ctx, false);
         if !app.updates.working() {
             break;
         }

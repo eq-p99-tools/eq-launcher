@@ -98,7 +98,7 @@ pub struct Session {
     offline: bool,
     utilities: utilities::Installed,
     utility_check: Option<std::thread::JoinHandle<utilities::Installed>>,
-    pub(super) managed: Option<Job>,
+    managed: Option<Job>,
     proxy_child: Option<Child>,
     game: Option<Child>,
     message: Option<String>,
@@ -232,6 +232,16 @@ impl Session {
         if let Some(dialog) = &self.ma_dialog {
             dialog.cancel();
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_managed_for_test(&mut self, job: Option<Job>) {
+        self.managed = job;
+    }
+
+    #[cfg(test)]
+    pub(super) fn managed_cancelled_for_test(&self) -> bool {
+        self.managed.as_ref().is_some_and(Job::cancelled)
     }
 
     fn preview_game(&self) -> Result<play::Plan> {
