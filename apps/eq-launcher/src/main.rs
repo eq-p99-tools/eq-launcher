@@ -1952,8 +1952,17 @@ impl Launcher {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
         let close = ui.ctx().input(|input| input.viewport().close_requested());
+        let transfers = self.session.working()
+            || self.install.as_ref().is_some_and(install::Wizard::working)
+            || self
+                .versions
+                .as_ref()
+                .is_some_and(versions::Check::updating)
+            || self.updates.working();
         if close
-            && (self.job.is_some() || self.sharing.as_ref().is_some_and(sharing::Sharing::running))
+            && (self.job.is_some()
+                || self.sharing.as_ref().is_some_and(sharing::Sharing::running)
+                || transfers)
         {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -1963,6 +1972,14 @@ impl Launcher {
             if let Some(sharing) = &mut self.sharing {
                 sharing.stop();
             }
+            self.session.cancel_work();
+            if let Some(wizard) = &self.install {
+                wizard.cancel();
+            }
+            if let Some(check) = &self.versions {
+                check.cancel();
+            }
+            self.updates.cancel();
             self.closing = true;
         }
         if let Some(sharing) = &mut self.sharing {
@@ -1971,6 +1988,7 @@ impl Launcher {
         if self.closing
             && self.job.is_none()
             && !self.sharing.as_ref().is_some_and(sharing::Sharing::running)
+            && !transfers
         {
             self.closing = false;
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);

@@ -109,6 +109,10 @@ impl Job {
         self.cancel.load(Ordering::Relaxed)
     }
 
+    pub(super) fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
     pub(super) fn draw(&self, ctx: &egui::Context) {
         let progress = *self.progress.lock().unwrap();
         use crate::session::Progress;

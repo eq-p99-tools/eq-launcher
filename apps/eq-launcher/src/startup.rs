@@ -42,7 +42,7 @@ pub(super) fn warm_descriptors(cancel: &Arc<AtomicBool>, bundle: Bundle) {
 #[derive(Default)]
 pub(super) struct Loading {
     packs: Worker<Result<List>>,
-    resources: Worker<Option<Availability>>,
+    resources: Worker<Result<Option<Availability>>>,
     ma: Worker<bool>,
     cancel: Arc<AtomicBool>,
 }
@@ -115,7 +115,17 @@ impl Launcher {
             return;
         }
         if let Some(result) = ready(&mut self.loading.resources) {
-            let downloads = Downloads::from_lists(self.session.downloads.ma, result.ok().flatten());
+            let result = result.unwrap_or_else(|_| Err(anyhow!("Download list check stopped")));
+            let resources = match result {
+                Ok(resources) => resources,
+                Err(error) => {
+                    self.inventory_error = Some(format!(
+                        "Couldn’t verify the signed download list. Check your connection and system clock, then retry. {error:#}"
+                    ));
+                    None
+                }
+            };
+            let downloads = Downloads::from_lists(self.session.downloads.ma, resources);
             self.session.set_downloads(downloads);
             if let Some(wizard) = &mut self.install {
                 wizard.set_availability(downloads.archive, self.p99_release.clone());
@@ -139,7 +149,7 @@ impl Launcher {
                     self.accept_inventory(bundle, catalog, p99, None)
                 });
             if let Err(error) = loaded {
-                self.finish_inventory(Pending::Files, Err(error), None);
+                self.finish_inventory(Pending::Files, Err(error), None, None);
             } else if self.files && self.session.visible && self.error.is_none() {
                 self.enter_packs(true);
             }
@@ -222,16 +232,94 @@ mod tests {
     }
 
     #[test]
+    fn failed_resource_list_shows_retry_and_a_clean_retry_restores_downloads() -> Result<()> {
+        let mut app = Launcher::new()?;
+        app.loading.resources = Some(thread::spawn(|| Err(anyhow!("offline resource list"))));
+        app.loading.packs = Some(thread::spawn(|| {
+            let bundle = Bundle::test_only();
+            let catalog = bundle.inventory()?;
+            Ok((bundle, catalog, None, false))
+        }));
+        app.loading.ma = Some(thread::spawn(|| false));
+        wait_for(&mut app, |app| !app.loading.pending());
+        assert!(app.inventory_error.is_some());
+        assert!(app.bundle.is_some());
+        assert!(!app.session.downloads.archive && !app.session.downloads.proxy);
+
+        let ctx = egui::Context::default();
+        crate::theme(&ctx);
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    crate::DEFAULT_SIZE,
+                )),
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        );
+        output.textures_delta.clear();
+        let retry = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Retry file list" => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .expect("Retry appears when only the resource list failed");
+        let mut events = vec![egui::Event::PointerMoved(retry)];
+        events.extend([true, false].map(|pressed| egui::Event::PointerButton {
+            pos: retry,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    crate::DEFAULT_SIZE,
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        );
+        output.textures_delta.clear();
+        assert!(app.job.is_some() && matches!(app.refresh, Some(Pending::Full { .. })));
+        app.job = None;
+        let pending = app.refresh.take().unwrap();
+        app.finish_inventory(
+            pending,
+            Ok(Bundle::test_only()),
+            Some(crate::job::Downloads {
+                ma: false,
+                proxy_listed: true,
+                ninja_listed: false,
+                proxy: true,
+                ninjalooter: None,
+                archive: true,
+            }),
+            None,
+        );
+        assert!(app.inventory_error.is_none());
+        assert!(app.session.downloads.archive && app.session.downloads.proxy);
+        Ok(())
+    }
+
+    #[test]
     fn failed_pack_refresh_preserves_available_utility_and_disc_options() -> Result<()> {
         let mut app = Launcher::new()?;
         app.loading.resources = Some(thread::spawn(|| {
-            Some(Availability {
+            Ok(Some(Availability {
                 archive: true,
                 proxy_listed: true,
                 proxy: true,
                 ninja_listed: false,
                 ninjalooter: None,
-            })
+            }))
         }));
         app.loading.packs = Some(thread::spawn(|| Err(anyhow!("offline"))));
         wait_for(&mut app, |app| !app.loading.pending());

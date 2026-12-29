@@ -294,6 +294,16 @@ impl Dialog {
         self.local_launch
     }
 
+    pub(super) fn working(&self) -> bool {
+        self.job.is_some()
+    }
+
+    pub(super) fn cancel(&self) {
+        if let Some(job) = &self.job {
+            job.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
     // The release index controls downloads. Keep verifying the installed
     // executable on the worker without polling the index or changing check times.
     pub(super) fn launch(updates_available: bool) -> Self {

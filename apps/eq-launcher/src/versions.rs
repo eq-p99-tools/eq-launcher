@@ -134,6 +134,31 @@ impl Check {
         self.transfer.is_some()
     }
 
+    pub(super) fn cancel(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(super) fn cancel_requested(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    pub(super) fn pending_transfer() -> (Self, std::sync::mpsc::Sender<Result<PathBuf>>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let task = thread::spawn(move || {
+            rx.recv()
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("Update interrupted.")))
+        });
+        let mut check = Self::mock_update();
+        check.transfer = Some(Transfer {
+            app: App::Managed,
+            progress: Arc::new(Mutex::new((0, 0))),
+            task,
+        });
+        (check, tx)
+    }
+
     fn start_update(&mut self, version: Version) -> Result<()> {
         let cancel = self.stop.clone();
         cancel.store(false, Ordering::Relaxed);
