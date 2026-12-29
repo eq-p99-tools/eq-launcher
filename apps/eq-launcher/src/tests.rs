@@ -819,15 +819,11 @@ fn has_command(out: &egui::FullOutput, command: &egui::ViewportCommand) -> bool 
         .any(|viewport| viewport.commands.contains(command))
 }
 
-fn run_frame(ctx: &egui::Context, f: impl FnOnce(&egui::Context)) {
-    let mut out = ctx.run_ui(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, DEFAULT_SIZE)),
-            ..Default::default()
-        },
-        |ui| f(ui.ctx()),
-    );
-    out.textures_delta.clear();
+fn frame_input() -> egui::RawInput {
+    egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, DEFAULT_SIZE)),
+        ..Default::default()
+    }
 }
 
 fn closes_after_work(app: &mut Launcher, ctx: &egui::Context) {
@@ -905,9 +901,14 @@ fn closing_during_a_version_update_cancels_then_closes_the_window() -> Result<()
 
     result.send(Err(anyhow::anyhow!("cancelled")))?;
     for _ in 0..100 {
-        run_frame(&ctx, |ctx| {
-            app.versions.as_mut().unwrap().poll(ctx, &mut app.session);
-        });
+        ctx.run_ui(frame_input(), |ui| {
+            app.versions
+                .as_mut()
+                .unwrap()
+                .poll(ui.ctx(), &mut app.session);
+        })
+        .textures_delta
+        .clear();
         if !app.versions.as_ref().is_some_and(versions::Check::updating) {
             break;
         }
@@ -933,7 +934,9 @@ fn closing_during_a_self_update_cancels_then_closes_the_window() -> Result<()> {
 
     result.send(Err(anyhow::anyhow!("cancelled")))?;
     for _ in 0..4 {
-        run_frame(&ctx, |ctx| app.updates.draw(ctx, false));
+        ctx.run_ui(frame_input(), |ui| app.updates.draw(ui.ctx(), false))
+            .textures_delta
+            .clear();
         if !app.updates.working() {
             break;
         }
