@@ -134,7 +134,7 @@ impl Launcher {
             self.scan_open = false;
             self.versions = None;
         }
-        self.finish_inventory(Pending::Files, result, None, resources_error);
+        self.finish_inventory(Pending::Files, result, None, None);
     }
 
     pub(super) fn poll_inventory(&mut self) {

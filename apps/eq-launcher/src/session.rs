@@ -98,7 +98,7 @@ pub struct Session {
     offline: bool,
     utilities: utilities::Installed,
     utility_check: Option<std::thread::JoinHandle<utilities::Installed>>,
-    managed: Option<Job>,
+    pub(super) managed: Option<Job>,
     proxy_child: Option<Child>,
     game: Option<Child>,
     message: Option<String>,

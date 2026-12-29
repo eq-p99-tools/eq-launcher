@@ -150,14 +150,12 @@ impl Check {
             rx.recv()
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("Update interrupted.")))
         });
-        let check = Self {
-            transfer: Some(Transfer {
-                app: App::Managed,
-                progress: Arc::new(Mutex::new((0, 0))),
-                task,
-            }),
-            ..Self::mock_update()
-        };
+        let mut check = Self::mock_update();
+        check.transfer = Some(Transfer {
+            app: App::Managed,
+            progress: Arc::new(Mutex::new((0, 0))),
+            task,
+        });
         (check, tx)
     }
 
