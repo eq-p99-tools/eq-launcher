@@ -1,0 +1,149 @@
+
+zone-and-pack-audit / unbound
+Label None Content
+CheckBox Some(True) Kunark
+CheckBox Some(True) Velious
+CheckBox Some(False) Luclin
+CheckBox Some(False) Project 1999 v64
+Label None Map packs
+CheckBox Some(False) Stock maps
+CheckBox Some(False) Brewall's
+CheckBox Some(False) Good's
+Label None UI skins
+CheckBox Some(False) DuxaUI
+CheckBox Some(False) Rustle
+CheckBox Some(False) Rustle 4K
+Label None Graphics packs
+CheckBox Some(False) EQ Classic HD
+CheckBox Some(False) EQ Trilogy HD
+CheckBox Some(False) Highres 4X HD
+Label None Texture add-ons
+CheckBox Some(False) Better Classic Elementals
+hidden ["custom-arrow", "signal-yellow", "lime-edge", "neon-pixel"]
+clicks 1bcb8f896c267e9976648ae299c6678d65f5008a6573fa56d7bb71f6e0463532
+219 plans 9d2a8b61012d7b08804b539fa2a5e85d41de14d9a96367cddf16dce829b5767c
+
+zone-and-pack-audit / Titanium
+Label None Content
+CheckBox Some(True) Kunark
+CheckBox Some(True) Velious
+CheckBox Some(False) Luclin
+CheckBox Some(False) Project 1999 v64
+Label None Map packs
+RadioButton Some(True) Stock maps
+RadioButton Some(False) Brewall's
+RadioButton Some(False) Good's
+Label None UI skins
+CheckBox Some(False) DuxaUI
+CheckBox Some(False) Rustle
+CheckBox Some(False) Rustle 4K
+Label None Graphics packs
+RadioButton Some(True) Original graphics
+RadioButton Some(False) EQ Classic HD
+RadioButton Some(False) EQ Trilogy HD
+RadioButton Some(False) Highres 4X HD
+Label None Texture add-ons
+CheckBox Some(False) Better Classic Elementals
+Label None Cursor
+CheckBox Some(False) Blue Glow
+CheckBox Some(False) Signal Yellow
+CheckBox Some(False) Lime Edge
+CheckBox Some(False) Neon Pixel
+hidden ["classic-stock-maps"]
+clicks 51b37107217d7379d8f41f5e2fa65af0ae9c541e4ab11c04ac6638700274aafe
+219 plans 5635005c5e7e421b102ddb3a6a72feb0b419b7d73e14283929f06759be6b9815
+
+zone-and-pack-audit / MA
+Label None Content
+CheckBox Some(True) Kunark
+CheckBox Some(True) Velious
+CheckBox Some(False) Luclin
+CheckBox Some(False) Project 1999 v64
+Label None Map packs
+CheckBox Some(False) Stock maps
+CheckBox Some(False) Brewall's
+CheckBox Some(False) Good's
+Label None UI skins
+CheckBox Some(False) DuxaUI
+CheckBox Some(False) Rustle
+CheckBox Some(False) Rustle 4K
+Label None Graphics packs
+CheckBox Some(False) EQ Classic HD
+CheckBox Some(False) EQ Trilogy HD
+CheckBox Some(False) Highres 4X HD
+Label None Texture add-ons
+CheckBox Some(False) Better Classic Elementals
+Label None Cursor
+CheckBox Some(False) Blue Glow
+CheckBox Some(False) Signal Yellow
+CheckBox Some(False) Lime Edge
+CheckBox Some(False) Neon Pixel
+hidden []
+clicks f031bfd85fa54fb74d127b6f56fb72d9fbe6e79f9c3d8b8efac2425ac5190efc
+219 plans 7c3b878d5cab77dbaa4a435dc4b020968d896295eb50215cf1a3ad5276a55141
+
+titanium-graphics / unbound
+Label None Graphics packs
+CheckBox Some(False) EQ Classic HD
+CheckBox Some(False) EQ Trilogy HD
+CheckBox Some(False) Highres 4X HD
+Label None Choose one or none
+hidden []
+clicks a75ba61f10df828163f1cb162b48e33d1a188b974f88eca0a4af53b41940c06d
+204 plans c95bd1749a299221f05a686d4a49a37443a52449d7301446b9e4dbd557dddbf5
+
+titanium-graphics / Titanium
+Label None Map packs
+RadioButton Some(True) Stock maps
+Label None Graphics packs
+RadioButton Some(True) Original graphics
+RadioButton Some(False) EQ Classic HD
+RadioButton Some(False) EQ Trilogy HD
+RadioButton Some(False) Highres 4X HD
+Label None Choose one or none
+hidden []
+clicks f07fd96d4f5b40de8edbe40da7a91c9f93da07c01a2dcc983b3770d29e957c82
+204 plans c95bd1749a299221f05a686d4a49a37443a52449d7301446b9e4dbd557dddbf5
+
+titanium-graphics / MA
+Label None Graphics packs
+CheckBox Some(False) EQ Classic HD
+CheckBox Some(False) EQ Trilogy HD
+CheckBox Some(False) Highres 4X HD
+Label None Choose one or none
+hidden []
+clicks a75ba61f10df828163f1cb162b48e33d1a188b974f88eca0a4af53b41940c06d
+204 plans c95bd1749a299221f05a686d4a49a37443a52449d7301446b9e4dbd557dddbf5
+
+p99-v64-graphics / unbound
+Label None Graphics packs
+CheckBox Some(False) EQ Classic HD
+CheckBox Some(False) EQ Trilogy HD
+CheckBox Some(False) Highres 4X HD
+Label None Choose one or none
+hidden []
+clicks a75ba61f10df828163f1cb162b48e33d1a188b974f88eca0a4af53b41940c06d
+204 plans d4f22b73f18fd7f31730102174661390085d0df83fc17fbfbc87082a4bf9d601
+
+p99-v64-graphics / Titanium
+Label None Map packs
+RadioButton Some(True) Stock maps
+Label None Graphics packs
+RadioButton Some(True) Original graphics
+RadioButton Some(False) EQ Classic HD
+RadioButton Some(False) EQ Trilogy HD
+RadioButton Some(False) Highres 4X HD
+Label None Choose one or none
+hidden []
+clicks f07fd96d4f5b40de8edbe40da7a91c9f93da07c01a2dcc983b3770d29e957c82
+204 plans d4f22b73f18fd7f31730102174661390085d0df83fc17fbfbc87082a4bf9d601
+
+p99-v64-graphics / MA
+Label None Graphics packs
+CheckBox Some(False) EQ Classic HD
+CheckBox Some(False) EQ Trilogy HD
+CheckBox Some(False) Highres 4X HD
+Label None Choose one or none
+hidden []
+clicks a75ba61f10df828163f1cb162b48e33d1a188b974f88eca0a4af53b41940c06d
+204 plans d4f22b73f18fd7f31730102174661390085d0df83fc17fbfbc87082a4bf9d601

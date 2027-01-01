@@ -26,6 +26,8 @@ mod view;
 #[cfg(test)]
 mod graphics_choice_tests;
 #[cfg(test)]
+mod section_baseline;
+#[cfg(test)]
 mod tests;
 
 use anyhow::{Context, Result, ensure};
