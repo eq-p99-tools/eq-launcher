@@ -1832,6 +1832,8 @@ fn a_full_map_row_wraps_options_as_complete_checkboxes() -> Result<()> {
     .into_iter()
     .enumerate()
     .map(|(n, label)| manifest::Choice {
+        entry_type: manifest::sections::EntryType::MapPack,
+        section: manifest::sections::SectionId::Maps,
         id: format!("map-{n}"),
         label: label.into(),
         order: None,

@@ -1,6 +1,6 @@
 //! Draw the ordered profile sections without inferring membership from file names.
 use super::*;
-use manifest::sections::{ChoiceKind, Presentation, Section, SectionId};
+use manifest::sections::{ChoiceKind, EntryType, Presentation, Section, SectionId};
 
 impl Catalog {
     pub(super) fn draw_section(
@@ -97,7 +97,7 @@ impl Catalog {
         if detected {
             ui.label("Detected in this folder and included in the scan.");
         }
-        if item.overlay {
+        if item.entry_type == EntryType::TextureAddon {
             ui.label(if self.titanium_choices() {
                 "Applies to the selected graphics. Uncheck to remove the add-on from the game."
             } else {

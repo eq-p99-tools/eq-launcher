@@ -1,4 +1,4 @@
-//! Translate v1 inventory conventions into the launcher's ordered choices.
+//! Typed launcher sections. The inventory reader supplies entry types and placement.
 //! Section membership is presentation data. It never authorizes a file write.
 use super::*;
 
@@ -54,12 +54,12 @@ pub enum Client<'a> {
 impl Client<'_> {
     pub fn visible(self, item: &Choice) -> bool {
         match self {
-            Self::Unbound => !item.cursor,
+            Self::Unbound => item.entry_type != EntryType::Cursor,
             Self::Titanium { stock }
             | Self::Ma {
                 stock,
                 protected: true,
-            } => item.cursor || !stock.contains(&item.id),
+            } => item.entry_type == EntryType::Cursor || !stock.contains(&item.id),
             Self::Ma {
                 protected: false, ..
             } => true,
@@ -67,27 +67,24 @@ impl Client<'_> {
     }
 }
 
-impl Choice {
-    fn section(&self) -> SectionId {
-        if self.cursor {
-            return SectionId::Cursor;
-        }
-        if self.graphics {
-            return if self.overlay {
-                SectionId::Overlays
-            } else {
-                SectionId::Graphics
-            };
-        }
-        match self.kind {
-            Kind::Required => SectionId::Content,
-            Kind::Map => SectionId::Maps,
-            Kind::Skin => SectionId::Skins,
-        }
-    }
+/// An entry's role is independent of the section where it appears.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EntryType {
+    Content,
+    ServerLayer,
+    MapPack,
+    UiSkin,
+    GraphicsPack { native_pack: Option<String> },
+    TextureAddon,
+    Cursor,
+}
 
+impl Choice {
     pub fn native_pack(&self) -> Option<&str> {
-        native_id(&self.id)
+        match &self.entry_type {
+            EntryType::GraphicsPack { native_pack } => native_pack.as_deref(),
+            _ => None,
+        }
     }
 }
 
@@ -126,7 +123,7 @@ pub fn layout(options: &[Choice], original: bool, client: Client<'_>) -> Vec<Sec
         let entries: Vec<_> = options
             .iter()
             .enumerate()
-            .filter(|(_, o)| o.section() == id && client.visible(o))
+            .filter(|(_, o)| o.section == id && client.visible(o))
             .map(|(index, _)| index)
             .collect();
         // Titanium still offers stock when there are no alternative packs.
@@ -164,12 +161,12 @@ pub fn toggle(
         extras.remove(&item.id);
         return false;
     }
-    let section = item.section();
+    let section = item.section;
     let mut replaced = false;
     if section.kind(original, Client::Unbound) == ChoiceKind::OneOrNone {
         for other in options
             .iter()
-            .filter(|o| o.section() == section && o.id != item.id)
+            .filter(|o| o.section == section && o.id != item.id)
         {
             replaced |= extras.remove(&other.id);
         }
@@ -190,69 +187,6 @@ impl Parsed {
             .collect();
         Ok((options, defaults))
     }
-}
-
-impl Profile {
-    pub(super) fn single_graphics(&self) -> bool {
-        self.executable == "original"
-    }
-}
-
-pub(crate) fn native_id(id: &str) -> Option<&str> {
-    id.strip_prefix("legacy-")
-}
-
-pub(crate) fn legacy_id(id: &str) -> String {
-    format!("legacy-{id}")
-}
-
-// Only a required server layer or an explicit selection has authority over
-// other layers. A pack cannot acquire it through a dependency.
-pub(crate) fn p99_version(id: &str) -> bool {
-    id.strip_prefix("p99-v").is_some_and(|n| {
-        !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()) && n.parse::<u32>().is_ok()
-    })
-}
-
-pub(super) fn choices_for(doc: &Manifest, profile: &str) -> Result<Vec<Choice>> {
-    let mut kinds = BTreeMap::new();
-    for file in &doc.files {
-        let kind = kinds.entry(&file.component).or_insert(&file.kind);
-        if *kind != &file.kind {
-            *kind = &Kind::Required;
-        }
-    }
-    let index: BTreeMap<_, _> = doc.components.iter().map(|c| (&c.id, c)).collect();
-    Ok(doc
-        .profile(profile)?
-        .optional
-        .iter()
-        .map(|id| Choice {
-            id: id.clone(),
-            label: index[id].name().to_owned(),
-            order: index[id].order,
-            default: index[id].default,
-            publisher: index[id].publisher.clone().or_else(|| {
-                let pack = native_id(id)?;
-                let pack = doc.components.iter().find(|c| c.id == pack)?;
-                (index[id].graphics && pack.graphics)
-                    .then(|| pack.publisher.clone())
-                    .flatten()
-            }),
-            graphics: index[id].graphics,
-            overlay: index[id].overlay,
-            // Use the cursor inventory already checked by cursors::validate.
-            cursor: doc.cursors.contains(id),
-            requires: index[id]
-                .requires
-                .iter()
-                .map(|dep| index[dep])
-                .filter(|dep| dep.map_for.is_none())
-                .map(|dep| dep.name().to_owned())
-                .collect(),
-            kind: kinds.get(id).copied().unwrap_or(&Kind::Required).clone(),
-        })
-        .collect())
 }
 
 #[test]
@@ -285,5 +219,39 @@ fn section_positions_survive_hidden_rows() -> Result<()> {
             stock: "Original graphics"
         }
     );
+    Ok(())
+}
+
+#[test]
+fn v1_assigns_roles_independently_of_the_display_row() -> Result<()> {
+    let doc = Parsed::parse(include_bytes!("../../../../fixtures/sections.json"))?;
+    let options = doc.choices("zone-and-pack-audit")?;
+    for (id, role, section) in [
+        ("kunark", EntryType::Content, SectionId::Content),
+        ("p99-v64", EntryType::ServerLayer, SectionId::Content),
+        ("brewalls", EntryType::MapPack, SectionId::Maps),
+        ("skin-duxaui", EntryType::UiSkin, SectionId::Skins),
+        (
+            "eq-classic-hd",
+            EntryType::GraphicsPack { native_pack: None },
+            SectionId::Graphics,
+        ),
+        (
+            "better-elementals",
+            EntryType::TextureAddon,
+            SectionId::Overlays,
+        ),
+        ("custom-arrow", EntryType::Cursor, SectionId::Cursor),
+    ] {
+        let choice = options.iter().find(|o| o.id == id).unwrap();
+        assert_eq!(choice.entry_type, role);
+        assert_eq!(choice.section, section);
+    }
+    let legacy = doc.choices("titanium-graphics")?;
+    let pack = legacy
+        .iter()
+        .find(|o| o.id == "legacy-eq-classic-hd")
+        .unwrap();
+    assert_eq!(pack.native_pack(), Some("eq-classic-hd"));
     Ok(())
 }

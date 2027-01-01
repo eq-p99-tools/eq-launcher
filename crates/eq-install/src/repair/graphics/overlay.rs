@@ -42,7 +42,7 @@ impl Layers {
         let mut result = Self {
             pack: extras
                 .first()
-                .and_then(|s| manifest::sections::native_id(s))
+                .and_then(|s| manifest::v1::native_id(s))
                 .map(str::to_owned),
             overlays: selected,
             builds: BTreeMap::new(),
@@ -210,7 +210,7 @@ impl Build {
             );
             Ok(data)
         };
-        let base = if manifest::sections::native_id(&self.base.component).is_some() {
+        let base = if manifest::v1::native_id(&self.base.component).is_some() {
             Entry {
                 path: format!(
                     "graphics/packs/{}/{}",

@@ -7,8 +7,9 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 
 pub mod sections;
-use sections::choices_for;
-pub(crate) use sections::p99_version;
+pub(crate) mod v1;
+use v1::choices_for;
+pub(crate) use v1::p99_version;
 mod cursors;
 pub use cursors::{cursor_sources, is_cursor};
 pub mod detect;
@@ -112,6 +113,8 @@ pub fn component_labels(json: &[u8]) -> Result<BTreeMap<String, String>> {
 }
 
 pub struct Choice {
+    pub entry_type: sections::EntryType,
+    pub section: sections::SectionId,
     pub id: String,
     pub label: String,
     /// Display order only. Ties and unranked options retain profile order.
@@ -119,6 +122,7 @@ pub struct Choice {
     /// Initial checkbox state. Never a dependency or an override priority.
     pub default: bool,
     pub publisher: Option<Publisher>,
+    /// Inventory attributes retained for existing file and activation callers.
     pub kind: Kind,
     pub graphics: bool,
     pub overlay: bool,
@@ -234,7 +238,7 @@ pub(crate) fn graphics_profile(json: &[u8], server: Option<&str>) -> Result<Stri
 /// Legacy overrides and their native counterparts share a pack directory.
 impl Entry {
     pub fn graphics_pack_id(&self) -> &str {
-        sections::native_id(&self.component).unwrap_or(&self.component)
+        v1::native_id(&self.component).unwrap_or(&self.component)
     }
 }
 
@@ -281,7 +285,7 @@ pub fn texture_changes(
     let mut pack_ids = BTreeSet::new();
     for id in &preset.optional {
         if graphics.contains_key(id) {
-            let pack = sections::native_id(id).unwrap_or(id);
+            let pack = v1::native_id(id).unwrap_or(id);
             crate::packs::validate_pack_id(pack)?;
             ensure!(
                 pack_ids.insert(pack.to_ascii_lowercase()),
@@ -541,7 +545,7 @@ fn project_archives(components: &[Component], files: &mut Vec<Entry>) -> Result<
     let mirrors: BTreeMap<_, _> = graphics
         .values()
         .filter_map(|c| {
-            let id = sections::native_id(&c.id)?;
+            let id = v1::native_id(&c.id)?;
             graphics.contains_key(id).then_some((id, *c))
         })
         .collect();
