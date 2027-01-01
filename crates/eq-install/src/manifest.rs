@@ -6,6 +6,9 @@ use crate::{Entry, Kind, Selection, trust::valid_pin};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 
+pub mod sections;
+use sections::choices_for;
+pub(crate) use sections::p99_version;
 mod cursors;
 pub use cursors::{cursor_sources, is_cursor};
 pub mod detect;
@@ -50,14 +53,6 @@ struct Profile {
     components: Vec<String>,
     #[serde(default)]
     optional: Vec<String>,
-}
-
-// Only a required server layer or an explicit selection has authority over
-// other layers. A pack cannot acquire it through a dependency.
-pub(crate) fn p99_version(id: &str) -> bool {
-    id.strip_prefix("p99-v").is_some_and(|n| {
-        !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()) && n.parse::<u32>().is_ok()
-    })
 }
 
 impl Profile {
@@ -150,7 +145,7 @@ impl Parsed {
     }
 
     pub fn single_graphics(&self, profile: &str) -> Result<bool> {
-        Ok(self.0.profile(profile)?.executable == "original")
+        Ok(self.0.profile(profile)?.single_graphics())
     }
 
     pub fn resolve(&self, profile: &str, extras: &[String]) -> Result<Selection> {
@@ -166,46 +161,6 @@ impl Parsed {
 /// does not select it as the active UI.
 pub fn choices(json: &[u8], profile: &str) -> Result<Vec<Choice>> {
     Parsed::parse(json)?.choices(profile)
-}
-
-fn choices_for(doc: &Manifest, profile: &str) -> Result<Vec<Choice>> {
-    let mut kinds = BTreeMap::new();
-    for file in &doc.files {
-        let kind = kinds.entry(&file.component).or_insert(&file.kind);
-        if *kind != &file.kind {
-            *kind = &Kind::Required;
-        }
-    }
-    let index: BTreeMap<_, _> = doc.components.iter().map(|c| (&c.id, c)).collect();
-    Ok(doc
-        .profile(profile)?
-        .optional
-        .iter()
-        .map(|id| Choice {
-            id: id.clone(),
-            label: index[id].name().to_owned(),
-            order: index[id].order,
-            default: index[id].default,
-            publisher: index[id].publisher.clone().or_else(|| {
-                let pack = id.strip_prefix("legacy-")?;
-                let pack = doc.components.iter().find(|c| c.id == pack)?;
-                (index[id].graphics && pack.graphics)
-                    .then(|| pack.publisher.clone())
-                    .flatten()
-            }),
-            graphics: index[id].graphics,
-            overlay: index[id].overlay,
-            cursor: doc.cursors.contains(id),
-            requires: index[id]
-                .requires
-                .iter()
-                .map(|dep| index[dep])
-                .filter(|dep| dep.map_for.is_none())
-                .map(|dep| dep.name().to_owned())
-                .collect(),
-            kind: kinds.get(id).copied().unwrap_or(&Kind::Required).clone(),
-        })
-        .collect())
 }
 
 /// Validate the data-channel defaults and the entire public seed scope,
@@ -262,7 +217,7 @@ pub fn single_graphics(json: &[u8], profile: &str) -> Result<bool> {
 pub(crate) fn graphics_profile(json: &[u8], server: Option<&str>) -> Result<String> {
     let doc = Manifest::parse(json)?;
     let mut profiles = doc.profiles.into_iter().filter(|p| {
-        p.executable == "original"
+        p.single_graphics()
             && p.p99_component() == server
             && doc
                 .components
@@ -279,9 +234,7 @@ pub(crate) fn graphics_profile(json: &[u8], server: Option<&str>) -> Result<Stri
 /// Legacy overrides and their native counterparts share a pack directory.
 impl Entry {
     pub fn graphics_pack_id(&self) -> &str {
-        self.component
-            .strip_prefix("legacy-")
-            .unwrap_or(&self.component)
+        sections::native_id(&self.component).unwrap_or(&self.component)
     }
 }
 
@@ -302,7 +255,7 @@ pub fn texture_changes(
     let doc = Manifest::parse(json)?;
     let preset = doc.profile(profile)?;
     let selected = resolve(json, profile, extras)?;
-    if preset.executable != "original" {
+    if !preset.single_graphics() {
         return Ok(Vec::new());
     }
     let graphics: BTreeMap<_, _> = doc
@@ -328,7 +281,7 @@ pub fn texture_changes(
     let mut pack_ids = BTreeSet::new();
     for id in &preset.optional {
         if graphics.contains_key(id) {
-            let pack = id.strip_prefix("legacy-").unwrap_or(id);
+            let pack = sections::native_id(id).unwrap_or(id);
             crate::packs::validate_pack_id(pack)?;
             ensure!(
                 pack_ids.insert(pack.to_ascii_lowercase()),
@@ -474,7 +427,7 @@ fn resolve_for(manifest: &Manifest, profile: &str, extras: &[String]) -> Result<
             if named || component.graphics {
                 ensure!(component.graphics, "Unmarked graphics pack file {path}");
                 validate_texture(file, component, preset)?;
-                if preset.executable == "original" {
+                if preset.single_graphics() {
                     ensure!(
                         owners.iter().any(|base| {
                             component.overrides.contains(&base.component)
@@ -534,7 +487,7 @@ fn resolve_for(manifest: &Manifest, profile: &str, extras: &[String]) -> Result<
     }
     // Keep the more specific path conflict above when two packs compete.
     // Count the full dependency closure, even for packs with disjoint files.
-    if preset.executable == "original" {
+    if preset.single_graphics() {
         let mut graphics = selected
             .into_iter()
             .map(|id| index[id])
@@ -588,7 +541,7 @@ fn project_archives(components: &[Component], files: &mut Vec<Entry>) -> Result<
     let mirrors: BTreeMap<_, _> = graphics
         .values()
         .filter_map(|c| {
-            let id = c.id.strip_prefix("legacy-")?;
+            let id = sections::native_id(&c.id)?;
             graphics.contains_key(id).then_some((id, *c))
         })
         .collect();

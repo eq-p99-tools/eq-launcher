@@ -20,7 +20,7 @@ fn loose_map(path: &str) -> bool {
         .is_some_and(|(dir, name)| dir.eq_ignore_ascii_case("maps") && !name.contains('/'))
 }
 
-fn cursor_swatch(
+pub(super) fn cursor_swatch(
     ui: &mut Ui,
     label: &str,
     texture: Option<egui::TextureId>,
@@ -232,32 +232,6 @@ impl Catalog {
         Ok(self.with_imports(self.selection()?, true))
     }
 
-    pub(super) fn cursor_controls(&mut self, ui: &mut egui::Ui) -> bool {
-        if self.client.is_none() || !self.options.iter().any(|o| o.cursor) {
-            return false;
-        }
-        let mut change = None;
-        field(ui, "Cursor", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (i, option) in self.options.iter().enumerate().filter(|(_, o)| o.cursor) {
-                    let mut selected = self.extras.contains(&option.id);
-                    let preview = crate::cursor_preview::texture(ui.ctx(), &option.id);
-                    let texture = preview.as_ref().map(|image| image.id());
-                    if cursor_swatch(ui, &option.label, texture, &mut selected).changed() {
-                        change = Some((i, selected));
-                    }
-                }
-            });
-        });
-        if let Some((index, checked)) = change {
-            if self.set_extra(index, checked) {
-                ui.ctx().request_discard("Refresh cursor selection");
-            }
-            return true;
-        }
-        false
-    }
-
     pub(super) fn activation(&self) -> Activation {
         let mut request = self
             .client
@@ -299,11 +273,20 @@ impl Catalog {
         self.client.as_ref().is_some_and(|c| !c.ma)
     }
 
+    pub(super) fn section_client(&self) -> manifest::sections::Client<'_> {
+        use manifest::sections::Client;
+        match &self.client {
+            None => Client::Unbound,
+            Some(c) if c.ma => Client::Ma {
+                stock: &c.stock,
+                protected: c.protected,
+            },
+            Some(c) => Client::Titanium { stock: &c.stock },
+        }
+    }
+
     pub(super) fn show_choice(&self, item: &manifest::Choice) -> bool {
-        !self
-            .client
-            .as_ref()
-            .is_some_and(|c| c.stock.contains(&item.id) && (!c.ma || c.protected))
+        self.section_client().visible(item)
     }
 
     pub(super) fn request_pack(&mut self, graphics: bool, id: Option<String>) {

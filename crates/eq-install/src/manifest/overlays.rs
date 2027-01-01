@@ -69,13 +69,13 @@ pub(super) fn validate(doc: &Manifest) -> Result<()> {
         crate::packs::validate_pack_id(&c.id)?;
         ensure!(
             c.graphics
-                && !c.id.starts_with("legacy-")
+                && super::sections::native_id(&c.id).is_none()
                 && c.overrides.is_empty()
                 && c.requires.is_empty()
                 && !doc
                     .components
                     .iter()
-                    .any(|o| o.id == format!("legacy-{}", c.id))
+                    .any(|o| o.id == super::sections::legacy_id(&c.id))
                 && doc
                     .profiles
                     .iter()
