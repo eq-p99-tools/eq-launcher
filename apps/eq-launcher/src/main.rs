@@ -26,6 +26,8 @@ mod view;
 #[cfg(test)]
 mod graphics_choice_tests;
 #[cfg(test)]
+mod section_baseline;
+#[cfg(test)]
 mod tests;
 
 use anyhow::{Context, Result, ensure};
@@ -142,6 +144,7 @@ struct Catalog {
 }
 
 mod pack_choices;
+mod section_view;
 
 impl Catalog {
     fn demo() -> Result<Self> {
@@ -149,20 +152,6 @@ impl Catalog {
             include_bytes!("../../../fixtures/demo.json").to_vec(),
             DEMO_NAME.into(),
         )
-    }
-    fn profile_options(
-        doc: &manifest::Parsed,
-        profile: &str,
-    ) -> Result<(Vec<manifest::Choice>, BTreeSet<String>)> {
-        let mut options = doc.choices(profile)?;
-        // Ranked choices come first, with profile order breaking ties.
-        options.sort_by_key(|o| (o.order.is_none(), o.order));
-        let defaults = options
-            .iter()
-            .filter(|o| o.default)
-            .map(|o| o.id.clone())
-            .collect();
-        Ok((options, defaults))
     }
     fn load(bytes: Vec<u8>, name: String) -> Result<Self> {
         Ok(Self::load_with_release(bytes, name)?.0)
@@ -175,7 +164,7 @@ impl Catalog {
         let doc = manifest::Parsed::parse(&bytes)?;
         let profiles = doc.profiles();
         let profile = profiles.first().context("No profiles available")?.clone();
-        let (options, extras) = Self::profile_options(&doc, &profile)?;
+        let (options, extras) = doc.profile_options(&profile)?;
         let single_graphics = doc.single_graphics(&profile)?;
         let selection = doc.resolve(&profile, &extras.iter().cloned().collect::<Vec<_>>());
         if name == torrents::NAME {
@@ -254,7 +243,7 @@ impl Catalog {
                 .options
                 .iter()
                 .find(|o| o.graphics && self.extras.contains(&o.id))
-                .and_then(|o| o.id.strip_prefix("legacy-"))
+                .and_then(manifest::Choice::native_pack)
         {
             let native = manifest::resolve(&self.bytes, &self.profiles[0], &[id.into()])?;
             for file in native
@@ -299,7 +288,7 @@ impl Catalog {
 
     fn switch_profile(&mut self, profile: String) -> Result<()> {
         let doc = manifest::Parsed::parse(&self.bytes)?;
-        let (options, extras) = Self::profile_options(&doc, &profile)?;
+        let (options, extras) = doc.profile_options(&profile)?;
         let single_graphics = doc.single_graphics(&profile)?;
         self.client = None;
         self.profile = profile;
@@ -312,26 +301,13 @@ impl Catalog {
     /// Return true when another checkbox also needs to be redrawn.
     fn set_extra(&mut self, index: usize, enabled: bool) -> bool {
         self.mark_choice(index);
-        let item = &self.options[index];
-        if !enabled {
-            self.extras.remove(&item.id);
-            return false;
-        }
-        let mut replaced = false;
-        if item.cursor {
-            for other in self.options.iter().filter(|o| o.cursor && o.id != item.id) {
-                replaced |= self.extras.remove(&other.id);
-            }
-        }
-        if self.single_graphics && item.graphics && !item.overlay {
-            for other in &self.options {
-                if other.graphics && !other.overlay && other.id != item.id {
-                    replaced |= self.extras.remove(&other.id);
-                }
-            }
-        }
-        self.extras.insert(item.id.clone());
-        replaced
+        manifest::sections::toggle(
+            &self.options,
+            self.single_graphics,
+            &mut self.extras,
+            index,
+            enabled,
+        )
     }
 
     fn controls(&mut self, ui: &mut Ui) -> Result<bool> {
@@ -351,123 +327,11 @@ impl Catalog {
             });
         }
         let mut show_detection_hint = false;
-        for (kind, overlay, label) in [
-            (Some(Kind::Required), false, "Content"),
-            (Some(Kind::Map), false, "Map packs"),
-            (Some(Kind::Skin), false, "UI skins"),
-            (None, false, "Graphics packs"),
-            (None, true, "Texture add-ons"),
-        ] {
-            let single =
-                !overlay && self.titanium_choices() && matches!(kind, None | Some(Kind::Map));
-            let mut options = self
-                .options
-                .iter()
-                .enumerate()
-                .filter(|(_, item)| {
-                    if item.cursor || !self.show_choice(item) {
-                        return false;
-                    }
-                    if item.graphics {
-                        kind.is_none() && item.overlay == overlay
-                    } else {
-                        kind.as_ref() == Some(&item.kind)
-                    }
-                })
-                .peekable();
-            if !single && options.peek().is_none() {
-                continue;
-            }
-            let normal_height = ui.spacing().interact_size.y;
-            ui.spacing_mut().interact_size.y = 22.;
-            let mut toggles = Vec::new();
-            let mut requested = None;
-            field(ui, label, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                    if single {
-                        let stock = if kind.is_none() {
-                            "Original graphics"
-                        } else {
-                            "Stock maps"
-                        };
-                        let selected = !options
-                            .clone()
-                            .any(|(_, item)| self.extras.contains(&item.id));
-                        if ui.radio(selected, stock).clicked() {
-                            requested = Some(None);
-                        }
-                    }
-                    for (index, item) in options {
-                        let mut enabled = self.extras.contains(&item.id);
-                        let name = if self.name == DEMO_NAME {
-                            item.label.trim_end_matches(" (demo)")
-                        } else {
-                            &item.label
-                        };
-                        // Let the wrapping row allocate a whole checkbox, including
-                        // its label. A nested UI can inherit only a few spare pixels.
-                        let found = self
-                            .detected()
-                            .is_some_and(|d| d.selected.contains(&item.id));
-                        let detected = enabled && found && !self.explicit(&item.id);
-                        let response = if single {
-                            ui.radio(enabled, name)
-                        } else {
-                            // Keep the row in place when the last dash is cleared.
-                            show_detection_hint |= found;
-                            ui.add(egui::Checkbox::new(&mut enabled, name).indeterminate(detected))
-                        };
-                        let response = response.on_hover_ui(|ui| {
-                            if detected {
-                                ui.label("Detected in this folder and included in the scan.");
-                            }
-                            if item.overlay {
-                                ui.label(if self.titanium_choices() {
-                                    "Applies to the selected graphics. Uncheck to remove the add-on from the game."
-                                } else {
-                                    "Install here, then enable the add-on in MA Client."
-                                });
-                            }
-                            ui.label(&item.id);
-                            if self.name == torrents::NAME
-                                && let Some(source) = &item.publisher
-                            {
-                                ui.hyperlink_to("Publisher page", &source.page);
-                            }
-                            if !item.requires.is_empty() {
-                                ui.label(format!("Requires {}", item.requires.join(", ")));
-                            }
-                        });
-                        if single && response.clicked() {
-                            requested = Some(Some(item.id.clone()));
-                        } else if response.changed() {
-                            toggles.push((index, enabled));
-                        }
-                    }
-                    if kind.is_none() && self.single_graphics && !overlay {
-                        ui.colored_label(MUTED, "Choose one or none");
-                    }
-                })
-            });
-            ui.spacing_mut().interact_size.y = normal_height;
-            if let Some(pack) = requested {
-                self.request_pack(kind.is_none(), pack);
-                ui.ctx().request_discard("Refresh the active pack");
-                changed = true;
-            }
-            for (index, enabled) in toggles {
-                if self.set_extra(index, enabled) {
-                    ui.ctx()
-                        .request_discard("Refresh the previous graphics pack checkbox");
-                }
-                if overlay {
-                    self.request_graphics();
-                }
-                changed = true;
-            }
+        let sections =
+            manifest::sections::layout(&self.options, self.single_graphics, self.section_client());
+        for section in sections {
+            changed |= self.draw_section(ui, &section, &mut show_detection_hint);
         }
-        changed |= self.cursor_controls(ui);
         if show_detection_hint {
             field(ui, "", |ui| {
                 ui.colored_label(

@@ -120,12 +120,12 @@ fn candidates(doc: &Manifest, profile: &str, ma: bool) -> Result<Vec<Candidate>>
         if graphics.contains(id.as_str()) {
             // Both clients can point at a folder modified by a pre-launcher
             // texture pack. Only MA also checks independent named copies.
-            let legacy = format!("legacy-{id}");
+            let legacy = super::v1::legacy_id(id);
             if graphics.contains(legacy.as_str())
                 && doc
                     .profiles
                     .iter()
-                    .any(|p| p.executable == "original" && p.optional.contains(&legacy))
+                    .any(|p| p.single_graphics() && p.optional.contains(&legacy))
                 && let Some(files) = groups.remove(legacy.as_str())
             {
                 result.push(Candidate {
@@ -352,7 +352,7 @@ pub(crate) fn managed_graphics(
 }
 
 fn managed_base(doc: &Manifest, selected: &Selection, id: &str) -> Result<BTreeMap<String, Entry>> {
-    let legacy = format!("legacy-{id}");
+    let legacy = super::v1::legacy_id(id);
     let Some(graphics) = doc.components.iter().find(|c| c.graphics && c.id == legacy) else {
         return Ok(BTreeMap::new());
     };
@@ -361,7 +361,7 @@ fn managed_base(doc: &Manifest, selected: &Selection, id: &str) -> Result<BTreeM
         || !doc
             .profiles
             .iter()
-            .any(|p| p.executable == "original" && p.optional.contains(&legacy))
+            .any(|p| p.single_graphics() && p.optional.contains(&legacy))
     {
         return Ok(BTreeMap::new());
     }
@@ -373,7 +373,7 @@ fn managed_base(doc: &Manifest, selected: &Selection, id: &str) -> Result<BTreeM
         .filter(|e| {
             e.kind == Kind::Required
                 && !super::p99_version(&e.component)
-                && !e.component.starts_with("legacy-")
+                && super::v1::native_id(&e.component).is_none()
                 && !e.path.contains('/')
                 && e.path.ends_with(".s3d")
         })

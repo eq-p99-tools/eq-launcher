@@ -300,7 +300,7 @@ fn layer_plan(
     let mut extras = Vec::new();
     let mut pending = BTreeMap::new();
     if let Some(id) = pack {
-        extras.push(format!("legacy-{id}"));
+        extras.push(manifest::v1::legacy_id(id));
     }
     for id in pack.into_iter().chain(overlays.iter().map(String::as_str)) {
         packs::validate_pack_id(id)?;
@@ -453,7 +453,7 @@ fn preview_detected(
             let id = change.desired.graphics_pack_id();
             ensure!(
                 overlay::generated(&change.desired)
-                    || (change.desired.component == format!("legacy-{id}")
+                    || (change.desired.component == manifest::v1::legacy_id(id)
                         && selected_pack.get_or_insert_with(|| id.to_owned()) == id),
                 "Conflicting graphics replacements"
             );
