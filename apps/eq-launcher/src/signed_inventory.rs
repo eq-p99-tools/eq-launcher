@@ -46,7 +46,9 @@ impl Launcher {
         self.output = None;
         self.review = None;
         self.confirming = false;
-        let retry = self.inventory_error.take().is_some();
+        let inventory_retry = self.inventory_error.take().is_some();
+        let resources_retry = self.resources_error.take().is_some();
+        let retry = inventory_retry || resources_retry;
         self.refresh = Some(Pending::Full {
             request: request.map(Box::new),
             retry,
@@ -54,14 +56,23 @@ impl Launcher {
         self.job = Some(Job::inventory());
     }
 
-    fn inventory_result(job: &Job) -> Option<(Result<Bundle>, Option<crate::job::Downloads>)> {
+    fn inventory_result(
+        job: &Job,
+    ) -> Option<(
+        Result<Bundle>,
+        Option<crate::job::Downloads>,
+        Option<String>,
+    )> {
         Some(match job.result.try_recv() {
             Err(TryRecvError::Empty) => return None,
-            Ok(Ok((Outcome::Inventory(bundle, downloads), _, _))) => (*bundle, downloads),
-            Ok(Err(e)) => (Err(e), Default::default()),
+            Ok(Ok((Outcome::Inventory(bundle, downloads, resources), _, _))) => {
+                (*bundle, downloads, resources)
+            }
+            Ok(Err(e)) => (Err(e), Default::default(), None),
             _ => (
                 Err(anyhow::anyhow!("File list check stopped")),
                 Default::default(),
+                None,
             ),
         })
     }
@@ -77,20 +88,21 @@ impl Launcher {
         {
             return;
         }
-        let Some((result, downloads)) = Self::inventory_result(job) else {
+        let Some((result, downloads, resources_error)) = Self::inventory_result(job) else {
             return;
         };
         self.scan_refresh = None;
         if self.closing {
             return;
         }
-        self.finish_scan_refresh(result, downloads);
+        self.finish_scan_refresh(result, downloads, resources_error);
     }
 
     fn finish_scan_refresh(
         &mut self,
         result: Result<Bundle>,
         downloads: Option<crate::job::Downloads>,
+        resources_error: Option<String>,
     ) {
         if let Some(downloads) = downloads {
             // A full scan refresh supersedes any slower startup responses.
@@ -107,6 +119,7 @@ impl Launcher {
                 ));
             }
             self.session.set_downloads(downloads);
+            self.resources_error = resources_error;
         }
         // An existing scan may finish first. Never allow a late result for
         // superseded data to replace the prompt to review the new selection.
@@ -121,11 +134,13 @@ impl Launcher {
             self.scan_open = false;
             self.versions = None;
         }
-        self.finish_inventory(Pending::Files, result, None);
+        self.finish_inventory(Pending::Files, result, None, None);
     }
 
     pub(super) fn poll_inventory(&mut self) {
-        let Some((result, downloads)) = Self::inventory_result(self.job.as_ref().unwrap()) else {
+        let Some((result, downloads, resources_error)) =
+            Self::inventory_result(self.job.as_ref().unwrap())
+        else {
             return;
         };
         self.job = None;
@@ -133,7 +148,7 @@ impl Launcher {
         if self.closing {
             return;
         }
-        self.finish_inventory(pending, result, downloads);
+        self.finish_inventory(pending, result, downloads, resources_error);
     }
 
     pub(super) fn finish_inventory(
@@ -141,7 +156,9 @@ impl Launcher {
         pending: Pending,
         result: Result<Bundle>,
         downloads: Option<crate::job::Downloads>,
+        resources_error: Option<String>,
     ) {
+        let resources_checked = matches!(pending, Pending::Full { .. });
         let request = match pending {
             Pending::Files => None,
             Pending::Full { request, retry } => {
@@ -155,6 +172,9 @@ impl Launcher {
                 request.map(|request| *request)
             }
         };
+        if resources_checked {
+            self.resources_error = resources_error;
+        }
         if let Err(e) = result.and_then(|bundle| self.use_inventory(bundle, request)) {
             self.review_return = None;
             self.output = None;
@@ -324,7 +344,7 @@ mod tests {
         let (job, _hold) = Job::pending_pack_check();
         app.job = Some(job);
         app.include_damaged = true;
-        app.finish_scan_refresh(Ok(Bundle::test_only()), None);
+        app.finish_scan_refresh(Ok(Bundle::test_only()), None, None);
         assert!(app.job.is_none() && !app.include_damaged && !app.scan_open);
         assert!(app.files && app.error.as_deref().unwrap().contains("Review"));
         Ok(())

@@ -595,6 +595,7 @@ struct Launcher {
     scan_refresh: Option<Job>,
     scan_ma: Option<bool>,
     inventory_error: Option<String>,
+    resources_error: Option<String>,
     sharing: Option<sharing::Sharing>,
     pending_sharing_setup: bool,
     target: Option<PathBuf>,
@@ -635,6 +636,7 @@ impl Launcher {
             scan_refresh: None,
             scan_ma: None,
             inventory_error: None,
+            resources_error: None,
             sharing: None,
             pending_sharing_setup: false,
             target: None,
@@ -1763,12 +1765,21 @@ impl Launcher {
             self.results(ui);
             return;
         }
-        if let Some(message) = &self.inventory_error {
-            ui.colored_label(
-                GOLD,
-                "Couldn’t verify the list of zones and packs. Check your connection and system clock, then retry.",
-            )
-            .on_hover_text(message);
+        if self.inventory_error.is_some() || self.resources_error.is_some() {
+            if let Some(message) = &self.inventory_error {
+                ui.colored_label(
+                    GOLD,
+                    "Couldn’t verify the list of zones and packs. Check your connection and system clock, then retry.",
+                )
+                .on_hover_text(message);
+            }
+            if let Some(message) = &self.resources_error {
+                ui.colored_label(
+                    GOLD,
+                    "Couldn’t load the list of downloads. Check your connection, then retry.",
+                )
+                .on_hover_text(message);
+            }
             let idle = self.job.is_none()
                 && !self.confirming
                 && self
@@ -1952,8 +1963,17 @@ impl Launcher {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
         let close = ui.ctx().input(|input| input.viewport().close_requested());
+        let transfers = self.session.working()
+            || self.install.as_ref().is_some_and(install::Wizard::working)
+            || self
+                .versions
+                .as_ref()
+                .is_some_and(versions::Check::updating)
+            || self.updates.working();
         if close
-            && (self.job.is_some() || self.sharing.as_ref().is_some_and(sharing::Sharing::running))
+            && (self.job.is_some()
+                || self.sharing.as_ref().is_some_and(sharing::Sharing::running)
+                || transfers)
         {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -1963,6 +1983,14 @@ impl Launcher {
             if let Some(sharing) = &mut self.sharing {
                 sharing.stop();
             }
+            self.session.cancel_work();
+            if let Some(wizard) = &self.install {
+                wizard.cancel();
+            }
+            if let Some(check) = &self.versions {
+                check.cancel();
+            }
+            self.updates.cancel();
             self.closing = true;
         }
         if let Some(sharing) = &mut self.sharing {
@@ -1971,6 +1999,7 @@ impl Launcher {
         if self.closing
             && self.job.is_none()
             && !self.sharing.as_ref().is_some_and(sharing::Sharing::running)
+            && !transfers
         {
             self.closing = false;
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);

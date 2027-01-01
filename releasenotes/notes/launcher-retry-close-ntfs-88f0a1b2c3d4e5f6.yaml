@@ -1,0 +1,13 @@
+fixes:
+  - |
+    If only the signed download list fails at startup, the launcher now shows
+    **Retry file list** and restores Internet Archive, Project 1999, the P99
+    Login Proxy and NinjaLooter after a successful retry.
+  - |
+    Closing the launcher during a utility, setup, MA Client or self-update
+    transfer now cancels the transfer and closes the window without a second
+    click.
+  - |
+    A self-update from a drive without hard links (such as exFAT) now says to
+    move the launcher to an NTFS folder instead of showing only the raw system
+    error.

@@ -34,6 +34,38 @@ impl Drop for Transfer {
 }
 
 impl Updates {
+    pub fn working(&self) -> bool {
+        self.transfer.is_some()
+    }
+
+    pub fn cancel(&mut self) {
+        if let Some(job) = &self.transfer {
+            job.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn cancel_requested(&self) -> bool {
+        self.transfer
+            .as_ref()
+            .is_some_and(|job| job.cancel.load(Ordering::Relaxed))
+    }
+
+    #[cfg(test)]
+    pub(super) fn pending_transfer() -> (Self, mpsc::Sender<anyhow::Result<()>>) {
+        let (tx, result) = mpsc::channel();
+        let updates = Self {
+            transfer: Some(Transfer {
+                cancel: Arc::new(AtomicBool::new(false)),
+                bytes: Arc::new(AtomicUsize::new(0)),
+                size: 10,
+                result,
+            }),
+            ..Self::default()
+        };
+        (updates, tx)
+    }
+
     pub fn start(&mut self, ctx: egui::Context) {
         // Only release-workflow builds should offer to overwrite themselves.
         if option_env!("EQ_LAUNCHER_COMMIT").is_none() {

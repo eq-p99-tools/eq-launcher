@@ -232,6 +232,41 @@ impl Wizard {
         self.worker.is_none() && self.plan.is_none() && self.discard_review.is_none()
     }
 
+    pub(super) fn working(&self) -> bool {
+        self.worker.is_some()
+    }
+
+    pub(super) fn cancel(&self) {
+        if let Some(worker) = &self.worker {
+            worker.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn cancel_requested(&self) -> bool {
+        self.worker
+            .as_ref()
+            .is_some_and(|worker| worker.stop.load(Ordering::Relaxed))
+    }
+
+    #[cfg(test)]
+    pub(super) fn pending_worker() -> (Self, mpsc::Sender<Result<PathBuf>>) {
+        let (_, prompts) = mpsc::channel();
+        let (tx, result) = mpsc::channel();
+        let wizard = Self {
+            worker: Some(Worker {
+                drive: None,
+                prompts,
+                prompt: None,
+                progress: Arc::new(Mutex::new(History::new())),
+                stop: Arc::new(AtomicBool::new(false)),
+                result,
+            }),
+            ..Self::default()
+        };
+        (wizard, tx)
+    }
+
     pub(super) fn set_availability(
         &mut self,
         archive: bool,

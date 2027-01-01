@@ -518,6 +518,7 @@ fn automatic_pack_check_preserves_a_valid_scan_and_other_downloads() -> Result<(
         signed_inventory::Pending::Files,
         Ok(torrents::Bundle::test_only()),
         None,
+        None,
     );
     assert!(app.review.is_some() && app.output.is_some());
     assert!(app.include_damaged);
@@ -526,6 +527,7 @@ fn automatic_pack_check_preserves_a_valid_scan_and_other_downloads() -> Result<(
     app.finish_inventory(
         signed_inventory::Pending::Files,
         Err(anyhow::anyhow!("No verified copy")),
+        None,
         None,
     );
     assert!(app.review.is_none() && app.output.is_none());
@@ -790,6 +792,157 @@ fn download_review_actions_stay_visible_after_shrinking() -> Result<()> {
         out.textures_delta.clear();
         assert_button_visible(&out, size, action);
     }
+    Ok(())
+}
+
+fn frame_with_close(app: &mut Launcher, ctx: &egui::Context, close: bool) -> egui::FullOutput {
+    let mut input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, DEFAULT_SIZE)),
+        ..Default::default()
+    };
+    if close {
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .events
+            .push(egui::ViewportEvent::Close);
+    }
+    let mut out = ctx.run_ui(input, |ui| app.draw(ui));
+    out.textures_delta.clear();
+    out
+}
+
+fn has_command(out: &egui::FullOutput, command: &egui::ViewportCommand) -> bool {
+    out.viewport_output
+        .values()
+        .any(|viewport| viewport.commands.contains(command))
+}
+
+fn frame_input() -> egui::RawInput {
+    egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, DEFAULT_SIZE)),
+        ..Default::default()
+    }
+}
+
+fn closes_after_work(app: &mut Launcher, ctx: &egui::Context) {
+    let mut closed = false;
+    for _ in 0..8 {
+        let out = frame_with_close(app, ctx, false);
+        assert!(!has_command(&out, &egui::ViewportCommand::CancelClose));
+        if has_command(&out, &egui::ViewportCommand::Close) {
+            closed = true;
+            break;
+        }
+    }
+    assert!(closed, "window did not send Close after the transfer ended");
+}
+
+#[test]
+fn closing_during_a_utility_transfer_cancels_then_closes_the_window() -> Result<()> {
+    let mut app = Launcher::new()?;
+    app.session.visible = true;
+    let (job, result) = utility_setup::Job::pending();
+    app.session.set_managed_for_test(Some(job));
+    let ctx = egui::Context::default();
+    theme(&ctx);
+
+    let first = frame_with_close(&mut app, &ctx, true);
+    assert!(has_command(&first, &egui::ViewportCommand::CancelClose));
+    assert!(!has_command(&first, &egui::ViewportCommand::Close));
+    assert!(app.session.managed_cancelled_for_test());
+
+    assert!(result.send(Err(anyhow::anyhow!("cancelled"))).is_ok());
+    closes_after_work(&mut app, &ctx);
+    assert!(!app.session.working());
+    Ok(())
+}
+
+#[test]
+fn closing_during_an_install_transfer_cancels_then_closes_the_window() -> Result<()> {
+    let mut app = Launcher::new()?;
+    let (wizard, result) = install::Wizard::pending_worker();
+    app.install = Some(wizard);
+    let ctx = egui::Context::default();
+    theme(&ctx);
+
+    let first = frame_with_close(&mut app, &ctx, true);
+    assert!(has_command(&first, &egui::ViewportCommand::CancelClose));
+    assert!(!has_command(&first, &egui::ViewportCommand::Close));
+    assert!(
+        app.install
+            .as_ref()
+            .is_some_and(install::Wizard::cancel_requested)
+    );
+
+    result.send(Err(anyhow::anyhow!("cancelled")))?;
+    closes_after_work(&mut app, &ctx);
+    assert!(!app.install.as_ref().is_some_and(install::Wizard::working));
+    Ok(())
+}
+
+#[test]
+fn closing_during_a_version_update_cancels_then_closes_the_window() -> Result<()> {
+    let mut app = Launcher::new()?;
+    let (check, result) = versions::Check::pending_transfer();
+    app.versions = Some(check);
+    let ctx = egui::Context::default();
+    theme(&ctx);
+
+    let first = frame_with_close(&mut app, &ctx, true);
+    assert!(has_command(&first, &egui::ViewportCommand::CancelClose));
+    assert!(!has_command(&first, &egui::ViewportCommand::Close));
+    assert!(
+        app.versions
+            .as_ref()
+            .is_some_and(versions::Check::cancel_requested)
+    );
+
+    result.send(Err(anyhow::anyhow!("cancelled")))?;
+    for _ in 0..100 {
+        ctx.run_ui(frame_input(), |ui| {
+            app.versions
+                .as_mut()
+                .unwrap()
+                .poll(ui.ctx(), &mut app.session);
+        })
+        .textures_delta
+        .clear();
+        if !app.versions.as_ref().is_some_and(versions::Check::updating) {
+            break;
+        }
+        std::thread::yield_now();
+    }
+    assert!(!app.versions.as_ref().is_some_and(versions::Check::updating));
+    closes_after_work(&mut app, &ctx);
+    Ok(())
+}
+
+#[test]
+fn closing_during_a_self_update_cancels_then_closes_the_window() -> Result<()> {
+    let mut app = Launcher::new()?;
+    let (updates, result) = self_update::Updates::pending_transfer();
+    app.updates = updates;
+    let ctx = egui::Context::default();
+    theme(&ctx);
+
+    let first = frame_with_close(&mut app, &ctx, true);
+    assert!(has_command(&first, &egui::ViewportCommand::CancelClose));
+    assert!(!has_command(&first, &egui::ViewportCommand::Close));
+    assert!(app.updates.cancel_requested());
+
+    result.send(Err(anyhow::anyhow!("cancelled")))?;
+    for _ in 0..4 {
+        ctx.run_ui(frame_input(), |ui| app.updates.draw(ui.ctx(), false))
+            .textures_delta
+            .clear();
+        if !app.updates.working() {
+            break;
+        }
+    }
+    assert!(!app.updates.working());
+    closes_after_work(&mut app, &ctx);
     Ok(())
 }
 

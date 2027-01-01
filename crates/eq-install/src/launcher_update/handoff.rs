@@ -312,18 +312,41 @@ fn exchange(a: &Path, b: &Path) -> Result<()> {
     Ok(())
 }
 
+fn link_file(from: &Path, to: &Path) -> io::Result<()> {
+    fs::hard_link(from, to)
+}
+
 fn activate(paths: &Layout, pins: &Pins, launch: impl FnOnce(&Path) -> Result<bool>) -> Result<()> {
+    activate_with(paths, pins, launch, link_file)
+}
+
+fn activate_with(
+    paths: &Layout,
+    pins: &Pins,
+    launch: impl FnOnce(&Path) -> Result<bool>,
+    link: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> Result<()> {
     paths.check(pins)?;
     #[cfg(windows)]
     let backup = {
         let file = paths.directory.join("previous.exe");
-        fs::hard_link(&paths.current, &file)?;
+        link(&paths.current, &file).with_context(|| {
+            format!(
+                "Could not back up the launcher. Move eq-launcher.exe from {} to an NTFS folder (which supports hard links) and try again.",
+                paths
+                    .current
+                    .parent()
+                    .unwrap_or(paths.current.as_path())
+                    .display()
+            )
+        })?;
         ensure!(digest(&file)? == pins.old, "Invalid launcher backup");
         fs::rename(&paths.candidate, &paths.current)?;
         file
     };
     #[cfg(unix)]
     let backup = {
+        let _ = link;
         exchange(&paths.current, &paths.candidate)?;
         paths.candidate.clone()
     };
@@ -611,6 +634,28 @@ mod tests {
             fs::write(executable(path), original)?;
         }
         paths.check(&pins)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_hard_link_asks_to_move_the_launcher_to_ntfs() -> Result<()> {
+        let (_root, paths, pins) = fixture()?;
+        let error = activate_with(
+            &paths,
+            &pins,
+            |_| panic!("unverified restart"),
+            |_, _| {
+                Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "hard links unsupported",
+                ))
+            },
+        )
+        .unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("NTFS folder"), "{message}");
+        assert_eq!(digest(&paths.current)?, pins.old);
+        Ok(())
     }
 
     #[cfg(windows)]

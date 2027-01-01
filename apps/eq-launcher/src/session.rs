@@ -217,6 +217,33 @@ impl Session {
         self.game.is_some()
     }
 
+    pub(super) fn working(&self) -> bool {
+        self.managed.is_some()
+            || self
+                .ma_dialog
+                .as_ref()
+                .is_some_and(ma_client::Dialog::working)
+    }
+
+    pub(super) fn cancel_work(&mut self) {
+        if let Some(task) = &self.managed {
+            task.cancel();
+        }
+        if let Some(dialog) = &self.ma_dialog {
+            dialog.cancel();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_managed_for_test(&mut self, job: Option<Job>) {
+        self.managed = job;
+    }
+
+    #[cfg(test)]
+    pub(super) fn managed_cancelled_for_test(&self) -> bool {
+        self.managed.as_ref().is_some_and(Job::cancelled)
+    }
+
     fn preview_game(&self) -> Result<play::Plan> {
         self.check_remembered_client()?;
         ensure!(!self.active(), "A game launch is already active.");

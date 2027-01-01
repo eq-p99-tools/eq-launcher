@@ -71,17 +71,19 @@ impl Downloads {
 
 pub(super) fn refresh_resources(
     control: &Control<'_>,
-) -> Option<eq_install::resources::Availability> {
-    eq_install::resources::refresh(control)
-        .and_then(|()| eq_install::resources::availability())
-        .ok()
-        .flatten()
+) -> Result<Option<eq_install::resources::Availability>> {
+    eq_install::resources::refresh(control)?;
+    eq_install::resources::availability()
 }
 
 #[derive(Debug)]
 pub enum Outcome {
     Detected(Box<eq_install::manifest::detect::Detected>),
-    Inventory(Box<Result<crate::torrents::Bundle>>, Option<Downloads>),
+    Inventory(
+        Box<Result<crate::torrents::Bundle>>,
+        Option<Downloads>,
+        Option<String>,
+    ),
     Scanned(Report, usize),
     ChangesApplied(Report, usize),
     Installed(Report),
@@ -250,7 +252,7 @@ impl Job {
             let inventory =
                 eq_install::trust::data::refresh(control).map(crate::torrents::Bundle::signed);
             Ok((
-                Outcome::Inventory(Box::new(inventory), None),
+                Outcome::Inventory(Box::new(inventory), None, None),
                 Vec::new(),
                 None,
             ))
@@ -289,10 +291,16 @@ impl Job {
                 });
                 let inventory =
                     eq_install::trust::data::refresh(control).map(crate::torrents::Bundle::signed);
-                let resources = resources.join().ok().flatten();
+                let resources = resources
+                    .join()
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("Resource list check stopped")));
+                let (resources, resources_error) = match resources {
+                    Ok(resources) => (resources, None),
+                    Err(error) => (None, Some(format!("{error:#}"))),
+                };
                 let downloads = Downloads::from_lists(ma.join().unwrap_or(false), resources);
                 Ok((
-                    Outcome::Inventory(Box::new(inventory), Some(downloads)),
+                    Outcome::Inventory(Box::new(inventory), Some(downloads), resources_error),
                     Vec::new(),
                     None,
                 ))
