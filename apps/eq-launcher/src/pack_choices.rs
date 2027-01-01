@@ -92,6 +92,18 @@ impl Catalog {
         {
             return;
         }
+        if let Some(previous) = &self.client {
+            self.remembered
+                .insert((previous.root.clone(), previous.ma), self.extras.clone());
+            if previous.root != root {
+                self.extras = self
+                    .options
+                    .iter()
+                    .filter(|o| o.default)
+                    .map(|o| o.id.clone())
+                    .collect();
+            }
+        }
         if let Err(error) = self.load_client(root, ma) {
             self.client = None;
             self.conflict = Some(error.to_string());
@@ -151,13 +163,33 @@ impl Catalog {
                 self.extras.insert(option.id.clone());
             }
         }
+        let mut touched = BTreeSet::new();
+        if let Some(saved) = self.remembered.get(&(root.to_owned(), ma)) {
+            // Restore checkboxes only. A client switch never authorizes activation.
+            for item in &self.options {
+                // A newer managed receipt supersedes any earlier visual choice.
+                if (stock.contains(&item.id) && (!ma || protected))
+                    || (!ma
+                        && ((item.kind == Kind::Map && protected)
+                            || (item.graphics && (graphics.is_some() || !overlays.is_empty()))))
+                {
+                    continue;
+                }
+                if saved.contains(&item.id) {
+                    self.extras.insert(item.id.clone());
+                } else {
+                    self.extras.remove(&item.id);
+                }
+                touched.insert(item.id.clone());
+            }
+        }
         self.client = Some(Client {
             root: root.to_owned(),
             ma,
             stock,
             protected,
             requested: Activation::default(),
-            touched: BTreeSet::new(),
+            touched,
             detected: None,
         });
         self.conflict = self.selection().err().map(|e| e.to_string());
@@ -286,6 +318,12 @@ impl Catalog {
     }
 
     pub(super) fn show_choice(&self, item: &manifest::Choice) -> bool {
+        if let Some(layout) = &self.layout {
+            return layout
+                .sections(&self.options, &self.profile, self.section_client())
+                .iter()
+                .any(|s| s.entries.iter().any(|&i| self.options[i].id == item.id));
+        }
         self.section_client().visible(item)
     }
 
@@ -425,4 +463,90 @@ fn cursor_without_preview_has_a_visible_name_and_wraps_to_fit() {
             matches!(&s.shape, egui::Shape::Text(text) if text.galley.text() == "Arrow")
         })
     );
+}
+
+#[test]
+fn ma_shows_stock_only_when_maps_are_unprotected() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut catalog = Catalog::load(
+        include_bytes!("../../../fixtures/sections.json").to_vec(),
+        torrents::NAME.into(),
+    )?;
+    catalog.bind_client(root.path(), true);
+    for protected in [false, true] {
+        catalog.client.as_mut().unwrap().protected = protected;
+        let sections = manifest::sections::layout(
+            &catalog.options,
+            catalog.single_graphics,
+            catalog.section_client(),
+        );
+        let maps = sections
+            .iter()
+            .find(|s| s.id == manifest::sections::SectionId::Maps)
+            .unwrap();
+        let ids: Vec<_> = maps
+            .entries
+            .iter()
+            .map(|&i| catalog.options[i].id.as_str())
+            .collect();
+        assert_eq!(ids.contains(&"classic-stock-maps"), !protected);
+        assert!(ids.contains(&"brewalls"));
+    }
+    Ok(())
+}
+
+#[test]
+fn pack_choices_round_trip_without_writing_or_requesting_a_switch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut cat = Catalog::load(
+        include_bytes!("../../../fixtures/sections.json").to_vec(),
+        torrents::NAME.into(),
+    )?;
+    cat.bind_client(root.path(), false);
+    cat.request_pack(true, Some("eq-classic-hd".into()));
+    let first = cat.extras.clone();
+    cat.bind_client(root.path(), true);
+    let i = cat.options.iter().position(|o| o.id == "brewalls").unwrap();
+    cat.set_extra(i, true);
+    let second = cat.extras.clone();
+    cat.bind_client(root.path(), false);
+    assert_eq!(cat.extras, first);
+    assert!(!cat.activation().pending());
+    cat.bind_client(root.path(), true);
+    assert_eq!(cat.extras, second);
+    assert!(std::fs::read_dir(root.path())?.next().is_none());
+    Ok(())
+}
+
+#[test]
+fn upgrade_preserves_fresh_detected_and_p99_checkboxes() -> Result<()> {
+    let Some(dir) = std::env::var_os("EQ_STAGED_DATA") else {
+        return Ok(());
+    };
+    let root = tempfile::tempdir()?;
+    let states = |version: &str| -> Result<Vec<BTreeSet<String>>> {
+        let bytes = std::fs::read(Path::new(&dir).join(version).join("manifest.json"))?;
+        let mut result = vec![];
+        for ids in [&[][..], &["brewalls", "custom-arrow"][..], &["p99-v64"][..]] {
+            let mut cat = Catalog::load(bytes.clone(), torrents::NAME.into())?;
+            cat.bind_client(root.path(), true);
+            let mut found = Detected::default();
+            found.selected.extend(ids.iter().map(|s| s.to_string()));
+            cat.recognize(found);
+            assert!(ids.iter().all(|id| cat.extras.contains(*id)));
+            for protected in [false, true] {
+                cat.client.as_mut().unwrap().protected = protected;
+                let stock = cat
+                    .options
+                    .iter()
+                    .find(|o| o.id == "classic-stock-maps")
+                    .unwrap();
+                assert_eq!(cat.show_choice(stock), !protected);
+            }
+            result.push(cat.extras);
+        }
+        Ok(result)
+    };
+    assert_eq!(states("v1")?, states("v2")?);
+    Ok(())
 }

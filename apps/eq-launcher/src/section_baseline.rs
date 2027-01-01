@@ -155,7 +155,24 @@ fn section_baseline() -> Result<()> {
         Some(path) => std::fs::read(path)?,
         None => include_bytes!("../../../fixtures/sections.json").to_vec(),
     };
-    let doc = manifest::Parsed::parse(&bytes)?;
+    let out = snapshot(&bytes)?;
+    if live.is_some() {
+        assert_eq!(
+            hex(Sha256::digest(&bytes)),
+            "407f0642dc1163bc84eecde5fdd210535b277f60f8b55fcc411535f750439e64"
+        );
+        assert_eq!(
+            hex(Sha256::digest(&out)),
+            "c288c0c49b83fa584be359a30a02cbc3ec14b29a7a2f465ed537632be6b73d42"
+        );
+    } else {
+        assert_eq!(out, include_str!("section_baseline.txt"));
+    }
+    Ok(())
+}
+
+fn snapshot(bytes: &[u8]) -> Result<String> {
+    let doc = manifest::Parsed::parse(bytes)?;
     let root = tempfile::tempdir()?;
     let mut out = String::new();
     for profile in doc.profiles() {
@@ -166,7 +183,7 @@ fn section_baseline() -> Result<()> {
         ] {
             writeln!(out, "\n{profile} / {name}")?;
             let catalog = || -> Result<Catalog> {
-                let mut cat = Catalog::load(bytes.clone(), torrents::NAME.into())?;
+                let mut cat = Catalog::load(bytes.to_vec(), torrents::NAME.into())?;
                 cat.switch_profile(profile.clone())?;
                 if let Some(ma) = client {
                     cat.bind_client(root.path(), ma);
@@ -186,17 +203,21 @@ fn section_baseline() -> Result<()> {
             files(&mut catalog()?, &doc, &mut out)?;
         }
     }
-    if live.is_some() {
-        assert_eq!(
-            hex(Sha256::digest(&bytes)),
-            "407f0642dc1163bc84eecde5fdd210535b277f60f8b55fcc411535f750439e64"
-        );
-        assert_eq!(
-            hex(Sha256::digest(&out)),
-            "c288c0c49b83fa584be359a30a02cbc3ec14b29a7a2f465ed537632be6b73d42"
-        );
-    } else {
-        assert_eq!(out, include_str!("section_baseline.txt"));
-    }
+
+    Ok(out)
+}
+
+#[test]
+fn staged_v2_matches_the_same_live_baseline() -> Result<()> {
+    let Some(path) = std::env::var_os("EQ_STAGED_DATA") else {
+        return Ok(());
+    };
+    let root = PathBuf::from(path);
+    let out = snapshot(&std::fs::read(root.join("v2/manifest.json"))?)?;
+    assert_eq!(
+        hex(Sha256::digest(&out)),
+        "c288c0c49b83fa584be359a30a02cbc3ec14b29a7a2f465ed537632be6b73d42",
+        "{out}"
+    );
     Ok(())
 }

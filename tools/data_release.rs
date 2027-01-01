@@ -89,7 +89,12 @@ fn release(args: &[String], now: u64) -> Result<()> {
     let manifest = read(&root, "manifest.json", MAX_ARTIFACT_BYTES)?;
     let raw = read(&root, "catalog.json", MAX_ARTIFACT_BYTES)?;
     let pin = sha256(&raw);
-    let catalog = catalog::parse(&raw)?;
+    let channel = if manifest::Parsed::parse(&manifest)?.section_data().is_some() {
+        "stable-v2"
+    } else {
+        "stable"
+    };
+    let catalog = catalog::parse(&manifest::v2::catalog(&manifest, &raw)?)?;
     let revision = manifest::release_revision(&manifest, catalog.available())?;
     let mut names = BTreeSet::from(["catalog.json", "manifest.json"]);
     if verify {
@@ -134,7 +139,7 @@ fn release(args: &[String], now: u64) -> Result<()> {
         }
         let policy = Policy {
             keys: &[key],
-            channel: "stable",
+            channel,
             now,
             max_lifetime: LIFETIME,
             previous: None,
@@ -175,7 +180,7 @@ fn release(args: &[String], now: u64) -> Result<()> {
             "Invalid version or lifetime"
         );
         let index = serde_json::json!({
-            "schema":1, "channel":"stable", "key_id":id, "version":version,
+            "schema":1, "channel":channel, "key_id":id, "version":version,
             "issued_at":issued_at, "expires_at":expires_at,
             "manifest_sha256":sha256(&manifest), "catalog_sha256":pin,
         });

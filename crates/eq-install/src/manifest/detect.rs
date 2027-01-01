@@ -120,8 +120,8 @@ fn candidates(doc: &Manifest, profile: &str, ma: bool) -> Result<Vec<Candidate>>
         if graphics.contains(id.as_str()) {
             // Both clients can point at a folder modified by a pre-launcher
             // texture pack. Only MA also checks independent named copies.
-            let legacy = super::v1::legacy_id(id);
-            if graphics.contains(legacy.as_str())
+            if let Some(legacy) = doc.replacement(id)
+                && graphics.contains(legacy.as_str())
                 && doc
                     .profiles
                     .iter()
@@ -332,7 +332,7 @@ pub(crate) fn managed_graphics(
         for stock in selected
             .files
             .iter()
-            .filter(|f| f.kind == Kind::Required && !super::p99_version(&f.component))
+            .filter(|f| f.kind == Kind::Required && !doc.server_layer(&f.component))
         {
             let base = active.get(&stock.path).unwrap_or(stock);
             let mut ids: BTreeSet<_> = BTreeSet::new();
@@ -352,7 +352,9 @@ pub(crate) fn managed_graphics(
 }
 
 fn managed_base(doc: &Manifest, selected: &Selection, id: &str) -> Result<BTreeMap<String, Entry>> {
-    let legacy = super::v1::legacy_id(id);
+    let Some(legacy) = doc.replacement(id) else {
+        return Ok(BTreeMap::new());
+    };
     let Some(graphics) = doc.components.iter().find(|c| c.graphics && c.id == legacy) else {
         return Ok(BTreeMap::new());
     };
@@ -373,7 +375,7 @@ fn managed_base(doc: &Manifest, selected: &Selection, id: &str) -> Result<BTreeM
         .filter(|e| {
             e.kind == Kind::Required
                 && !super::p99_version(&e.component)
-                && super::v1::native_id(&e.component).is_none()
+                && super::native_id(doc.layout.as_ref(), &e.component).is_none()
                 && !e.path.contains('/')
                 && e.path.ends_with(".s3d")
         })
@@ -399,7 +401,7 @@ fn managed_base(doc: &Manifest, selected: &Selection, id: &str) -> Result<BTreeM
                     && excluded.contains(f.path.as_str())
                     && graphics.overrides.contains(&f.component)
                     && !primary.contains(&f.component)
-                    && !super::p99_version(&f.component)
+                    && !doc.server_layer(&f.component)
             })
             .map(|e| e.path.as_str()),
     );
@@ -457,14 +459,14 @@ pub fn packs(
     // the final match count. Named pack folders keep their full scope.
     let mut server_paths = BTreeSet::new();
     let candidates = candidates(&doc, profile, ma)?;
-    for server in candidates.iter().filter(|o| super::p99_version(&o.id)) {
+    for server in candidates.iter().filter(|o| doc.server_layer(&o.id)) {
         if matches_layer(&root, &doc, &server.files, control)? {
             server_paths.extend(server.files.iter().map(|e| key(&e.path)));
             result.selected.insert(server.id.clone());
         }
     }
     for mut option in candidates {
-        if super::p99_version(&option.id) {
+        if doc.server_layer(&option.id) {
             continue;
         }
         option

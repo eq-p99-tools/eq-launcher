@@ -1,24 +1,21 @@
 # Signed launcher data
 
-The separate [stable directory](https://github.com/eq-p99-tools/eq-launcher-data/tree/main/stable/v1)
-contains metadata only. The launcher pins its HTTPS location, Ed25519
-public keys and minimum version in [trust/data.rs](../crates/eq-install/src/trust/data.rs).
-A data release cannot authorize MA Client updates.
+## Dual publication
 
-## Versioned file lists
+Keep stable/v1 and its signed channel stable for released clients. The
+launcher now fetches only stable/v2 with the distinct signed channel
+stable-v2. Its checkpoint and history live under data-releases/stable/v2.
+The old cache and four previous signed v1 snapshots are read-only evidence
+for unchanged installed files. No v1 downloads are used as fallback.
 
-Publish the index, signature, manifest, catalog and all listed torrent
-descriptors together under `stable/v1/`. RC15 retires the unversioned
-files directly under `stable/`. The launcher reads only its own
-directory. Its cache, rollback checkpoint and history live together under
-`data-releases/stable/v1/` in the user configuration directory.
-
-The directory identifies a compatible file format. Keep schema 1 and signed
-channel `stable`. The minimum `stable/v1/` index version is 10, continuing
-the existing signed sequence. Increment the index version on every update.
-The signature does not cover the URL. Never reuse a signed channel and key
-for conflicting index versions in different directories. Independent app
-and resource feeds retain their existing paths.
+Stage both directories from the v2 authoring input with the data repo's
+tools/sections.mjs. The index envelope stays at schema 1. The v2 manifest
+and catalog are schema 2. Keep torrent descriptors byte-identical.
+Use data_release on each staged directory separately. It selects the channel
+from the manifest and pins the original catalog bytes before reconstructing
+file kinds for validation. Increment both versions independently, starting
+v2 at 10 or higher. Publish both signed directories together only after
+approval. Verify renewal is deployed before the first v2 publication.
 
 ## Pause and restore download options
 
@@ -37,7 +34,7 @@ their own checks before planning.
 | NinjaLooter | `resources/index.json` | `ninjalooter.enabled` |
 | NinjaLooter for one system | `resources/index.json` | `ninjalooter.windows.enabled` or `ninjalooter.linux.enabled` |
 | Internet Archive | `resources/index.json` | `archive.enabled` |
-| P99 Files for setup and updates | `stable/v1/manifest.json` | `p99.enabled` |
+| P99 Files for setup and updates | `stable/v2/manifest.json` | `server_layer.package.enabled` (exported to v1 as `p99.enabled`) |
 
 Each flag is an optional JSON boolean that defaults to true. Retain valid
 fields and checksums when pausing an entry. To restore it, remove the flag
@@ -140,7 +137,7 @@ Use the digest printed by `prepare`. Have the authorized offline signer sign
 the exact new `index.json`, including the final LF. Save the 64 raw Ed25519
 bytes as `index.sig`. Any change invalidates the corresponding signature
 or hash. Recheck the final tree with both verification commands, using the
-new minimum, key and digest. Publish the full verified `stable/v1/` directory in
+new minimum, key and digest. After approval publish both verified directories (`stable/v1/` and `stable/v2/`) in
 one commit on the data repository's `main` branch. Preserve all bytes across
 checkouts. Ordinary data updates require no launcher build.
 
@@ -166,7 +163,7 @@ of dependencies. Keep the stock assets and the archive layer separate.
 
 ## Renewal and rotation
 
-Read `expires_at` in the verified `stable/v1/index.json` as UTC Unix seconds.
+Read `expires_at` in each verified index (`stable/v1/index.json` and `stable/v2/index.json`) as UTC Unix seconds.
 Aim to publish a higher signed index a week before each expiry. Expired
 caches and bundled snapshots cannot extend that deadline. Reusing an index
 version requires byte-identical signed content.
@@ -183,7 +180,7 @@ For a build with a reviewed first-use snapshot, verify the data checkout
 first. Set the absolute input path for this build only.
 
 ```sh
-EQ_LAUNCHER_DATA_DIR="$(cd ../eq-launcher-data/stable/v1 && pwd)" cargo build --locked --offline --release -p eq-launcher
+EQ_LAUNCHER_DATA_DIR="$(cd ../eq-launcher-data/stable/v2 && pwd)" cargo build --locked --offline --release -p eq-launcher
 ```
 
 The [build script](../crates/eq-install/build.rs) reads only `index.json`,

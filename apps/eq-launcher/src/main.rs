@@ -137,6 +137,8 @@ struct Catalog {
     client: Option<pack_choices::Client>,
     profile: String,
     single_graphics: bool,
+    layout: Option<manifest::v2::Layout>,
+    remembered: std::collections::BTreeMap<(PathBuf, bool), BTreeSet<String>>,
     installed_profile: Option<titanium::profile::Profile>,
     options: Vec<manifest::Choice>,
     extras: BTreeSet<String>,
@@ -180,6 +182,8 @@ impl Catalog {
             profiles,
             profile,
             single_graphics,
+            layout: doc.section_data(),
+            remembered: Default::default(),
             installed_profile: None,
             options,
             extras,
@@ -206,6 +210,8 @@ impl Catalog {
             client: None,
             profile: String::new(),
             single_graphics: false,
+            layout: None,
+            remembered: Default::default(),
             installed_profile: None,
             options: vec![],
             extras: BTreeSet::new(),
@@ -301,6 +307,27 @@ impl Catalog {
     /// Return true when another checkbox also needs to be redrawn.
     fn set_extra(&mut self, index: usize, enabled: bool) -> bool {
         self.mark_choice(index);
+        if enabled && let Some(layout) = &self.layout {
+            for row in layout.sections(&self.options, &self.profile, self.section_client()) {
+                if !row.entries.contains(&index) {
+                    continue;
+                }
+                if row.kind == manifest::sections::ChoiceKind::Many {
+                    self.extras.insert(self.options[index].id.clone());
+                    return false;
+                }
+                if row.kind == manifest::sections::ChoiceKind::OneOrNone {
+                    let mut replaced = false;
+                    for other in row.entries {
+                        if other != index {
+                            replaced |= self.extras.remove(&self.options[other].id);
+                        }
+                    }
+                    self.extras.insert(self.options[index].id.clone());
+                    return replaced;
+                }
+            }
+        }
         manifest::sections::toggle(
             &self.options,
             self.single_graphics,
@@ -327,8 +354,16 @@ impl Catalog {
             });
         }
         let mut show_detection_hint = false;
-        let sections =
-            manifest::sections::layout(&self.options, self.single_graphics, self.section_client());
+        let sections = self.layout.as_ref().map_or_else(
+            || {
+                manifest::sections::layout(
+                    &self.options,
+                    self.single_graphics,
+                    self.section_client(),
+                )
+            },
+            |layout| layout.sections(&self.options, &self.profile, self.section_client()),
+        );
         for section in sections {
             changed |= self.draw_section(ui, &section, &mut show_detection_hint);
         }

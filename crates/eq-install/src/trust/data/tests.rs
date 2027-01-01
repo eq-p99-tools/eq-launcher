@@ -36,6 +36,7 @@ impl Fixture {
     }
     fn repo(&self) -> Repository<'_> {
         Repository {
+            channel: "stable",
             directory: self.dir.path().join("cache"),
             source: Source::Local(self.dir.path().join("remote")),
             bootstrap: None,
@@ -134,10 +135,10 @@ fn manifest_cannot_override_a_torrent_tracker() -> Result<()> {
 #[test]
 fn stable_v1_uses_an_independent_cache_and_rejects_pre_v1_releases() -> Result<()> {
     let configured = production()?;
-    assert!(matches!(configured.source, Source::Https(ref url) if url.ends_with("/stable/v1")));
+    assert!(matches!(configured.source, Source::Https(ref url) if url.ends_with("/stable/v2")));
     let config = crate::config_dir()?;
     let relative = configured.directory.strip_prefix(config)?;
-    assert_eq!(relative, Path::new("data-releases/stable/v1"));
+    assert_eq!(relative, Path::new("data-releases/stable/v2"));
 
     let f = Fixture::new("v1")?;
     let mut legacy = f.repo();
@@ -548,5 +549,48 @@ fn a_broken_or_linked_cache_is_never_accepted_as_first_use() -> Result<()> {
     raw["checkpoint"]["version"] = 1.into();
     fs::write(repo.path(), serde_json::to_vec(&raw)?)?;
     assert!(refresh(&repo).is_err());
+    Ok(())
+}
+
+#[test]
+fn v1_cache_and_history_are_evidence_only() -> Result<()> {
+    let f = Fixture::new("data")?;
+    let mut old = f.repo();
+    old.directory = f.dir.path().join("v1");
+    for version in [16, 17] {
+        f.write(version,|_,m,c|{
+        let map=json!({"path":"maps/example.txt","kind":"map","component":"base","size":1,"sha256":sha256(&[version as u8])});
+        m["files"].as_array_mut().unwrap().push(map.clone());
+        c["layers"][0]["files"].as_array_mut().unwrap().push(map);
+    })?;
+        refresh(&old)?;
+    }
+    let mut new = f.repo();
+    new.directory = f.dir.path().join("v2");
+    new.channel = CHANNEL;
+    assert!(refresh(&new).is_err());
+    assert!(new.offline(&control()).is_err());
+    f.write(10, |idx, m, c| {
+        idx["channel"] = CHANNEL.into();
+        m["schema"] = 2.into();
+        m["components"][0]["type"] = "content".into();
+        c["schema"] = 2.into();
+        c["layers"][0]["files"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("kind");
+        m["files"][0].as_object_mut().unwrap().remove("kind");
+    })?;
+    let current = refresh(&new)?;
+    let evidence = new.previous_packs(&current)?;
+    for version in [16, 17] {
+        assert!(evidence.iter().any(|f| f.sha256 == sha256(&[version])));
+    }
+    assert!(
+        catalog::parse(current.catalog())?
+            .available()
+            .iter()
+            .all(|e| e.kind != crate::Kind::Map)
+    );
     Ok(())
 }

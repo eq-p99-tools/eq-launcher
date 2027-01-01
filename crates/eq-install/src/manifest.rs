@@ -8,6 +8,7 @@ use serde::Deserialize;
 
 pub mod sections;
 pub(crate) mod v1;
+pub mod v2;
 use v1::choices_for;
 pub(crate) use v1::p99_version;
 mod cursors;
@@ -29,6 +30,8 @@ pub use publisher::{Archive, Publisher};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
+    #[serde(skip)]
+    layout: Option<v2::Layout>,
     schema: u32,
     revision: String,
     generation: String,
@@ -218,11 +221,29 @@ pub fn single_graphics(json: &[u8], profile: &str) -> Result<bool> {
     Parsed::parse(json)?.single_graphics(profile)
 }
 
+pub(crate) fn replacement_id(bytes: &[u8], id: &str) -> Result<String> {
+    Manifest::parse(bytes)?
+        .replacement(id)
+        .context("No matching graphics replacement")
+}
+
 pub(crate) fn graphics_profile(json: &[u8], server: Option<&str>) -> Result<String> {
     let doc = Manifest::parse(json)?;
     let mut profiles = doc.profiles.into_iter().filter(|p| {
         p.single_graphics()
-            && p.p99_component() == server
+            && (if let Some(layout) = &doc.layout {
+                p.components
+                    .iter()
+                    .find(|id| {
+                        matches!(
+                            layout.roles.get(*id),
+                            Some(sections::EntryType::ServerLayer)
+                        )
+                    })
+                    .map(String::as_str)
+            } else {
+                p.p99_component()
+            }) == server
             && doc
                 .components
                 .iter()
@@ -285,7 +306,7 @@ pub fn texture_changes(
     let mut pack_ids = BTreeSet::new();
     for id in &preset.optional {
         if graphics.contains_key(id) {
-            let pack = v1::native_id(id).unwrap_or(id);
+            let pack = native_id(doc.layout.as_ref(), id).unwrap_or(id);
             crate::packs::validate_pack_id(pack)?;
             ensure!(
                 pack_ids.insert(pack.to_ascii_lowercase()),
@@ -303,7 +324,16 @@ pub fn texture_changes(
     }
     let mut desired: BTreeMap<_, _> = selected.files.iter().map(|f| (&f.path, f)).collect();
     let mut changes = Vec::new();
-    let server = preset.selected_server(extras);
+    let server = if let Some(l) = &doc.layout {
+        preset
+            .components
+            .iter()
+            .chain(extras)
+            .find(|id| matches!(l.roles.get(*id), Some(sections::EntryType::ServerLayer)))
+            .map(String::as_str)
+    } else {
+        preset.selected_server(extras)
+    };
     for original in stock.files {
         // Switching and reverting both leave authoritative server files alone,
         // even when a pack explicitly lists the patch among its overrides.
@@ -388,7 +418,16 @@ fn resolve_for(manifest: &Manifest, profile: &str, extras: &[String]) -> Result<
             <= 1,
         "Choose one cursor at a time"
     );
-    let server = preset.selected_server(extras);
+    let server = if let Some(l) = &manifest.layout {
+        preset
+            .components
+            .iter()
+            .chain(extras)
+            .find(|id| matches!(l.roles.get(*id), Some(sections::EntryType::ServerLayer)))
+            .map(String::as_str)
+    } else {
+        preset.selected_server(extras)
+    };
     if let Some(id) = server {
         ensure!(
             !index[id].graphics && index[id].map_for.is_none(),
@@ -397,7 +436,7 @@ fn resolve_for(manifest: &Manifest, profile: &str, extras: &[String]) -> Result<
         ensure!(
             selected
                 .iter()
-                .all(|&other| other == id || !p99_version(other)),
+                .all(|&other| other == id || !manifest.server_layer(other)),
             "A P99 profile cannot select multiple server file versions"
         );
     }
@@ -534,9 +573,23 @@ fn resolve_for(manifest: &Manifest, profile: &str, extras: &[String]) -> Result<
     Ok(selection)
 }
 
+fn native_id<'a>(layout: Option<&'a v2::Layout>, id: &'a str) -> Option<&'a str> {
+    match layout {
+        None => v1::native_id(id),
+        Some(l) => match l.roles.get(id)? {
+            sections::EntryType::GraphicsPack { native_pack } => native_pack.as_deref(),
+            _ => None,
+        },
+    }
+}
+
 // A pair of declared graphics components shares a single set of bytes.
 // Never strip an arbitrary prefix or invent an original from local files.
-fn project_archives(components: &[Component], files: &mut Vec<Entry>) -> Result<()> {
+fn project_archives(
+    layout: Option<&v2::Layout>,
+    components: &[Component],
+    files: &mut Vec<Entry>,
+) -> Result<()> {
     let graphics: BTreeMap<_, _> = components
         .iter()
         .filter(|c| c.graphics)
@@ -545,7 +598,7 @@ fn project_archives(components: &[Component], files: &mut Vec<Entry>) -> Result<
     let mirrors: BTreeMap<_, _> = graphics
         .values()
         .filter_map(|c| {
-            let id = v1::native_id(&c.id)?;
+            let id = native_id(layout, &c.id)?;
             graphics.contains_key(id).then_some((id, *c))
         })
         .collect();
@@ -640,6 +693,24 @@ fn valid_id(id: &str) -> bool {
 }
 
 impl Manifest {
+    fn server_layer(&self, id: &str) -> bool {
+        self.layout.as_ref().map_or_else(
+            || p99_version(id),
+            |layout| matches!(layout.roles.get(id), Some(sections::EntryType::ServerLayer)),
+        )
+    }
+    fn replacement(&self, id: &str) -> Option<String> {
+        match &self.layout {
+            None => Some(v1::legacy_id(id)),
+            Some(layout) => layout.roles.iter().find_map(|(key, role)| match role {
+                sections::EntryType::GraphicsPack {
+                    native_pack: Some(base),
+                } if base == id => Some(key.clone()),
+                _ => None,
+            }),
+        }
+    }
+
     fn profile(&self, id: &str) -> Result<&Profile> {
         self.profiles
             .iter()
@@ -648,7 +719,7 @@ impl Manifest {
     }
 
     fn parse(json: &[u8]) -> Result<Self> {
-        let mut doc: Self = serde_json::from_slice(json).context("invalid manifest JSON")?;
+        let mut doc: Self = v2::parse(json).context("invalid manifest JSON")?;
         ensure!(
             doc.schema == 1,
             "unsupported manifest schema {}",
@@ -718,7 +789,7 @@ impl Manifest {
         }
         // A signed pack folder can also supply Titanium replacements, but
         // only for exact root destinations with a declared stock owner.
-        project_archives(&doc.components, &mut doc.files)?;
+        project_archives(doc.layout.as_ref(), &doc.components, &mut doc.files)?;
         doc.validate_files(&ids)?;
         doc.cursors = cursors::validate(&doc)?;
         doc.validate_map_layers()?;

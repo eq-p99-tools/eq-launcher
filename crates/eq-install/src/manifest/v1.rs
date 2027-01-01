@@ -68,7 +68,20 @@ pub(super) fn choices_for(doc: &Manifest, profile: &str) -> Result<Vec<Choice>> 
             let component = index[id];
             let kind = kinds.get(id).copied().unwrap_or(&Kind::Required);
             let cursor = doc.cursors.contains(id);
-            let (entry_type, section) = placement(component, kind, cursor);
+            let (entry_type, section) = if let Some(layout) = &doc.layout {
+                let t = layout.roles[id].clone();
+                let section = match &t {
+                    EntryType::Cursor => SectionId::Cursor,
+                    EntryType::MapPack => SectionId::Maps,
+                    EntryType::UiSkin => SectionId::Skins,
+                    EntryType::GraphicsPack { .. } => SectionId::Graphics,
+                    EntryType::TextureAddon => SectionId::Overlays,
+                    _ => SectionId::Content,
+                };
+                (t, section)
+            } else {
+                placement(component, kind, cursor)
+            };
             Choice {
                 entry_type,
                 section,
@@ -77,7 +90,7 @@ pub(super) fn choices_for(doc: &Manifest, profile: &str) -> Result<Vec<Choice>> 
                 order: component.order,
                 default: component.default,
                 publisher: component.publisher.clone().or_else(|| {
-                    let pack = native_id(id)?;
+                    let pack = super::native_id(doc.layout.as_ref(), id)?;
                     let pack = doc.components.iter().find(|c| c.id == pack)?;
                     (component.graphics && pack.graphics)
                         .then(|| pack.publisher.clone())

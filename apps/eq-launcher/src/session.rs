@@ -79,6 +79,7 @@ enum ClientSelection {
 
 #[derive(Default)]
 pub struct Session {
+    pub(super) client_section: Option<eq_install::manifest::v2::ClientRow>,
     pub visible: bool,
     pub(super) downloads: Downloads,
     pub(super) checking_ma: bool,
@@ -446,30 +447,59 @@ impl Session {
         short_path(ui, path);
     }
 
+    fn titanium_choice(&mut self, ui: &mut Ui) {
+        let button = choice(ui, self.native.is_none(), TITANIUM_CLIENT);
+        if button
+            .on_hover_text("Use the original EverQuest client (eqgame.exe) in this game folder.")
+            .clicked()
+        {
+            if self.is_ma()
+                && let Err(e) = play::preview(&self.root, None)
+            {
+                self.message = Some(format!("{e:#}"));
+                return;
+            }
+            self.native = None;
+            self.remember(Choice::Original);
+            self.offline = false;
+        }
+    }
+
+    fn ma_choice(&mut self, ui: &mut Ui) {
+        let button = ui.add_enabled(self.downloads.ma, |ui: &mut Ui| {
+            choice(ui, self.is_ma(), MA_CLIENT)
+        });
+        let tooltip = "Use a third-party client for Project 1999 or explore zones offline. Downloads MA Client if needed.";
+        let disabled = if self.checking_ma {
+            "Checking MA Client availability\u{2026}"
+        } else {
+            "No MA Client download is available for this system."
+        };
+        if button
+            .on_hover_text(tooltip)
+            .on_disabled_hover_text(disabled)
+            .clicked()
+        {
+            match eq_install::ma_update::has_installation() {
+                Ok(true) => self.select_ma(ClientSelection::Managed),
+                Ok(false) => self.select_ma(ClientSelection::Install),
+                Err(error) => self.message = Some(format!("Could not check MA Client. {error:#}")),
+            }
+        }
+    }
+
     fn client_ui(&mut self, ui: &mut Ui) {
-        field(ui, "Game client", |ui| {
+        use eq_install::manifest::v2::ClientAction;
+        let row = self.client_section.clone().unwrap_or_default();
+        field(ui, &row.section.label, |ui| {
             ui.horizontal_wrapped(|ui| {
-                if choice(ui, self.native.is_none(), TITANIUM_CLIENT).on_hover_text("Use the original EverQuest client (eqgame.exe) in this game folder.").clicked() {
-                    self.native = None;
-                    self.remember(Choice::Original);
-                    self.offline = false;
-                }
-                if ui
-                    .add_enabled(self.downloads.ma, |ui: &mut Ui| {
-                        choice(ui, self.is_ma(), MA_CLIENT)
-                    })
-                    .on_hover_text("Use a third-party client for Project 1999 or explore zones offline. Downloads MA Client if needed.")
-                    .on_disabled_hover_text(if self.checking_ma {
-                        "Checking MA Client availability…"
-                    } else {
-                        "No MA Client download is available for this system."
-                    })
-                    .clicked()
-                {
-                    match eq_install::ma_update::has_installation() {
-                        Ok(true) => self.select_ma(ClientSelection::Managed),
-                        Ok(false) => self.select_ma(ClientSelection::Install),
-                        Err(error) => self.message = Some(format!("Could not check MA Client. {error:#}")),
+                for &index in &row.section.entries {
+                    match row.actions[index] {
+                        ClientAction::Titanium => self.titanium_choice(ui),
+                        ClientAction::Ma => self.ma_choice(ui),
+                        ClientAction::Unavailable => {
+                            ui.add_enabled(false, egui::Label::new("Client unavailable"));
+                        }
                     }
                 }
             });

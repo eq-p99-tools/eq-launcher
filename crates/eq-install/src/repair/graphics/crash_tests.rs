@@ -45,6 +45,10 @@ fn changes(stock: bool) -> Result<Vec<TextureChange>> {
 }
 
 fn interrupted(stop: usize) -> Result<tempfile::TempDir> {
+    interrupt_format(stop, false)
+}
+
+fn interrupt_format(stop: usize, v2: bool) -> Result<tempfile::TempDir> {
     let root = tempfile::tempdir()?;
     fs::create_dir_all(root.path().join("graphics/packs/light"))?;
     for name in FILES {
@@ -55,6 +59,7 @@ fn interrupted(stop: usize) -> Result<tempfile::TempDir> {
         .arg("--exact")
         .arg("repair::graphics::crash_tests::exit_during_publication")
         .env("EQ_GRAPHICS_FIXTURE", root.path())
+        .env("EQ_GRAPHICS_V2", if v2 { "yes" } else { "no" })
         .env("EQ_GRAPHICS_STOP", stop.to_string())
         .status()?;
     assert_eq!(status.code(), Some(74));
@@ -69,7 +74,12 @@ fn exit_during_publication() -> Result<()> {
         return Ok(());
     };
     let stop = std::env::var("EQ_GRAPHICS_STOP")?.parse::<usize>()?;
-    let plan = preview(Path::new(&dir), None, &changes(false)?, &control())?;
+    let plan = preview(
+        Path::new(&dir),
+        None,
+        &format_changes(std::env::var("EQ_GRAPHICS_V2").as_deref() == Ok("yes"))?,
+        &control(),
+    )?;
     apply(
         &plan,
         &Control {
@@ -133,5 +143,57 @@ fn recovery_cannot_authorize_edits_or_modified_records() -> Result<()> {
         assert_eq!(fs::read(&record)?, forged.as_bytes());
         assert!(launch_guard(root).is_err());
     }
+    Ok(())
+}
+
+fn format_changes(v2: bool) -> Result<Vec<TextureChange>> {
+    use serde_json::json;
+    let mut files = vec![];
+    for change in changes(false)? {
+        for entry in [change.original, change.desired] {
+            let mut value = json!(entry);
+            if v2 {
+                value.as_object_mut().unwrap().remove("kind");
+            }
+            files.push(value);
+        }
+    }
+    let mut manifest = json!({"schema":1,"revision":"compat","generation":"titanium",
+        "components":[{"id":"classic"},{"id":"light","graphics":true},
+        {"id":"legacy-light","graphics":true,"requires":["classic"],"overrides":["classic"]}],
+        "profiles":[{"id":"test","server":"eqemu","executable":"original",
+        "components":["classic"],"optional":["legacy-light"]}],"files":files});
+    if v2 {
+        manifest["schema"] = 2.into();
+        manifest["components"][0]["type"] = "content".into();
+        manifest["components"][1] = json!({"id":"light","type":"graphics_pack"});
+        manifest["components"][2] = json!({"id":"legacy-light","type":"graphics_replacement","for":"light","requires":["classic"],"overrides":["classic"]});
+    }
+    crate::manifest::texture_changes(
+        &serde_json::to_vec(&manifest)?,
+        "test",
+        &["legacy-light".into()],
+    )
+}
+
+#[test]
+fn switch_journal_survives_upgrade_and_downgrade() -> Result<()> {
+    let mut records = vec![];
+    for v2 in [false, true] {
+        let root = interrupt_format(1, v2)?;
+        let path = root.path();
+        records.push(fs::read(path.join(RECORD))?);
+        let plan = preview(path, None, &format_changes(!v2)?, &control())?;
+        assert_eq!(apply(&plan, &control())?, 1);
+        assert!(pending(path)?.is_empty());
+        for name in FILES {
+            assert_eq!(fs::read(path.join(name))?, b"def");
+            assert_eq!(
+                fs::read(path.join(CACHE).join("original").join(name))?,
+                b"abc"
+            );
+        }
+    }
+    assert_eq!(records[0], records[1]);
     Ok(())
 }

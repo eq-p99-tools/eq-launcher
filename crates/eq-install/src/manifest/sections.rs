@@ -4,6 +4,7 @@ use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SectionId {
+    GameClient,
     Content,
     Maps,
     Skins,
@@ -12,11 +13,12 @@ pub enum SectionId {
     Cursor,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChoiceKind {
+    Required,
     /// A radio group with an explicit, named stock alternative.
     One {
-        stock: &'static str,
+        stock: String,
     },
     OneOrNone,
     Many,
@@ -28,13 +30,16 @@ pub enum Presentation {
     Swatches,
 }
 
+#[derive(Clone, Debug)]
 pub struct Section {
     pub id: SectionId,
-    pub label: &'static str,
+    pub key: String,
+    pub unavailable: Vec<String>,
+    pub label: String,
     pub position: usize,
     pub kind: ChoiceKind,
     pub presentation: Presentation,
-    pub hint: Option<&'static str>,
+    pub hint: Option<String>,
     /// Indices into the profile choices, retaining their stable order.
     pub entries: Vec<usize>,
 }
@@ -92,10 +97,10 @@ impl SectionId {
     fn kind(self, original: bool, client: Client<'_>) -> ChoiceKind {
         match (self, client) {
             (Self::Maps, Client::Titanium { .. }) => ChoiceKind::One {
-                stock: "Stock maps",
+                stock: "Stock maps".into(),
             },
             (Self::Graphics, Client::Titanium { .. }) => ChoiceKind::One {
-                stock: "Original graphics",
+                stock: "Original graphics".into(),
             },
             (Self::Graphics, _) if original => ChoiceKind::OneOrNone,
             (Self::Cursor, _) => ChoiceKind::OneOrNone,
@@ -132,7 +137,9 @@ pub fn layout(options: &[Choice], original: bool, client: Client<'_>) -> Vec<Sec
         }
         Some(Section {
             id,
-            label,
+            key: format!("{id:?}"),
+            unavailable: vec![],
+            label: label.into(),
             position,
             kind,
             entries,
@@ -141,7 +148,7 @@ pub fn layout(options: &[Choice], original: bool, client: Client<'_>) -> Vec<Sec
             } else {
                 Presentation::Standard
             },
-            hint: (id == Graphics && original).then_some("Choose one or none"),
+            hint: (id == Graphics && original).then(|| "Choose one or none".into()),
         })
     })
     .collect()
@@ -207,7 +214,7 @@ fn section_positions_survive_hidden_rows() -> Result<()> {
     assert_eq!(
         bound[0].kind,
         ChoiceKind::One {
-            stock: "Stock maps"
+            stock: "Stock maps".into()
         }
     );
     assert_eq!(bound[1].id, Graphics);
@@ -216,7 +223,7 @@ fn section_positions_survive_hidden_rows() -> Result<()> {
     assert_eq!(
         bound[1].kind,
         ChoiceKind::One {
-            stock: "Original graphics"
+            stock: "Original graphics".into()
         }
     );
     Ok(())

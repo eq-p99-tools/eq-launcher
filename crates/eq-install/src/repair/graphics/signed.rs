@@ -300,7 +300,7 @@ fn layer_plan(
     let mut extras = Vec::new();
     let mut pending = BTreeMap::new();
     if let Some(id) = pack {
-        extras.push(manifest::v1::legacy_id(id));
+        extras.push(manifest::replacement_id(bytes, id)?);
     }
     for id in pack.into_iter().chain(overlays.iter().map(String::as_str)) {
         packs::validate_pack_id(id)?;
