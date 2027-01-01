@@ -238,7 +238,7 @@ impl Release {
 
 impl Repository<'_> {
     fn previous_packs(&self, current: &Release) -> Result<Vec<crate::Entry>> {
-        let mut seen = HashSet::from([current.catalog_sha256().to_owned()]);
+        let mut seen = HashSet::from([super::sha256(current.record.catalog.as_bytes())]);
         let mut packs = Vec::new();
         let mut invalid = None;
         if self.channel == CHANNEL {

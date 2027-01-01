@@ -655,3 +655,52 @@ fn active_receipts_are_display_only_and_protect_loose_maps_for_both_clients() ->
     assert!(!catalog.extras.contains("dark"));
     Ok(())
 }
+
+#[test]
+fn loose_map_survives_a_client_round_trip_as_detection_only() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut doc: serde_json::Value = serde_json::from_slice(&signed_choices()?.bytes)?;
+    // On Titanium, maps are radios. A detected skin also exercises the dash.
+    for entry in doc["files"].as_array_mut().unwrap() {
+        if entry["component"] == "atlas" || entry["component"] == "one" {
+            entry["sha256"] =
+                "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881".into();
+        }
+    }
+    for path in ["maps/qeynos.txt", "uifiles/one/wnd.xml"] {
+        let path = root.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        std::fs::write(path, b"x")?;
+    }
+    let mut cat = Catalog::load(serde_json::to_vec(&doc)?, torrents::NAME.into())?;
+    let ctx = egui::Context::default();
+    let mut initial = None;
+    for ma in [false, true, false] {
+        cat.bind_client(root.path(), ma);
+        let found = manifest::detect::packs(
+            root.path(),
+            &cat.bytes,
+            &cat.profile,
+            ma,
+            &eq_install::Control {
+                cancel: &false.into(),
+                progress: &|_, _| {},
+            },
+        )?;
+        cat.recognize(found);
+        if ma {
+            continue;
+        }
+        assert!(cat.extras.contains("atlas") && !cat.explicit("atlas"));
+        assert!(cat.extras.contains("one") && !cat.explicit("one"));
+        assert!(cat.detected().unwrap().projected.contains_key("atlas"));
+        let out = frame(&mut cat, &ctx, vec![]);
+        assert!(out.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(t) if t.galley.text().contains("A dash means"))));
+        let plan = (cat.inspection()?, cat.repair_selection()?);
+        assert!(!plan.1.files.iter().any(|f| f.kind == Kind::Map));
+        assert!(!cat.activation().pending());
+        assert_eq!(initial.get_or_insert_with(|| plan.clone()), &plan);
+    }
+    Ok(())
+}

@@ -72,7 +72,7 @@ impl Catalog {
                 }
 
                 for label in &section.unavailable {
-                    ui.add_enabled(false, egui::Label::new(format!("{label} (unavailable)")));
+                    ui.add_enabled(false, egui::Label::new(label.as_str()));
                 }
                 if let Some(hint) = &section.hint {
                     ui.colored_label(MUTED, hint);

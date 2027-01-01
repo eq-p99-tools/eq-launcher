@@ -453,16 +453,16 @@ impl Session {
             .on_hover_text("Use the original EverQuest client (eqgame.exe) in this game folder.")
             .clicked()
         {
-            if self.is_ma()
-                && let Err(e) = play::preview(&self.root, None)
-            {
-                self.message = Some(format!("{e:#}"));
-                return;
-            }
-            self.native = None;
-            self.remember(Choice::Original);
-            self.offline = false;
+            self.select_titanium();
         }
+    }
+
+    // Choosing a client is also how an empty folder gets set up.
+    // Executable and Wine checks belong to launch.
+    fn select_titanium(&mut self) {
+        self.native = None;
+        self.remember(Choice::Original);
+        self.offline = false;
     }
 
     fn ma_choice(&mut self, ui: &mut Ui) {
@@ -497,8 +497,8 @@ impl Session {
                     match row.actions[index] {
                         ClientAction::Titanium => self.titanium_choice(ui),
                         ClientAction::Ma => self.ma_choice(ui),
-                        ClientAction::Unavailable => {
-                            ui.add_enabled(false, egui::Label::new("Client unavailable"));
+                        ClientAction::Unavailable(reason) => {
+                            ui.add_enabled(false, egui::Label::new(reason));
                         }
                     }
                 }

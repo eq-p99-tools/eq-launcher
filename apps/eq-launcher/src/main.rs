@@ -138,7 +138,7 @@ struct Catalog {
     profile: String,
     single_graphics: bool,
     layout: Option<manifest::v2::Layout>,
-    remembered: std::collections::BTreeMap<(PathBuf, bool), BTreeSet<String>>,
+    remembered: pack_choices::Remembered,
     installed_profile: Option<titanium::profile::Profile>,
     options: Vec<manifest::Choice>,
     extras: BTreeSet<String>,

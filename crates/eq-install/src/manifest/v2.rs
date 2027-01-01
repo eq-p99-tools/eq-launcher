@@ -109,6 +109,7 @@ pub struct Layout {
     rows: Vec<Value>,
     items: BTreeMap<String, Value>,
     blocked: BTreeSet<String>,
+    paused: BTreeSet<String>,
     pub(super) roles: BTreeMap<String, EntryType>,
 }
 impl Layout {
@@ -142,6 +143,9 @@ impl Layout {
                     "Bad label"
                 );
             }
+            if c["enabled"] == false {
+                data.paused.insert(id.into());
+            }
             ensure!(list(c, "when")?.len() <= 32, "Too many conditions");
         }
         for c in list(v, "components")? {
@@ -157,22 +161,15 @@ impl Layout {
         }
         for c in list(v, "items")? {
             let id = string(c, "id")?;
-            let known = match string(c, "type")? {
-                "client" => matches!(
-                    (id, string(c, "source")?),
-                    ("titanium", "local") | ("ma", "ma-client")
-                ),
-                "tool" => matches!(
-                    (id, string(c, "source")?),
-                    ("proxy", "resources/proxy") | ("ninjalooter", "resources/ninjalooter")
-                ),
-                _ => {
-                    data.blocked.insert(id.into());
-                    true
-                }
-            };
-            ensure!(known, "Unapproved program source");
-            if !supported(c)? {
+            // A future program must not invalidate unrelated downloads.
+            let known = matches!(
+                (c["type"].as_str(), id, c["source"].as_str()),
+                (Some("client"), "titanium", Some("local"))
+                    | (Some("client"), "ma", Some("ma-client"))
+                    | (Some("tool"), "proxy", Some("resources/proxy"))
+                    | (Some("tool"), "ninjalooter", Some("resources/ninjalooter"))
+            );
+            if !known || !supported(c)? {
                 data.blocked.insert(id.into());
             }
             data.items.insert(id.into(), c.clone());
@@ -190,6 +187,9 @@ impl Layout {
                     data.items.contains_key(id) && listed.insert(id),
                     "Duplicate or unknown entry {id}"
                 );
+                if row["enabled"] == false {
+                    data.paused.insert(id.into());
+                }
                 if !ok {
                     data.blocked.insert(id.to_owned());
                 }
@@ -201,13 +201,17 @@ impl Layout {
                 if data.blocked.contains(id) {
                     continue;
                 }
-                if list(c, "requires")?
+                if let Some(dependency) = list(c, "requires")?
                     .iter()
                     .chain(list(c, "overrides")?)
                     .chain(c.get("for"))
                     .chain(c.get("map_for"))
-                    .any(|d| d.as_str().is_some_and(|key| data.blocked.contains(key)))
+                    .filter_map(Value::as_str)
+                    .find(|key| data.blocked.contains(*key))
                 {
+                    if data.paused.contains(dependency) {
+                        data.paused.insert(id.clone());
+                    }
                     data.blocked.insert(id.clone());
                 }
             }
@@ -443,7 +447,7 @@ fn effective(v: &Value, client: &str, profile: &str, protected: bool) -> Value {
 pub enum ClientAction {
     Titanium,
     Ma,
-    Unavailable,
+    Unavailable(&'static str),
 }
 
 #[derive(Clone, Debug)]
@@ -479,27 +483,39 @@ impl ClientRow {
     }
 }
 impl Layout {
+    fn reason(&self, id: &str) -> &'static str {
+        if self.paused.contains(id) {
+            "Paused"
+        } else {
+            "Needs a newer launcher"
+        }
+    }
+
     pub fn clients(&self) -> Option<ClientRow> {
         let row = self
             .rows
             .iter()
             .find(|r| r["page"] == "play" && r["choice"] == "one")?;
-        let actions = row["entries"]
+        let actions: Vec<_> = row["entries"]
             .as_array()?
             .iter()
             .filter_map(|v| {
                 let id = v.as_str()?;
                 Some(if self.blocked.contains(id) {
-                    ClientAction::Unavailable
+                    ClientAction::Unavailable(self.reason(id))
                 } else {
-                    match self.items[id]["source"].as_str() {
-                        Some("local") => ClientAction::Titanium,
-                        Some("ma-client") => ClientAction::Ma,
-                        _ => ClientAction::Unavailable,
+                    match (self.items[id]["type"].as_str(), id) {
+                        (Some("client"), "titanium") => ClientAction::Titanium,
+                        (Some("client"), "ma") => ClientAction::Ma,
+                        _ => ClientAction::Unavailable("Needs a newer launcher"),
                     }
                 })
             })
             .collect();
+        // Fall back to the offline controls if data would hide the local game.
+        if !actions.contains(&ClientAction::Titanium) {
+            return Some(ClientRow::default());
+        }
         Some(ClientRow::new(
             row["id"].as_str()?,
             row["label"].as_str()?,
@@ -533,7 +549,8 @@ impl Layout {
                 let Some(key) = value.as_str() else { continue };
                 let item = &self.items[key];
                 if self.blocked.contains(key) {
-                    unavailable.push(item["label"].as_str().unwrap_or(key).to_owned());
+                    let label = item["label"].as_str().unwrap_or(key);
+                    unavailable.push(format!("{label} ({})", self.reason(key)));
                     continue;
                 }
                 if effective(item, name, profile, protected)["hidden"] == true {
@@ -638,7 +655,7 @@ mod tests {
             .sections(&options, "base", Client::Unbound);
         assert_eq!(rows[0].key, "expansions");
         assert_eq!(rows[0].entries, [0]);
-        assert_eq!(rows[0].unavailable, ["future"]);
+        assert_eq!(rows[0].unavailable, ["future (Needs a newer launcher)"]);
         assert!(doc.resolve("base", &["future".into()]).is_err());
         v["components"][2]["type"] = "content".into();
         assert!(parse(&v).is_err());
@@ -665,14 +682,63 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn rejects_duplicates_bad_targets_and_program_sources() {
+    fn unknown_programs_are_inert_and_local_play_survives_disabled_rows() -> Result<()> {
+        let mut v = sample();
+        v["items"] = json!([
+            {"id":"titanium","type":"client","source":"local"},
+            {"id":"ma","type":"client","source":"another/program"},
+            {"id":"later","type":"tool","source":"resources/new"},
+            {"id":"next","type":"client","source":"local"}
+        ]);
+        v["sections"].as_array_mut().unwrap().push(json!({
+            "id":"game","label":"Play","page":"play","choice":"one","entries":["titanium","ma","next"]
+        }));
+        let doc = parse(&v)?;
+        assert_eq!(doc.choices("base")?.len(), 1);
+        let layout = doc.section_data().unwrap();
+        assert!(layout.blocked.contains("later"));
+        assert_eq!(
+            layout.clients().unwrap().actions,
+            [
+                ClientAction::Titanium,
+                ClientAction::Unavailable("Needs a newer launcher"),
+                ClientAction::Unavailable("Needs a newer launcher")
+            ]
+        );
+        for (index, mut variant) in [v.clone(), v].into_iter().enumerate() {
+            if index == 0 {
+                variant["items"][0]["enabled"] = false.into();
+            } else {
+                variant["sections"][1]["when"] = json!([{"region":"unknown"}]);
+            }
+            let row = parse(&variant)?.section_data().unwrap().clients().unwrap();
+            assert_eq!(row.actions, ClientRow::default().actions);
+            assert_eq!(row.section.label, "Game client");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn paused_is_distinct_from_unknown() -> Result<()> {
+        let mut v = sample();
+        v["components"][1]["enabled"] = false.into();
+        let rows = parse(&v)?
+            .section_data()
+            .unwrap()
+            .sections(&[], "base", Client::Unbound);
+        assert_eq!(
+            rows[0].unavailable,
+            ["Kunark (Paused)", "future (Needs a newer launcher)"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_duplicates_and_bad_targets() {
         let mut v = sample();
         let b = v.to_string().replace("\"size\":1", "\"size\":2,\"size\":1");
         assert!(Parsed::parse(b.as_bytes()).is_err());
         v["components"][0]["type"] = "ui_skin".into();
-        assert!(parse(&v).is_err());
-        v = sample();
-        v["items"] = json!([{"id":"ma","type":"client","source":"another/program"}]);
         assert!(parse(&v).is_err());
         v = sample();
         v["components"][0]["package"] = json!({});

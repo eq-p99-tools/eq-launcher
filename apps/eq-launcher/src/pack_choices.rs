@@ -5,6 +5,10 @@ use crate::pack_change::Activation;
 use eq_install::manifest::detect::Detected;
 use eq_install::repair::{graphics, maps};
 
+// Absence means "detect again", distinct from a deliberate uncheck.
+pub(super) type Remembered =
+    std::collections::BTreeMap<(PathBuf, bool), std::collections::BTreeMap<String, bool>>;
+
 pub(super) struct Client {
     root: PathBuf,
     ma: bool,
@@ -93,15 +97,24 @@ impl Catalog {
             return;
         }
         if let Some(previous) = &self.client {
+            let clicks = previous
+                .touched
+                .iter()
+                .map(|id| (id.clone(), self.extras.contains(id)))
+                .collect();
             self.remembered
-                .insert((previous.root.clone(), previous.ma), self.extras.clone());
-            if previous.root != root {
-                self.extras = self
-                    .options
-                    .iter()
-                    .filter(|o| o.default)
-                    .map(|o| o.id.clone())
-                    .collect();
+                .insert((previous.root.clone(), previous.ma), clicks);
+            // Carry Content and skins into a new folder, but do not carry
+            // inferred selections from a scan of the previous folder.
+            if let Some(found) = &previous.detected {
+                for item in &self.options {
+                    if !item.default
+                        && found.selected.contains(&item.id)
+                        && !previous.touched.contains(&item.id)
+                    {
+                        self.extras.remove(&item.id);
+                    }
+                }
             }
         }
         if let Err(error) = self.load_client(root, ma) {
@@ -175,12 +188,31 @@ impl Catalog {
                 {
                     continue;
                 }
-                if saved.contains(&item.id) {
+                let checked = if let Some(&chosen) = saved.get(&item.id) {
+                    touched.insert(item.id.clone());
+                    chosen
+                } else if !item.graphics && item.kind != Kind::Map && !item.cursor {
+                    // A click in the other client must not overwrite a default
+                    // here. Detection can still replace this starting value.
+                    item.default
+                } else {
+                    continue;
+                };
+                if checked {
                     self.extras.insert(item.id.clone());
                 } else {
                     self.extras.remove(&item.id);
                 }
-                touched.insert(item.id.clone());
+            }
+        } else if let Some(previous) = &self.client {
+            for item in &self.options {
+                if !item.graphics
+                    && item.kind != Kind::Map
+                    && !item.cursor
+                    && previous.touched.contains(&item.id)
+                {
+                    touched.insert(item.id.clone());
+                }
             }
         }
         self.client = Some(Client {
@@ -337,6 +369,8 @@ impl Catalog {
         for item in &self.options {
             if (graphics && item.graphics && !item.overlay) || (!graphics && item.kind == Kind::Map)
             {
+                // A radio click also deselects the other members of the group.
+                client.touched.insert(item.id.clone());
                 if let Some(found) = &mut client.detected {
                     found.projected.remove(&item.id);
                     found.selected.remove(&item.id);
@@ -508,6 +542,8 @@ fn pack_choices_round_trip_without_writing_or_requesting_a_switch() -> Result<()
     cat.bind_client(root.path(), true);
     let i = cat.options.iter().position(|o| o.id == "brewalls").unwrap();
     cat.set_extra(i, true);
+    let content = cat.options.iter().position(|o| o.id == "luclin").unwrap();
+    cat.set_extra(content, true);
     let second = cat.extras.clone();
     cat.bind_client(root.path(), false);
     assert_eq!(cat.extras, first);
@@ -548,5 +584,25 @@ fn upgrade_preserves_fresh_detected_and_p99_checkboxes() -> Result<()> {
         Ok(result)
     };
     assert_eq!(states("v1")?, states("v2")?);
+    Ok(())
+}
+
+#[test]
+fn a_new_folder_keeps_content_and_skins() -> Result<()> {
+    let first = tempfile::tempdir()?;
+    let next = tempfile::tempdir()?;
+    let mut cat = Catalog::load(
+        include_bytes!("../../../fixtures/sections-v2.json").to_vec(),
+        torrents::NAME.into(),
+    )?;
+    cat.bind_client(first.path(), false);
+    for id in ["luclin", "skin-duxaui"] {
+        let i = cat.options.iter().position(|o| o.id == id).unwrap();
+        cat.set_extra(i, true);
+    }
+    cat.bind_client(next.path(), false);
+    for id in ["luclin", "skin-duxaui"] {
+        assert!(cat.extras.contains(id) && cat.explicit(id));
+    }
     Ok(())
 }

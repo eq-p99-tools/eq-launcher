@@ -208,6 +208,13 @@ fn snapshot(bytes: &[u8]) -> Result<String> {
 }
 
 #[test]
+fn v2_matches_the_same_section_baseline() -> Result<()> {
+    let out = snapshot(include_bytes!("../../../fixtures/sections-v2.json"))?;
+    assert_eq!(out, include_str!("section_baseline.txt"));
+    Ok(())
+}
+
+#[test]
 fn staged_v2_matches_the_same_live_baseline() -> Result<()> {
     let Some(path) = std::env::var_os("EQ_STAGED_DATA") else {
         return Ok(());

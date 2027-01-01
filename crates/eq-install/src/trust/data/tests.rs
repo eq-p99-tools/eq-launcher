@@ -594,3 +594,37 @@ fn v1_cache_and_history_are_evidence_only() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn identical_v2_history_uses_the_signed_catalog_digest() -> Result<()> {
+    let f = Fixture::new("data")?;
+    let mut repo = f.repo();
+    repo.channel = CHANNEL;
+    let publish = |version| -> Result<Release> {
+        f.write(version, |idx, m, c| {
+            idx["channel"] = CHANNEL.into();
+            m["schema"] = 2.into();
+            m["components"][0]["type"] = "content".into();
+            c["schema"] = 2.into();
+            m["files"][0].as_object_mut().unwrap().remove("kind");
+            m["files"].as_array_mut().unwrap().push(json!({
+                "path":"maps/example.txt", "component":"stock", "size":1, "sha256":sha256(b"x")
+            }));
+            m["components"].as_array_mut().unwrap().push(json!({
+                "id":"stock", "type":"map_pack", "stock":true
+            }));
+            m["profiles"][0]["components"] = json!(["base", "stock"]);
+            c["layers"][0]["files"] = m["files"].clone();
+        })?;
+        refresh(&repo)
+    };
+    let old = publish(10)?;
+    let current = publish(11)?;
+    preferences::save(&repo.directory.join(HISTORY[0]), old.record.as_ref())?;
+    assert_ne!(
+        current.catalog_sha256(),
+        sha256(current.record.catalog.as_bytes())
+    );
+    assert!(repo.previous_packs(&current)?.is_empty());
+    Ok(())
+}
