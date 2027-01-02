@@ -170,8 +170,12 @@ pub(super) fn cached(destination: &Path, config: &Path, control: &Control<'_>) -
 }
 
 pub(crate) fn installed_version(root: &Path, control: &Control<'_>) -> Result<String> {
+    installed_version_in(root, &crate::config_dir()?, control)
+}
+
+fn installed_version_in(root: &Path, config: &Path, control: &Control<'_>) -> Result<String> {
     let local = observed(root, control)?;
-    Ok(verified_receipt(&crate::config_dir()?, &local)?.version)
+    Ok(verified_receipt(config, &local)?.version)
 }
 
 /// Read-only scan. Missing files return None. Unknown executables fail before

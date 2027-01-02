@@ -341,8 +341,12 @@ pub fn tool_update_available(
             crate::ninjalooter::installed_version(root, control)?,
         ),
     };
+    newer_offer(offered, &installed)
+}
+
+fn newer_offer(offered: &str, installed: &str) -> Result<bool> {
     Ok(semver::Version::parse(offered)?
-        .cmp_precedence(&semver::Version::parse(&installed)?)
+        .cmp_precedence(&semver::Version::parse(installed)?)
         .is_gt())
 }
 
@@ -765,4 +769,14 @@ mod tests {
         );
         Ok(())
     }
+}
+
+#[test]
+fn tool_offers_compare_release_precedence() -> Result<()> {
+    assert!(newer_offer("2.0.1", "2.0.0")?);
+    assert!(!newer_offer("2.0.0", "2.0.0")?);
+    assert!(!newer_offer("1.9.9", "2.0.0")?);
+    assert!(newer_offer("2.0.0-rc.13", "2.0.0-rc.12")?);
+    assert!(!newer_offer("2.0.0-rc.12", "2.0.0-rc.13")?);
+    Ok(())
 }

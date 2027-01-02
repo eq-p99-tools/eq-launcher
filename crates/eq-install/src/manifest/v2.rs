@@ -683,6 +683,11 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Manifest> {
             continue;
         }
         let item: Program = serde_json::from_value(raw)?;
+        if !item.when.is_empty() {
+            layout
+                .publication_errors
+                .push(format!("Unsupported when on program {}", item.id));
+        }
         if layout.unsupported(&item.id, &item.extensions, &item.when) {
             layout.upgrade(&item.id);
         }
@@ -723,6 +728,11 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Manifest> {
             fields.insert("choice".into(), "unknown".into());
         }
         let row: Row = serde_json::from_value(raw)?;
+        if matches!(row.page, Page::Play | Page::Tools) && !row.when.is_empty() {
+            layout
+                .publication_errors
+                .push(format!("Unsupported when on section {}", row.id));
+        }
         if row.view == View::Unknown {
             layout
                 .publication_errors
@@ -1214,6 +1224,18 @@ mod tests {
     fn parse(v: &Value) -> Result<Parsed> {
         Parsed::parse(&serde_json::to_vec(v)?)
     }
+    #[test]
+    fn publishing_rejects_conditions_on_programs_and_their_sections() -> Result<()> {
+        parse(&sample())?.check_publication()?;
+        for (key, index) in [("items", 0), ("items", 2), ("sections", 0), ("sections", 7)] {
+            let mut v = sample();
+            v[key][index]["when"] = json!([{"client":"titanium","hidden":true}]);
+            let error = parse(&v)?.check_publication().unwrap_err();
+            assert!(error.to_string().contains("Unsupported when"), "{error}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn unknown_rules_and_sources_disable_only_their_owners() -> Result<()> {
         let mut v = sample();

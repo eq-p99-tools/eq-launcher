@@ -720,6 +720,37 @@ fn installing_a_utility_only_adds_its_launch_action() {
 }
 
 #[test]
+fn launching_running_ninja_keeps_tracking_the_first_process() -> Result<()> {
+    if !eq_install::ninjalooter::supported() {
+        return Ok(());
+    }
+    let mut f = Fixture::new(false)?;
+    f.hold()?;
+    let s = &mut f.session;
+    s.utilities.ninja = true;
+    let first = Command::new(&f.proxy).spawn()?;
+    let pid = first.id();
+    wait_until_bound(&f.proxy)?;
+    let launch = crate::utility_setup::Request::LaunchNinja;
+    for child in [first, Command::new(&f.client).spawn()?] {
+        let (mut job, _tx) = Job::pending();
+        job.request = launch;
+        s.managed = Some(job);
+        s.finish_utility(Ok(Some(child)));
+        assert_eq!(s.ninja_child.as_ref().unwrap().id(), pid);
+        assert_eq!(
+            s.tool_state(&s.tool_section.entries[1]),
+            ("Running", Some(launch))
+        );
+    }
+    fs::write(f.proxy.with_extension("stop"), b"")?;
+    assert!(s.ninja_child.as_mut().unwrap().wait()?.success());
+    s.poll(&egui::Context::default());
+    assert!(s.ninja_child.is_none());
+    Ok(())
+}
+
+#[test]
 fn manual_proxy_launch_never_starts_eq() -> Result<()> {
     let mut f = Fixture::new(false)?;
     f.hold()?;

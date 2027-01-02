@@ -19,7 +19,7 @@ fn launching_only_on_request_leaves_utility_running_after_launcher_exits() -> Re
         let root = std::env::current_dir()?;
         let exe = root.join(FOLDER).join(EXE);
         assert!(!exe.with_extension("ready").exists());
-        launch(&root, &control())?;
+        drop(spawn(&root, &control())?);
         return Ok(());
     }
     let base = tempfile::tempdir()?;
@@ -64,11 +64,14 @@ fn launching_only_on_request_leaves_utility_running_after_launcher_exits() -> Re
         || release(VERSION, size, &sha256(&archive), &sha256(previous)),
         |_, _| Ok(Cursor::new(&archive)),
     )?;
+    let profile = config.join("eq-launcher");
+    assert_eq!(installed_version_in(&root, &profile, &control())?, VERSION);
     // Emulate NinjaLooter's own update by replacing the original image.
     // The new helper has no launcher receipt and must launch offline.
     fs::rename(&exe, exe.with_extension("previous"))?;
     fs::copy(&binary, &exe)?;
     assert_eq!(fs::read(&exe)?, app);
+    assert!(installed_version_in(&root, &profile, &control()).is_err());
     assert_eq!(
         verify_existing(&root, &config.join("eq-launcher"), &control(), || panic!(
             "offline"
@@ -392,5 +395,32 @@ fn rehearse_ninjalooter_install() -> Result<()> {
         ))?,
         Some(exe)
     );
+    Ok(())
+}
+
+#[test]
+fn installed_version_requires_a_matching_receipt() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("game");
+    let config = tmp.path().join("config");
+    fs::create_dir(&root)?;
+    let archive = package(b"first")?;
+    let exe = setup(&root, &config, archive.len() as u64, &control()).run(
+        || {
+            release(
+                VERSION,
+                archive.len() as u64,
+                &sha256(&archive),
+                &sha256(b"first"),
+            )
+        },
+        |_, _| Ok(Cursor::new(&archive)),
+    )?;
+    let first = observed(&exe, &control())?;
+    fs::write(&exe, b"second")?;
+    let second = observed(&exe, &control())?;
+    assert!(installed_version_in(&root, &config, &control()).is_err());
+    fs::copy(receipt(&config, &first), receipt(&config, &second))?;
+    assert!(installed_version_in(&root, &config, &control()).is_err());
     Ok(())
 }

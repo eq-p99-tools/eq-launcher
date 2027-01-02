@@ -13,7 +13,25 @@ use eq_install::{
 };
 use std::{path::Path, process::Child, sync::atomic::AtomicBool, time::Duration};
 
-#[derive(Default)]
+// Replacing the receiver invalidates all results from an earlier scan.
+pub(super) struct Check {
+    results: std::sync::mpsc::Receiver<Installed>,
+    exited: Vec<Tool>,
+}
+
+// A second invocation focuses the existing instance. Neither that helper
+// nor a process left in a previous game folder belongs to the current UI.
+pub(super) fn detach(child: Child) {
+    #[cfg(unix)]
+    std::thread::spawn(move || {
+        let mut child = child;
+        let _ = child.wait();
+    });
+    #[cfg(not(unix))]
+    drop(child);
+}
+
+#[derive(Default, Clone, Copy)]
 pub(super) struct Installed {
     pub(super) proxy: bool,
     pub(super) ninja: bool,
@@ -23,7 +41,7 @@ pub(super) struct Installed {
 
 impl Installed {
     // This can migrate old, locally verified receipts. Never consult the network.
-    fn check(game: &Path) -> Self {
+    fn check(game: &Path, results: std::sync::mpsc::Sender<Self>) {
         let control = Control {
             cancel: &AtomicBool::new(false),
             progress: &|_, _| {},
@@ -32,12 +50,36 @@ impl Installed {
             && (proxy_install::enrolled(game).unwrap_or(false)
                 || matches!(proxy_install::existing(game, &control), Ok(Some(_))));
         let ninja = ninjalooter::supported() && ninjalooter::enrolled(game).unwrap_or(false);
+        // Make Launch available before hashing images for version display.
+        if results
+            .send(Self {
+                proxy,
+                ninja,
+                ..Default::default()
+            })
+            .is_err()
+        {
+            return;
+        }
         let update = |tool| resources::tool_update_available(game, tool, &control).unwrap_or(false);
-        Self {
+        let _ = results.send(Self {
             proxy,
             ninja,
             proxy_update: proxy && update(Tool::Proxy),
             ninja_update: ninja && update(Tool::NinjaLooter),
+        });
+    }
+
+    pub(super) fn exited(&mut self, tool: Tool, check: Option<&mut Check>) {
+        match tool {
+            Tool::Proxy => self.proxy_update = false,
+            Tool::NinjaLooter => self.ninja_update = false,
+        }
+        // A self-update may still be replacing the executable.
+        if let Some(check) = check
+            && !check.exited.contains(&tool)
+        {
+            check.exited.push(tool);
         }
     }
 }
@@ -45,23 +87,37 @@ impl Installed {
 impl Session {
     pub(crate) fn check_utilities(&mut self) {
         let root = self.root.clone();
+        let (tx, results) = std::sync::mpsc::channel();
         self.utility_check = std::thread::Builder::new()
             .name("installed-utilities".into())
-            .spawn(move || Installed::check(&root))
-            .ok();
+            .spawn(move || Installed::check(&root, tx))
+            .ok()
+            .map(|_| Check {
+                results,
+                exited: Vec::new(),
+            });
     }
 
     pub(super) fn poll_utilities(&mut self, ctx: &egui::Context) {
-        if let Some(task) = &self.utility_check {
-            if task.is_finished() {
-                self.utilities = self
-                    .utility_check
-                    .take()
-                    .unwrap()
-                    .join()
-                    .unwrap_or_default();
-            } else {
-                ctx.request_repaint_after(Duration::from_millis(50));
+        let Some(check) = &self.utility_check else {
+            return;
+        };
+        loop {
+            match check.results.try_recv() {
+                Ok(mut installed) => {
+                    for &tool in &check.exited {
+                        installed.exited(tool, None);
+                    }
+                    self.utilities = installed;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                    break;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.utility_check = None;
+                    break;
+                }
             }
         }
     }
@@ -80,7 +136,11 @@ impl Session {
         };
         if let Ok(Some(child)) = result {
             if task.request == Request::LaunchNinja {
-                self.ninja_child = Some(child);
+                if self.ninja_child.is_some() {
+                    detach(child);
+                } else {
+                    self.ninja_child = Some(child);
+                }
             } else {
                 self.proxy_child = Some(child);
             }
@@ -96,8 +156,14 @@ impl Session {
             return;
         }
         match task.request {
-            Request::InstallProxy => self.utilities.proxy = true,
-            Request::InstallNinja(_) => self.utilities.ninja = true,
+            Request::InstallProxy => {
+                self.utilities.proxy = true;
+                self.check_utilities();
+            }
+            Request::InstallNinja(_) => {
+                self.utilities.ninja = true;
+                self.check_utilities();
+            }
             Request::LaunchProxy => {
                 self.message = Some("P99 Login Proxy is already running.".into())
             }
@@ -141,7 +207,7 @@ impl Session {
             return ("Not supported", None);
         }
         if self.running(tool) {
-            return ("Running", None);
+            return ("Running", (tool == Tool::NinjaLooter).then_some(launch));
         }
         if let Some(job) = &self.managed {
             match (tool, job.request) {
@@ -149,9 +215,6 @@ impl Session {
                 | (Tool::NinjaLooter, Request::InstallNinja(_)) => return ("Installing", None),
                 _ => {}
             }
-        }
-        if self.utility_check.is_some() {
-            return ("Checking", None);
         }
         if self.installed(tool) {
             let newer = update && install.is_some() && entry.unavailable.is_none();
@@ -163,6 +226,9 @@ impl Session {
                 },
                 Some(launch),
             );
+        }
+        if self.utility_check.is_some() {
+            return ("Checking", None);
         }
         if let Some(reason) = entry.unavailable {
             return (reason, None);
@@ -266,14 +332,7 @@ impl Session {
                     self.start_utility(Request::LaunchProxy);
                     ui.close();
                 }
-                if self.utilities.ninja
-                    && ui
-                        .add_enabled(
-                            !self.running(Tool::NinjaLooter),
-                            egui::Button::new("Launch NinjaLooter"),
-                        )
-                        .clicked()
-                {
+                if self.utilities.ninja && ui.button("Launch NinjaLooter").clicked() {
                     self.start_utility(Request::LaunchNinja);
                     ui.close();
                 }
@@ -290,9 +349,7 @@ impl Session {
 
                 ui.spacing_mut().item_spacing.x = 0.;
                 if split {
-                    ui.add_enabled_ui(idle && self.utility_check.is_none(), |ui| {
-                        self.launch_menu(ui)
-                    });
+                    ui.add_enabled_ui(idle, |ui| self.launch_menu(ui));
                 }
                 let radius = if split {
                     egui::CornerRadius {
@@ -387,6 +444,69 @@ fn utility_row(ui: &mut Ui, name: &str, installed: bool, state: &str, available:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pending(s: &mut Session) -> std::sync::mpsc::Sender<Installed> {
+        let (tx, results) = std::sync::mpsc::channel();
+        s.utility_check = Some(Check {
+            results,
+            exited: vec![],
+        });
+        tx
+    }
+
+    #[test]
+    fn refresh_replaces_initial_and_installed_scans_even_when_flags_match() {
+        let mut s = Session::default();
+        for installed in [false, true] {
+            s.utilities.proxy = installed;
+            let old = pending(&mut s);
+            s.set_downloads(s.downloads);
+            assert!(old.send(Installed::default()).is_err());
+            assert!(s.utility_check.is_some());
+        }
+    }
+
+    #[test]
+    fn install_supersedes_an_unfinished_presence_check() {
+        let mut s = Session::default();
+        let old = pending(&mut s);
+        let (job, _tx) = Job::pending();
+        s.managed = Some(job);
+        s.finish_utility(Ok(None));
+        assert!(old.send(Installed::default()).is_err());
+        assert!(s.utility_check.is_some() && s.utilities.proxy);
+    }
+
+    #[test]
+    fn presence_enables_launch_before_versions_arrive_and_exit_discards_stale_update() {
+        if !utility_setup::PROXY_SUPPORTED {
+            return;
+        }
+        let mut s = Session::default();
+        let ctx = egui::Context::default();
+        let tx = pending(&mut s);
+        let entry = s.tool_section.entries[0].clone();
+        s.downloads.proxy = true;
+        assert_eq!(s.tool_state(&entry), ("Checking", None));
+        let mut found = Installed {
+            proxy: true,
+            ..Default::default()
+        };
+        tx.send(found).unwrap();
+        s.poll_utilities(&ctx);
+        assert_eq!(
+            s.tool_state(&entry),
+            ("Installed", Some(Request::LaunchProxy))
+        );
+        found.proxy_update = true;
+        tx.send(found).unwrap();
+        s.poll_utilities(&ctx);
+        assert_eq!(s.tool_state(&entry).0, "Update available");
+        s.utilities.exited(Tool::Proxy, s.utility_check.as_mut());
+        tx.send(found).unwrap();
+        s.poll_utilities(&ctx);
+        assert_eq!(s.tool_state(&entry).0, "Installed");
+    }
 
     #[test]
     fn install_pause_and_update_never_launch_or_replace_a_tool() {

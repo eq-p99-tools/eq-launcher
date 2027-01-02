@@ -223,13 +223,14 @@ pub fn enrolled(root: &Path) -> Result<bool> {
 }
 
 pub(crate) fn installed_version(root: &Path, control: &Control<'_>) -> Result<String> {
+    installed_version_in(root, &crate::config_dir()?, control)
+}
+
+fn installed_version_in(root: &Path, config: &Path, control: &Control<'_>) -> Result<String> {
     let exe = existing(root)?.context("NinjaLooter is absent")?;
     let digest = observed(&exe, control)?;
-    let saved = preferences::read_settings::<Receipt>(
-        &receipt(&crate::config_dir()?, &digest),
-        &game(root)?,
-    )?
-    .context("No receipt for this version")?;
+    let saved = preferences::read_settings::<Receipt>(&receipt(config, &digest), &game(root)?)?
+        .context("No receipt for this version")?;
     ensure!(saved.executable == digest, "Invalid NinjaLooter receipt");
     Ok(saved.version)
 }
@@ -498,17 +499,4 @@ pub fn spawn(root: &Path, control: &Control<'_>) -> Result<std::process::Child> 
     let child = cmd.spawn().context("Could not start NinjaLooter.")?;
     drop(image);
     Ok(child)
-}
-
-/// Standalone launch for callers that do not track the process.
-pub fn launch(root: &Path, control: &Control<'_>) -> Result<()> {
-    let child = spawn(root, control)?;
-    #[cfg(unix)]
-    std::thread::spawn(move || {
-        let mut child = child;
-        let _ = child.wait();
-    });
-    #[cfg(not(unix))]
-    drop(child);
-    Ok(())
 }
