@@ -1,0 +1,12 @@
+---
+other:
+  - |
+    **Using RC20 or earlier? Download this launcher manually and select
+    your existing EQ folder.** Older test launchers still work for now.
+    Once we retire the old file list, you'll need RC21 or newer to
+    download or repair packs. You can still play an installed game.
+features:
+  - |
+    When you switch between Titanium and MA Client on **Play**,
+    **Files & packs** remembers your choices for each client for the
+    rest of the session.
