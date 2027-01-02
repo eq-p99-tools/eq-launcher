@@ -79,6 +79,7 @@ enum ClientSelection {
 
 #[derive(Default)]
 pub struct Session {
+    pub(super) tool_section: eq_install::manifest::v2::ToolSection,
     pub(super) client_section: eq_install::manifest::v2::ClientRow,
     pub visible: bool,
     pub(super) downloads: Downloads,
@@ -101,12 +102,16 @@ pub struct Session {
     utility_check: Option<std::thread::JoinHandle<utilities::Installed>>,
     managed: Option<Job>,
     proxy_child: Option<Child>,
+    ninja_child: Option<Child>,
     game: Option<Child>,
     message: Option<String>,
 }
 
 impl Session {
     pub(super) fn set_downloads(&mut self, downloads: Downloads) {
+        if downloads != self.downloads && (self.utilities.proxy || self.utilities.ninja) {
+            self.check_utilities();
+        }
         self.downloads = downloads;
         if !downloads.ma {
             self.automatic = None;
@@ -203,6 +208,8 @@ impl Session {
                 root: root.to_owned(),
                 downloads: self.downloads,
                 checking_ma: self.checking_ma,
+                tool_section: self.tool_section.clone(),
+                client_section: self.client_section.clone(),
                 ..Default::default()
             };
         }
@@ -320,7 +327,11 @@ impl Session {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
-        for (child, game) in [(&mut self.game, true), (&mut self.proxy_child, false)] {
+        for (child, game) in [
+            (&mut self.game, true),
+            (&mut self.proxy_child, false),
+            (&mut self.ninja_child, false),
+        ] {
             let Some(running) = child else { continue };
             match running.try_wait() {
                 Ok(None) => ctx.request_repaint_after(Duration::from_millis(700)),

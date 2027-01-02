@@ -15,8 +15,13 @@ the list, even inside an unsupported component. Local play remains available.
 
 The first profile supplies the base inventory. It cannot be replaced by
 another profile. Publishing fails if a required component is paused, even
-through a dependency. Keep the proxy and NinjaLooter enabled until the
-launcher supports pausing tools.
+through a dependency.
+
+List the proxy and NinjaLooter IDs in the desired order in one Tools section
+with the actions choice. The section supplies the heading and each item its
+label. Only built-in ID and source pairs can install or launch software.
+Pausing a tool prevents installation and leaves installed copies available
+from the launch menu. Initial downloads still require the signed resource list.
 
 The publisher rejects unknown fields. A future publisher adding a restriction
 must include its feature name in the item's or section's `needs` array.

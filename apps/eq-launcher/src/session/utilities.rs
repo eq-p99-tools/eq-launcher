@@ -6,13 +6,19 @@ use crate::{
 };
 use anyhow::Result;
 use eframe::egui::{self, Ui};
-use eq_install::{Control, ninjalooter, proxy_install};
+use eq_install::{
+    Control,
+    manifest::v2::{Tool, ToolEntry},
+    ninjalooter, proxy_install, resources,
+};
 use std::{path::Path, process::Child, sync::atomic::AtomicBool, time::Duration};
 
 #[derive(Default)]
 pub(super) struct Installed {
     pub(super) proxy: bool,
     pub(super) ninja: bool,
+    proxy_update: bool,
+    ninja_update: bool,
 }
 
 impl Installed {
@@ -26,7 +32,13 @@ impl Installed {
             && (proxy_install::enrolled(game).unwrap_or(false)
                 || matches!(proxy_install::existing(game, &control), Ok(Some(_))));
         let ninja = ninjalooter::supported() && ninjalooter::enrolled(game).unwrap_or(false);
-        Self { proxy, ninja }
+        let update = |tool| resources::tool_update_available(game, tool, &control).unwrap_or(false);
+        Self {
+            proxy,
+            ninja,
+            proxy_update: proxy && update(Tool::Proxy),
+            ninja_update: ninja && update(Tool::NinjaLooter),
+        }
     }
 }
 
@@ -67,7 +79,11 @@ impl Session {
             return;
         };
         if let Ok(Some(child)) = result {
-            self.proxy_child = Some(child);
+            if task.request == Request::LaunchNinja {
+                self.ninja_child = Some(child);
+            } else {
+                self.proxy_child = Some(child);
+            }
             return;
         }
         if task.cancelled() {
@@ -89,46 +105,101 @@ impl Session {
         }
     }
 
+    fn installed(&self, tool: Tool) -> bool {
+        match tool {
+            Tool::Proxy => self.utilities.proxy,
+            Tool::NinjaLooter => self.utilities.ninja,
+        }
+    }
+
+    fn running(&self, tool: Tool) -> bool {
+        match tool {
+            Tool::Proxy => self.proxy_child.is_some(),
+            Tool::NinjaLooter => self.ninja_child.is_some(),
+        }
+    }
+
+    pub(super) fn tool_state(&self, entry: &ToolEntry) -> (&'static str, Option<Request>) {
+        let Some(tool) = entry.tool else {
+            return ("Needs a newer launcher", None);
+        };
+        let (supported, update, install, launch) = match tool {
+            Tool::Proxy => (
+                utility_setup::PROXY_SUPPORTED,
+                self.utilities.proxy_update,
+                self.downloads.proxy.then_some(Request::InstallProxy),
+                Request::LaunchProxy,
+            ),
+            Tool::NinjaLooter => (
+                ninjalooter::supported(),
+                self.utilities.ninja_update,
+                self.downloads.ninjalooter.map(Request::InstallNinja),
+                Request::LaunchNinja,
+            ),
+        };
+        if !supported {
+            return ("Not supported", None);
+        }
+        if self.running(tool) {
+            return ("Running", None);
+        }
+        if let Some(job) = &self.managed {
+            match (tool, job.request) {
+                (Tool::Proxy, Request::InstallProxy)
+                | (Tool::NinjaLooter, Request::InstallNinja(_)) => return ("Installing", None),
+                _ => {}
+            }
+        }
+        if self.utility_check.is_some() {
+            return ("Checking", None);
+        }
+        if self.installed(tool) {
+            let newer = update && install.is_some() && entry.unavailable.is_none();
+            return (
+                if newer {
+                    "Update available"
+                } else {
+                    "Installed"
+                },
+                Some(launch),
+            );
+        }
+        if let Some(reason) = entry.unavailable {
+            return (reason, None);
+        }
+        if install.is_none() {
+            return ("Unavailable", None);
+        }
+        ("Not installed", if self.active() { None } else { install })
+    }
+
     pub(super) fn has_utility_rows(&self) -> bool {
-        self.utilities.proxy
-            || self.utilities.ninja
-            || self.downloads.proxy_listed
-            || self.downloads.ninja_listed
+        !self.tool_section.entries.is_empty()
+            && (self.utilities.proxy
+                || self.utilities.ninja
+                || self.downloads.proxy_listed
+                || self.downloads.ninja_listed
+                || self
+                    .tool_section
+                    .entries
+                    .iter()
+                    .any(|e| e.unavailable.is_some()))
     }
 
     pub(super) fn utilities_ui(&mut self, ui: &mut Ui) {
-        field(ui, "Utilities", |ui| {
-            let checking = self.utility_check.is_some();
-            let proxy = !self.active() && utility_setup::PROXY_SUPPORTED && self.downloads.proxy;
-            if (self.downloads.proxy_listed || self.utilities.proxy)
-                && utility_row(ui, "P99 Login Proxy", self.utilities.proxy, checking, proxy)
-            {
-                self.start_utility(if self.utilities.proxy {
-                    Request::LaunchProxy
-                } else {
-                    Request::InstallProxy
-                });
-            }
-            let bytes = self
-                .downloads
-                .ninjalooter
-                .filter(|_| !self.active() && ninjalooter::supported());
-            if (self.downloads.ninja_listed || self.utilities.ninja)
-                && utility_row(
-                    ui,
-                    "NinjaLooter",
-                    self.utilities.ninja,
-                    checking,
-                    bytes.is_some(),
-                )
-            {
-                if self.utilities.ninja {
-                    self.start_utility(Request::LaunchNinja);
-                } else if let Some(bytes) = bytes {
-                    self.start_utility(Request::InstallNinja(bytes));
+        let mut selected = None;
+        field(ui, &self.tool_section.label, |ui| {
+            for entry in &self.tool_section.entries {
+                let (state, action) = self.tool_state(entry);
+                let installed = entry.tool.is_some_and(|tool| self.installed(tool));
+                if utility_row(ui, &entry.label, installed, state, action.is_some()) {
+                    selected = action;
                 }
             }
         });
+        if let Some(request) = selected {
+            self.start_utility(request)
+        }
     }
 
     fn launch_menu(&mut self, ui: &mut Ui) {
@@ -184,11 +255,25 @@ impl Session {
                         ui.separator();
                     }
                 }
-                if self.utilities.proxy && ui.button("Launch Proxy").clicked() {
+                if self.utilities.proxy
+                    && ui
+                        .add_enabled(
+                            !self.running(Tool::Proxy),
+                            egui::Button::new("Launch Proxy"),
+                        )
+                        .clicked()
+                {
                     self.start_utility(Request::LaunchProxy);
                     ui.close();
                 }
-                if self.utilities.ninja && ui.button("Launch NinjaLooter").clicked() {
+                if self.utilities.ninja
+                    && ui
+                        .add_enabled(
+                            !self.running(Tool::NinjaLooter),
+                            egui::Button::new("Launch NinjaLooter"),
+                        )
+                        .clicked()
+                {
                     self.start_utility(Request::LaunchNinja);
                     ui.close();
                 }
@@ -262,7 +347,7 @@ impl Session {
     }
 }
 
-fn utility_row(ui: &mut Ui, name: &str, installed: bool, checking: bool, available: bool) -> bool {
+fn utility_row(ui: &mut Ui, name: &str, installed: bool, state: &str, available: bool) -> bool {
     ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(
             egui::vec2(152., BUTTON_HEIGHT),
@@ -272,8 +357,9 @@ fn utility_row(ui: &mut Ui, name: &str, installed: bool, checking: bool, availab
                 ui.label(name);
             },
         );
-        if installed {
-            ui.add(
+        let clicked = if installed {
+            ui.add_enabled(
+                available,
                 egui::Button::new(egui::RichText::new("Launch").color(MINT))
                     .fill(ui.visuals().selection.bg_fill)
                     .stroke((1., MINT))
@@ -281,9 +367,6 @@ fn utility_row(ui: &mut Ui, name: &str, installed: bool, checking: bool, availab
             )
             .on_hover_text(format!("Launch {name} separately from EverQuest."))
             .clicked()
-        } else if checking {
-            ui.colored_label(MUTED, "Checking");
-            false
         } else {
             ui.add_enabled(
                 available,
@@ -292,9 +375,71 @@ fn utility_row(ui: &mut Ui, name: &str, installed: bool, checking: bool, availab
             .on_hover_text(format!(
                 "Install {name} in this game folder and add it to the launch menu."
             ))
-            .on_disabled_hover_text(format!("{name} is unavailable for this system."))
+            .on_disabled_hover_text(state)
             .clicked()
-        }
+        };
+        ui.colored_label(MUTED, state);
+        clicked
     })
     .inner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn install_pause_and_update_never_launch_or_replace_a_tool() {
+        let mut s = Session::default();
+        let mut entry = s.tool_section.entries[0].clone();
+        s.downloads.proxy = true;
+        if !utility_setup::PROXY_SUPPORTED {
+            assert_eq!(s.tool_state(&entry), ("Not supported", None));
+            return;
+        }
+        assert_eq!(
+            s.tool_state(&entry),
+            ("Not installed", Some(Request::InstallProxy))
+        );
+        entry.unavailable = Some("Paused");
+        assert_eq!(s.tool_state(&entry), ("Paused", None));
+        entry.unavailable = None;
+        let (job, _tx) = Job::pending();
+        s.managed = Some(job);
+        assert_eq!(s.tool_state(&entry), ("Installing", None));
+        s.finish_utility(Ok(None));
+        assert_eq!(
+            s.tool_state(&entry),
+            ("Installed", Some(Request::LaunchProxy))
+        );
+        s.utilities.proxy_update = true;
+        assert_eq!(
+            s.tool_state(&entry),
+            ("Update available", Some(Request::LaunchProxy))
+        );
+        entry.unavailable = Some("Paused");
+        assert_eq!(
+            s.tool_state(&entry),
+            ("Installed", Some(Request::LaunchProxy))
+        );
+        assert!(s.managed.is_none() && s.proxy_child.is_none() && !s.active());
+    }
+
+    #[test]
+    fn missing_feed_keeps_installed_tools_and_never_offers_an_unknown_source() {
+        let mut s = Session::default();
+        let mut entry = s.tool_section.entries[1].clone();
+        if ninjalooter::supported() {
+            assert_eq!(s.tool_state(&entry), ("Unavailable", None));
+            s.utilities.ninja = true;
+            assert_eq!(
+                s.tool_state(&entry),
+                ("Installed", Some(Request::LaunchNinja))
+            );
+        } else {
+            assert_eq!(s.tool_state(&entry), ("Not supported", None));
+        }
+        entry.tool = None;
+        assert_eq!(s.tool_state(&entry), ("Needs a newer launcher", None));
+    }
 }

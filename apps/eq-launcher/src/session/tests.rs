@@ -735,6 +735,7 @@ fn manual_proxy_launch_never_starts_eq() -> Result<()> {
     assert!(!s.active());
     assert!(s.proxy_child.as_ref().unwrap().stdin.is_some());
     assert!(s.proxy_child.as_mut().unwrap().try_wait()?.is_none());
+    assert_eq!(s.tool_state(&s.tool_section.entries[0]), ("Running", None));
     fs::write(f.proxy.with_extension("stop"), b"")?;
     assert!(s.proxy_child.as_mut().unwrap().wait()?.success());
     s.poll(&egui::Context::default());

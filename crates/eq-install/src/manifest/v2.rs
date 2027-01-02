@@ -241,6 +241,7 @@ pub struct Layout {
     unavailable: BTreeMap<String, Reason>,
     publication_errors: Vec<String>,
     unknown_components: BTreeSet<String>,
+    tools: BTreeMap<String, Tool>,
     conditions: Vec<(String, String, bool)>,
     pub(super) roles: BTreeMap<String, EntryType>,
 }
@@ -681,12 +682,6 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Manifest> {
             continue;
         }
         let item: Program = serde_json::from_value(raw)?;
-        if !item.enabled && matches!(item.kind, ProgramType::Tool) {
-            layout.publication_errors.push(format!(
-                "Tool {} cannot be paused by this launcher",
-                item.id
-            ));
-        }
         if layout.unsupported(&item.id, &item.extensions, &item.when) {
             layout.upgrade(&item.id);
         }
@@ -697,8 +692,14 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Manifest> {
         ) {
             (ProgramType::Client, "titanium", "local") => Some(ClientAction::Titanium),
             (ProgramType::Client, "ma", "ma-client") => Some(ClientAction::Ma),
-            (ProgramType::Tool, "proxy", "resources/proxy")
-            | (ProgramType::Tool, "ninjalooter", "resources/ninjalooter") => None,
+            (ProgramType::Tool, "proxy", "resources/proxy") => {
+                layout.tools.insert(item.id.clone(), Tool::Proxy);
+                None
+            }
+            (ProgramType::Tool, "ninjalooter", "resources/ninjalooter") => {
+                layout.tools.insert(item.id.clone(), Tool::NinjaLooter);
+                None
+            }
             _ => {
                 layout.upgrade(&item.id);
                 matches!(item.kind, ProgramType::Client)
@@ -753,6 +754,21 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Manifest> {
         }
     }
     layout.validate(&profiles)?;
+    let mut tool_rows = layout.rows.iter().filter(|r| r.page == Page::Tools);
+    let tools = tool_rows.next();
+    if tool_rows.next().is_some()
+        || tools.is_some_and(|r| {
+            r.choice != Mode::Actions || r.entries.iter().any(|id| !layout.tools.contains_key(id))
+        })
+        || layout
+            .tools
+            .keys()
+            .any(|id| !tools.is_some_and(|r| r.entries.contains(id)))
+    {
+        layout
+            .publication_errors
+            .push("Tools must occur once in a Tools actions section".into());
+    }
     for c in &d.components {
         if let Some(base) = &c.replaces
             && !layout.unavailable.contains_key(base)
@@ -1013,7 +1029,75 @@ impl ClientRow {
         }
     }
 }
+/// Only these built-in identities can select executable code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    Proxy,
+    NinjaLooter,
+}
+
+#[derive(Clone, Debug)]
+pub struct ToolEntry {
+    pub tool: Option<Tool>,
+    pub label: String,
+    pub unavailable: Option<&'static str>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ToolSection {
+    pub label: String,
+    pub entries: Vec<ToolEntry>,
+}
+
+impl Default for ToolSection {
+    fn default() -> Self {
+        Self {
+            label: "Tools".into(),
+            entries: [
+                (Tool::Proxy, "P99 Login Proxy"),
+                (Tool::NinjaLooter, "NinjaLooter"),
+            ]
+            .into_iter()
+            .map(|(tool, label)| ToolEntry {
+                tool: Some(tool),
+                label: label.into(),
+                unavailable: None,
+            })
+            .collect(),
+        }
+    }
+}
+
 impl Layout {
+    pub fn tools(&self) -> ToolSection {
+        let mut section = ToolSection {
+            label: "Tools".into(),
+            entries: Vec::new(),
+        };
+        if let Some(row) = self.rows.iter().find(|r| {
+            r.page == Page::Tools
+                && r.choice == Mode::Actions
+                && !self.unavailable.contains_key(&r.id)
+        }) {
+            section.label.clone_from(&row.label);
+            for id in &row.entries {
+                let tool = self.tools.get(id).copied();
+                let item = &self.items[id];
+                let unavailable = if tool.is_none() {
+                    Some(Reason::Upgrade.label())
+                } else {
+                    self.unavailable.get(id).map(|r| r.label())
+                };
+                section.entries.push(ToolEntry {
+                    tool,
+                    label: item.label.clone(),
+                    unavailable,
+                });
+            }
+        }
+        section
+    }
+
     /// Without a readable Play row, use the built-in one. It must still not
     /// offer a paused MA Client.
     pub fn clients(&self) -> ClientRow {

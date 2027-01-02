@@ -6,6 +6,7 @@ mod mac;
 use crate::titanium::fetch::Pace;
 use crate::{Control, fingerprint, space, transfers::Settings};
 use anyhow::{Context, Result, ensure};
+pub(crate) use latest::installed_version;
 pub use latest::{check_version, enrolled, managed, update};
 use same_file::Handle;
 #[cfg(not(target_os = "macos"))]

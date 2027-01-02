@@ -320,6 +320,32 @@ fn cached() -> Result<Option<Resources>> {
     Ok(Some(resources))
 }
 
+/// A comparison is possible only for a verified local image and a fresh
+/// signed offer. Self-managed updates without a matching receipt are unknown.
+pub fn tool_update_available(
+    root: &std::path::Path,
+    tool: crate::manifest::v2::Tool,
+    control: &Control<'_>,
+) -> Result<bool> {
+    use crate::manifest::v2::Tool;
+    let Some(list) = cached()? else {
+        return Ok(false);
+    };
+    let (offered, installed) = match tool {
+        Tool::Proxy => (
+            list.proxy()?.0,
+            crate::proxy_install::installed_version(root, control)?,
+        ),
+        Tool::NinjaLooter => (
+            list.ninjalooter()?.0,
+            crate::ninjalooter::installed_version(root, control)?,
+        ),
+    };
+    Ok(semver::Version::parse(offered)?
+        .cmp_precedence(&semver::Version::parse(&installed)?)
+        .is_gt())
+}
+
 /// No network or writes. Missing cache is unknown. Expired, damaged or
 /// untrusted records are errors, never authorization to start a download.
 pub fn availability() -> Result<Option<Availability>> {

@@ -70,7 +70,7 @@ impl Job {
                 Request::InstallNinja(bytes) => {
                     ninjalooter::install(&game_root, bytes, control)?;
                 }
-                Request::LaunchNinja => ninjalooter::launch(&game_root, control)?,
+                Request::LaunchNinja => return ninjalooter::spawn(&game_root, control).map(Some),
             }
             Ok(None)
         };
