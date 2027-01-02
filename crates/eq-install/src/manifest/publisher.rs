@@ -356,7 +356,13 @@ mod tests {
         let mut source = publisher(&mut doc).clone();
         source["page"] = "https://www.redguides.com/community/resources/example.123/".into();
         source["archives"][0]["url"] = "https://www.eqmaps.info/example.zip".into();
-        source["archives"][0]["destination"] = "maps/packs/demo".into();
+        source["archives"][0]["destination"] = "maps/packs/maps".into();
+        doc["components"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|c| c["id"] == "maps")
+            .unwrap()["stock"] = false.into();
         doc["components"]
             .as_array_mut()
             .unwrap()
@@ -369,7 +375,7 @@ mod tests {
             .unwrap()
             .iter_mut()
             .find(|c| c["component"] == "maps")
-            .unwrap()["path"] = "maps/packs/demo/zones.txt".into();
+            .unwrap()["path"] = "maps/packs/maps/zones.txt".into();
         source["archives"][0]["destination"] = "graphics/packs/eq-classic-hd".into();
         doc["components"]
             .as_array_mut()

@@ -30,17 +30,20 @@ fn combine_restore_and_detect() -> Result<()> {
     );
     let replacement = entry("graphics/packs/hd/world.s3d", "hd", Kind::Skin, &hd);
     let composition = |b: &[u8], out: &[u8]| json!({"archive":archive,"base_sha256":sha256(b),"overlays":["lights"],"size":out.len(),"sha256":sha256(out)});
-    let doc = json!({
-        "schema":1,"revision":"demo","generation":"titanium",
+    let mut doc = json!({
+        "schema":2,"revision":"demo","generation":"titanium",
         "profiles":[
             {"id":"native","server":"eqemu","executable":"native","components":["base"],"optional":["hd","lights"]},
             {"id":"legacy","server":"eqemu","executable":"original","components":["base"],"optional":["legacy-hd"]}],
-        "components":[{"id":"base"},{"id":"hd","graphics":true},
-            {"id":"legacy-hd","graphics":true,"requires":["base"],"overrides":["base"]},
-            {"id":"lights","graphics":true,"overlay":true}],
+        "components":[{"id":"base","type":"content"},{"id":"hd","type":"graphics_pack"},
+            {"id":"legacy-hd","type":"graphics_replacement","for":"hd","requires":["base"],"overrides":["base"]},
+            {"id":"lights","type":"texture_addon"}],
         "files":[entry(archive,"base",Kind::Required,&stock),replacement,member],
         "compositions":[composition(&stock,&first),composition(&hd,&second)]
     });
+    for f in doc["files"].as_array_mut().unwrap() {
+        f.as_object_mut().unwrap().remove("kind");
+    }
     let bytes = serde_json::to_vec(&doc)?;
     let dir = tempfile::tempdir()?;
     let target = Root::open(dir.path())?;

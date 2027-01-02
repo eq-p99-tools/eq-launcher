@@ -62,11 +62,26 @@ fn release(args: &[String], now: u64) -> Result<()> {
         let files = eq_install::titanium::p99::Package::scan_entries(Path::new(zip), &pin)?;
         let mut doc: serde_json::Value = serde_json::from_slice(&bytes)?;
         let component = format!("p99-v{}", pin.version);
+        let layer = doc["components"]
+            .as_array_mut()
+            .context("Missing components")?
+            .iter_mut()
+            .find(|c| c["type"] == "server_layer")
+            .context("Missing server layer")?;
+        ensure!(layer["id"] == component, "Unexpected P99 component");
+        layer["ui_files"] = serde_json::json!(
+            files
+                .iter()
+                .filter(|e| e.kind == eq_install::Kind::Skin)
+                .map(|e| &e.path)
+                .collect::<Vec<_>>()
+        );
         let entries = doc["files"].as_array_mut().context("Missing file list")?;
         entries.retain(|e| e["component"] != component);
         entries.extend(
             files
                 .iter()
+                .map(manifest::v2::File::from)
                 .map(serde_json::to_value)
                 .collect::<Result<Vec<_>, _>>()?,
         );
@@ -89,12 +104,10 @@ fn release(args: &[String], now: u64) -> Result<()> {
     let manifest = read(&root, "manifest.json", MAX_ARTIFACT_BYTES)?;
     let raw = read(&root, "catalog.json", MAX_ARTIFACT_BYTES)?;
     let pin = sha256(&raw);
-    let channel = if manifest::Parsed::parse(&manifest)?.section_data().is_some() {
-        "stable-v2"
-    } else {
-        "stable"
-    };
-    let catalog = catalog::parse(&manifest::v2::catalog(&manifest, &raw)?)?;
+    let channel = "stable-v2";
+    let parsed = manifest::Parsed::parse(&manifest)?;
+    parsed.check_publication()?;
+    let catalog = catalog::published(&parsed, &raw)?;
     let revision = manifest::release_revision(&manifest, catalog.available())?;
     let mut names = BTreeSet::from(["catalog.json", "manifest.json"]);
     if verify {

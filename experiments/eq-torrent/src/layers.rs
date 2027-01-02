@@ -113,16 +113,31 @@ impl Verified {
 }
 
 impl Release {
+    pub fn from_signed(data: &eq_install::trust::data::Release) -> Self {
+        Self(data.layers().clone())
+    }
+    /// Offline publication check with an independently supplied catalog pin.
+    pub fn published(manifest: &[u8], bytes: &[u8], pin: &str) -> Result<Self> {
+        Self::verify_pin(bytes, pin)?;
+        let doc = eq_install::manifest::Parsed::parse(manifest)?;
+        Ok(Self(catalog::published(&doc, bytes)?))
+    }
+
     /// Supply a trusted lower-case SHA-256 hex string from outside the
     /// distribution channel. A sidecar beside the catalog does not suffice.
     pub fn authenticate(bytes: &[u8], pin: &str) -> Result<Self> {
+        Self::verify_pin(bytes, pin)?;
+        Ok(Self(catalog::parse(bytes)?))
+    }
+
+    fn verify_pin(bytes: &[u8], pin: &str) -> Result<()> {
         ensure!(bytes.len() <= 16 << 20, "Oversized repair catalog");
         let mut actual = String::with_capacity(64);
         for byte in Sha256::digest(bytes) {
             write!(actual, "{byte:02x}")?;
         }
         ensure!(actual == pin, "Catalog SHA-256 mismatch");
-        Ok(Self(catalog::parse(bytes)?))
+        Ok(())
     }
 
     /// Pass its available entries to [torrent::preview] before approval.

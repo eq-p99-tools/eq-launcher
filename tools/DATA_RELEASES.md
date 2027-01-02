@@ -1,21 +1,20 @@
 # Signed launcher data
 
-## Dual publication
+## One signed file list
 
-Keep stable/v1 and its signed channel stable for released clients. The
-launcher now fetches only stable/v2 with the distinct signed channel
-stable-v2. Its checkpoint and history live under data-releases/stable/v2.
-The old cache and four previous signed v1 snapshots are read-only evidence
-for unchanged installed files. No v1 downloads are used as fallback.
+The launcher accepts schema 2 in `stable/v2/` on signed channel `stable-v2`.
+The index envelope keeps schema 1 and starts at version 10 or higher.
+Only this channel's cache and history can prove an installed pack is unchanged.
+An unsupported schema, type or field disables downloads. Local play remains available.
 
-Stage both directories from the v2 authoring input with the data repo's
-tools/sections.mjs. The index envelope stays at schema 1. The v2 manifest
-and catalog are schema 2. Keep torrent descriptors byte-identical.
-Use data_release on each staged directory separately. It selects the channel
-from the manifest and pins the original catalog bytes before reconstructing
-file kinds for validation. Increment both versions independently, starting
-v2 at 10 or higher. Publish both signed directories together only after
-approval. Verify renewal is deployed before the first v2 publication.
+Use `data_release` to validate the manifest and catalog before signing. It
+checks section membership, stock labels and Titanium pack controls. The catalog
+lists each file's component, path, size and hash. The reader derives its kind
+from the typed component. Existing torrent descriptors can stay byte-identical.
+
+Coordinate the first approved publication with the new renewal workflow and
+retire the previous directory at cutover. Older test builds require a manual
+upgrade for downloads. Obtain separate approval before shipping the launcher.
 
 ## Pause and restore download options
 
@@ -34,7 +33,7 @@ their own checks before planning.
 | NinjaLooter | `resources/index.json` | `ninjalooter.enabled` |
 | NinjaLooter for one system | `resources/index.json` | `ninjalooter.windows.enabled` or `ninjalooter.linux.enabled` |
 | Internet Archive | `resources/index.json` | `archive.enabled` |
-| P99 Files for setup and updates | `stable/v2/manifest.json` | `server_layer.package.enabled` (exported to v1 as `p99.enabled`) |
+| P99 Files for setup and updates | `stable/v2/manifest.json` | `server_layer.package.enabled` |
 
 Each flag is an optional JSON boolean that defaults to true. Retain valid
 fields and checksums when pausing an entry. To restore it, remove the flag
@@ -95,7 +94,7 @@ and the locked Cargo dependencies already available. Compare the public key
 and version floor to the reviewed launcher source before using these commands.
 
 ```sh
-cargo run --locked --offline -p eq-install --example data_release -- verify ../eq-launcher-data/stable/v1 data-2026-12 5d75553e7a697dea26818eab8b9628f1ee9c153b705df662a0adc64ff55187f5 10
+cargo run --locked --offline -p eq-install --example data_release -- verify ../eq-launcher-data/stable/v2 data-2026-12 5d75553e7a697dea26818eab8b9628f1ee9c153b705df662a0adc64ff55187f5 10
 ```
 
 This verifies the signature, validity interval, manifest,
@@ -104,7 +103,7 @@ minimum. Check the reported version against the expected release and replace
 `CATALOG_SHA256` below with the authenticated digest printed above.
 
 ```sh
-cargo run --locked --offline -p eq-torrent --example check_catalog -- --public ../eq-launcher-data/stable/v1 CATALOG_SHA256
+cargo run --locked --offline -p eq-torrent --example check_catalog -- --public ../eq-launcher-data/stable/v2 CATALOG_SHA256
 ```
 
 The second command checks public discovery settings, infohashes and file
@@ -117,7 +116,7 @@ membership. Neither command connects to a tracker or downloads files.
    exactly the listed `<layer-id>.torrent` files. Leave the old index and
    signature behind. The optional `catalog.json.sha256` must match if present.
 2. Edit the relevant component's `publisher` in `manifest.json` for a pack
-   source, or edit the top-level `p99` for the server ZIP. See the
+   source, or edit the server layer's `package` for the server ZIP. See the
    [schema](../fixtures/README.md). Check URL, size, SHA-256 and extraction
    paths. Keep private keys, game content, fixtures and user data out.
 3. When installed bytes or membership change, update the manifest entries and
@@ -137,7 +136,7 @@ Use the digest printed by `prepare`. Have the authorized offline signer sign
 the exact new `index.json`, including the final LF. Save the 64 raw Ed25519
 bytes as `index.sig`. Any change invalidates the corresponding signature
 or hash. Recheck the final tree with both verification commands, using the
-new minimum, key and digest. After approval publish both verified directories (`stable/v1/` and `stable/v2/`) in
+new minimum, key and digest. After approval publish the verified `stable/v2/` directory in
 one commit on the data repository's `main` branch. Preserve all bytes across
 checkouts. Ordinary data updates require no launcher build.
 
@@ -163,7 +162,7 @@ of dependencies. Keep the stock assets and the archive layer separate.
 
 ## Renewal and rotation
 
-Read `expires_at` in each verified index (`stable/v1/index.json` and `stable/v2/index.json`) as UTC Unix seconds.
+Read `expires_at` in the verified `stable/v2/index.json` as UTC Unix seconds.
 Aim to publish a higher signed index a week before each expiry. Expired
 caches and bundled snapshots cannot extend that deadline. Reusing an index
 version requires byte-identical signed content.

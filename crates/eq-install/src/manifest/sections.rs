@@ -230,7 +230,7 @@ fn section_positions_survive_hidden_rows() -> Result<()> {
 }
 
 #[test]
-fn v1_assigns_roles_independently_of_the_display_row() -> Result<()> {
+fn inventory_assigns_roles_independently_of_the_display_row() -> Result<()> {
     let doc = Parsed::parse(include_bytes!("../../../../fixtures/sections.json"))?;
     let options = doc.choices("zone-and-pack-audit")?;
     for (id, role, section) in [
@@ -261,4 +261,62 @@ fn v1_assigns_roles_independently_of_the_display_row() -> Result<()> {
         .unwrap();
     assert_eq!(pack.native_pack(), Some("eq-classic-hd"));
     Ok(())
+}
+
+pub(super) fn choices_for(doc: &Manifest, profile: &str) -> Result<Vec<Choice>> {
+    let mut kinds = BTreeMap::new();
+    for file in &doc.files {
+        let kind = kinds.entry(&file.component).or_insert(&file.kind);
+        if *kind != &file.kind {
+            *kind = &Kind::Required;
+        }
+    }
+    let index: BTreeMap<_, _> = doc.components.iter().map(|c| (&c.id, c)).collect();
+    Ok(doc
+        .profile(profile)?
+        .optional
+        .iter()
+        .map(|id| {
+            let component = index[id];
+            let kind = kinds.get(id).copied().unwrap_or(&Kind::Required);
+            let cursor = doc.cursors.contains(id);
+            let layout = &doc.layout;
+            let t = layout.roles[id].clone();
+            let section = match &t {
+                EntryType::Cursor => SectionId::Cursor,
+                EntryType::MapPack => SectionId::Maps,
+                EntryType::UiSkin => SectionId::Skins,
+                EntryType::GraphicsPack { .. } => SectionId::Graphics,
+                EntryType::TextureAddon => SectionId::Overlays,
+                _ => SectionId::Content,
+            };
+            let entry_type = t;
+            Choice {
+                entry_type,
+                section,
+                id: id.clone(),
+                label: component.name().to_owned(),
+                order: component.order,
+                default: component.default,
+                publisher: component.publisher.clone().or_else(|| {
+                    let pack = super::native_id(&doc.layout, id)?;
+                    let pack = doc.components.iter().find(|c| c.id == pack)?;
+                    (component.graphics && pack.graphics)
+                        .then(|| pack.publisher.clone())
+                        .flatten()
+                }),
+                graphics: component.graphics,
+                overlay: component.overlay,
+                cursor,
+                requires: component
+                    .requires
+                    .iter()
+                    .map(|dep| index[dep])
+                    .filter(|dep| dep.map_for.is_none())
+                    .map(|dep| dep.name().to_owned())
+                    .collect(),
+                kind: kind.clone(),
+            }
+        })
+        .collect())
 }

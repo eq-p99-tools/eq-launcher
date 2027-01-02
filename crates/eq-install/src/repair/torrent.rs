@@ -716,7 +716,7 @@ pub fn preview_combined(
     let signed_paths = match options.signed {
         Some(release) if options.include_damaged => {
             release.recheck(control)?;
-            let mut paths = signed_replacements(release.catalog(), sources.torrents)?;
+            let mut paths = signed_replacements(release.layers(), sources.torrents)?;
             if sources
                 .publisher
                 .iter()
@@ -928,9 +928,12 @@ fn overlay_edits_require_the_exact_signed_entry_and_explicit_approval() -> Resul
     Ok(())
 }
 
-pub(super) fn signed_replacements(signed: &[u8], available: &[Entry]) -> Result<HashSet<String>> {
+pub(super) fn signed_replacements(
+    signed: &catalog::Catalog,
+    available: &[Entry],
+) -> Result<HashSet<String>> {
     ensure!(
-        catalog::parse(signed)?.available() == available,
+        signed.available() == available,
         "Repair inventory differs from the signed catalog"
     );
     let mut paths = HashSet::new();

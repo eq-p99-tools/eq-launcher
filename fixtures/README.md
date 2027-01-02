@@ -2,7 +2,7 @@
 
 These fixtures are synthetic. Keep game content, ISO images, private
 inventories and settings outside this repository. Live metadata belongs in
-the separate [stable manifest](https://github.com/eq-p99-tools/eq-launcher-data/blob/main/stable/v1/manifest.json).
+the separate [stable manifest](https://github.com/eq-p99-tools/eq-launcher-data/blob/main/stable/v2/manifest.json).
 See [data releases](../tools/DATA_RELEASES.md) for signing, verification
 and the optional offline snapshot. Local inventories cannot authorize
 publisher downloads, server ZIPs or public sharing.
@@ -83,7 +83,7 @@ zones included by a profile or dependency. Only map-only components without
 dependencies can use `map_for`. The target must contain required content
 and cannot be a graphics pack. Leave independent third-party packs separate.
 
-Use `kind` of `map` for zone files. Keep conventional maps directly under
+Use `type` of `map_pack` for zone files. Keep conventional maps directly under
 `maps/`. To distribute overlapping packs for a compatible native client,
 give each pack a stable subdirectory and keep the normal zone filenames.
 
@@ -116,12 +116,12 @@ controls which packs to load and their order.
 
 ## Graphics packs
 
-Mark a component with `"graphics": true` to display it under **Graphics
+Mark a component with `"type": "graphics_pack"` to display it under **Graphics
 packs**. The MA Client allows multiple packs. The Titanium Client allows
 one pack or none. Clear the selected checkbox to choose stock textures.
 The examples are synthetic byte strings for verification only.
 
-For the MA Client, use kind `skin` and put each BMP, DDS, PNG or S3D under
+For the MA Client, put each BMP, DDS, PNG or S3D under
 `graphics/packs/<component-id>/`. Preserve the original relative path,
 including the archive name when addressing a texture inside an archive.
 For example, `graphics/packs/bright/forest.s3d/tree.bmp` refers to a texture
@@ -134,7 +134,7 @@ pack file just once in the named folder. The launcher derives a Titanium
 replacement when a declared stock component owns the same root path.
 Project 1999 takes precedence over those replacements when selected.
 
-For the synthetic loose texture examples, use kind `required` at the existing asset path
+For the synthetic loose texture examples, use `graphics_replacement` at the existing asset path
 and explicitly require and override its base component. In `classic-original`,
 `legacy-eq-classic-hd` and `legacy-highres-4x-hd` each override
 `stock-texture` at `demo.dds`. The selected pack determines the expected
@@ -152,14 +152,21 @@ run the first example with `fixtures/graphics-demo.json` and stop after the
 `foreach` loop. Create an empty target folder and copy only `example.dds`
 from the donor to start at stock.
 
-## Schema 1
+## Schema 2
+
+See [sections.json](sections.json) for the complete example. Each component
+declares one type. Each section lists IDs in display order. Rules in `when`
+apply in order for the client (`none`, `titanium`, `ma`), profile and map
+protection state. Use `enabled: false` to pause an item. Map and graphics
+packs belong in separate rows. Each row must resolve to `one` with a stock
+label on Titanium. A client choice always uses a built-in program source.
 
 Each document covers one installation generation. The revision is an inventory
 identifier. Profile IDs, component IDs and revision use ASCII letters, digits,
 hyphens, underscores and periods. IDs are case sensitive. Unknown fields or
 schema versions fail validation.
 
-- `generation` identifies the file family. Schema 1 recognizes `titanium`
+- `generation` identifies the file family. Schema 2 recognizes `titanium`
   with `p99` or `eqemu`, `takp` with `quarm` or `takp`, and `rof2` with
   `eqemu`. These labels indicate asset compatibility for selection.
   Actual client and server support must be checked separately.
@@ -180,7 +187,7 @@ schema versions fail validation.
   Separate pack directories can contain the same zone filename. Only use
   such a layout with a client that understands those directories.
 - Each file specifies `path`, byte `size`, lowercase hexadecimal `sha256`,
-  owning `component` and `kind` (`required`, `map` or `skin`). Overrides
+  and owning `component`. Its type determines file kind. Overrides
   must preserve the original path spelling and kind. Paths use printable
   ASCII, forward slashes, and portable file names without short-name aliases,
   devices, traversal, trailing spaces or trailing periods. The reserved
@@ -210,10 +217,10 @@ Schema validation permits compatible inventories for inspection. It cannot
 establish server acceptance. See [MA Client releases](../tools/MA_CLIENT_RELEASES.md)
 for the current platform and download options.
 
-## P99 package in schema 1
+## P99 package in schema 2
 
-Edit the top-level `p99` object in the signed release manifest. Supply a
-numeric `version` of at least 62, `size` in bytes from 1 through 64 MiB,
+Use a `server_layer` component with `server` set to `p99` and a numeric
+`version` of at least 62. Its optional `package` supplies `size` in bytes from 1 through 64 MiB,
 lowercase hexadecimal `sha256` and the direct public HTTPS `url` of the ZIP.
 The version comes from the signed entry and may be absent from the URL.
 Without this object the signed file list offers no P99 package.
@@ -225,7 +232,7 @@ and have no ZIP replacement. Setup moves them into `Titanium.stock/`.
 The inventory records the backups so scans leave those files disabled.
 Changing that set on an existing managed installation requires fresh setup.
 
-## Publisher references in schema 1
+## Publisher references in schema 2
 
 Edit a component's optional `publisher` directly in `manifest.json`. Set
 `page` to the landing page. Omit both `archives` and `files` for browser-only

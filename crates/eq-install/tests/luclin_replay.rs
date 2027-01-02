@@ -43,11 +43,11 @@ fn fixture(donor: &Path) -> Result<Vec<u8>> {
         });
     }
     Ok(serde_json::to_vec(&json!({
-        "schema":1,"generation":"titanium","revision":"synthetic",
+        "schema":2,"generation":"titanium","revision":"synthetic",
         "profiles":[{"id":"base","server":"eqemu","executable":"native",
             "components":["classic"],"optional":["luclin","maps"]}],
-        "components":[{"id":"classic"},{"id":"shared"},{"id":"luclin","requires":["shared"]},{"id":"maps"}],
-        "files":files
+        "components":[{"id":"classic","type":"content"},{"id":"shared","type":"content"},{"id":"luclin","type":"content","requires":["shared"]},{"id":"maps","type":"map_pack","stock":true}],
+        "files":files.iter().map(manifest::v2::File::from).collect::<Vec<_>>()
     }))?)
 }
 

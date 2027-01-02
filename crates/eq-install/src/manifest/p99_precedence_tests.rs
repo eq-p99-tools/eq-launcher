@@ -10,7 +10,7 @@ fn preset() -> Value {
     doc["components"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"id":"p99-v73","graphics":false}));
+        .push(json!({"id":"p99-v73","type":"server_layer","server":"p99","version":73}));
     let mut patch = doc["files"][0].clone();
     patch["component"] = json!("p99-v73");
     patch["sha256"] = json!("a".repeat(64));
@@ -87,7 +87,7 @@ fn non_graphics_layers_cannot_displace_the_patch() -> Result<()> {
     doc["components"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"id":"addon","requires":["base","p99-v73"],"overrides":["base","p99-v73"]}));
+        .push(json!({"id":"addon","type":"content","requires":["base","p99-v73"],"overrides":["base","p99-v73"]}));
     doc["profiles"][1]["optional"] = json!(["addon"]);
     let mut extra = doc["files"][0].clone();
     extra["component"] = json!("addon");
@@ -115,9 +115,9 @@ fn non_graphics_layers_cannot_displace_the_patch() -> Result<()> {
 fn ambiguous_or_unsafe_contributors_are_rejected() -> Result<()> {
     for (pointer, value) in [
         ("/files/6/path", json!("EXAMPLE.dds")),
-        ("/files/6/kind", json!("skin")),
+        ("/files/6/component", json!("missing")),
         ("/files/6/sha256", json!("bad")),
-        ("/components/5/graphics", json!(true)),
+        ("/components/5/type", json!("graphics_pack")),
         ("/components/3/overrides", json!([])),
     ] {
         let mut doc = preset();
@@ -139,7 +139,7 @@ fn ambiguous_or_unsafe_contributors_are_rejected() -> Result<()> {
     doc["components"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"id":"p99-v74"}));
+        .push(json!({"id":"p99-v74","type":"server_layer","server":"p99","version":74}));
     doc["profiles"][1]["components"] = json!(["p99-v73", "p99-v74", "base"]);
     assert!(resolve(&to_vec(&doc)?, "legacy", &[]).is_err());
     assert!(texture_changes(&to_vec(&doc)?, "legacy", &[]).is_err());

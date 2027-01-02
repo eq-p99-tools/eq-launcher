@@ -42,7 +42,7 @@ impl Layers {
         let mut result = Self {
             pack: extras
                 .first()
-                .and_then(|s| manifest::v1::native_id(s))
+                .and_then(|s| s.strip_prefix("legacy-"))
                 .map(str::to_owned),
             overlays: selected,
             builds: BTreeMap::new(),
@@ -210,7 +210,7 @@ impl Build {
             );
             Ok(data)
         };
-        let base = if manifest::v1::native_id(&self.base.component).is_some() {
+        let base = if self.base.component.starts_with("legacy-") {
             Entry {
                 path: format!(
                     "graphics/packs/{}/{}",

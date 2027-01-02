@@ -453,7 +453,7 @@ fn preview_detected(
             let id = change.desired.graphics_pack_id();
             ensure!(
                 overlay::generated(&change.desired)
-                    || (change.desired.component == manifest::v1::legacy_id(id)
+                    || (change.desired.component == format!("legacy-{id}")
                         && selected_pack.get_or_insert_with(|| id.to_owned()) == id),
                 "Conflicting graphics replacements"
             );

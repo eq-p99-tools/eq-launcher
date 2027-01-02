@@ -164,7 +164,7 @@ impl Preference for Record {
         let doc: Index<Pins> = serde_json::from_str(&self.index)?;
         ensure!(
             self.checkpoint.purpose == Purpose::Data
-                && matches!(self.checkpoint.channel.as_str(), CHANNEL | "stable")
+                && self.checkpoint.channel == CHANNEL
                 && doc.channel == self.checkpoint.channel
                 && self.checkpoint.version > 0
                 && doc.version == self.checkpoint.version
@@ -180,7 +180,7 @@ pub struct Release {
     record: Arc<Record>,
     revision: String,
     catalog_pin: String,
-    checked_catalog: Arc<Vec<u8>>,
+    checked_catalog: Arc<catalog::Catalog>,
     source: Source,
     warning: Option<String>,
 }
@@ -200,6 +200,9 @@ impl Release {
         self.record.manifest.as_bytes()
     }
     pub fn catalog(&self) -> &[u8] {
+        self.record.catalog.as_bytes()
+    }
+    pub fn layers(&self) -> &catalog::Catalog {
         &self.checked_catalog
     }
     pub fn catalog_sha256(&self) -> &str {
@@ -238,27 +241,9 @@ impl Release {
 
 impl Repository<'_> {
     fn previous_packs(&self, current: &Release) -> Result<Vec<crate::Entry>> {
-        let mut seen = HashSet::from([super::sha256(current.record.catalog.as_bytes())]);
+        let mut seen = HashSet::from([current.catalog_sha256().to_owned()]);
         let mut packs = Vec::new();
         let mut invalid = None;
-        if self.channel == CHANNEL {
-            // Independent signing sequences. Old snapshots prove installed bytes
-            // only and cannot be returned by refresh or cached.
-            let legacy = Repository {
-                directory: self.directory.with_file_name("v1"),
-                channel: "stable",
-                minimum: 10,
-                keys: self.keys,
-                bootstrap: None,
-                now: self.now,
-                source: self.source.clone(),
-            };
-            for slot in std::iter::once("stable.json").chain(HISTORY) {
-                if let Ok(files) = legacy.read_history(slot, u64::MAX, &mut seen) {
-                    packs.extend(files);
-                }
-            }
-        }
         for slot in HISTORY {
             match self.read_history(slot, current.version(), &mut seen) {
                 Ok(files) => packs.extend(files),
@@ -301,10 +286,10 @@ impl Repository<'_> {
             old.manifest.as_bytes(),
             old.catalog.as_bytes(),
         )?;
-        let parsed = catalog::parse(&manifest::v2::catalog(
-            verified.manifest(),
+        let parsed = catalog::published(
+            &manifest::Parsed::parse(verified.manifest())?,
             verified.catalog(),
-        )?)?;
+        )?;
         seen.insert(verified.catalog_sha256().to_owned());
         Ok(parsed
             .available()
@@ -379,18 +364,11 @@ impl Repository<'_> {
         )?;
         ensure!(verified.version() >= self.minimum, "Withdrawn data release");
         active(control)?;
-        if self.channel == CHANNEL {
-            ensure!(
-                manifest::Parsed::parse(verified.manifest())?
-                    .section_data()
-                    .is_some(),
-                "Expected a v2 manifest"
-            );
-        }
-        let checked_catalog = manifest::v2::catalog(verified.manifest(), verified.catalog())?;
-        let layers = catalog::parse(&checked_catalog)?;
-        let revision = manifest::release_revision(verified.manifest(), layers.available())?;
-        let catalog_pin = super::sha256(&checked_catalog);
+        let manifest = manifest::Parsed::parse(verified.manifest())?;
+        let checked_catalog = catalog::published(&manifest, verified.catalog())?;
+        let revision =
+            manifest::release_revision(verified.manifest(), checked_catalog.available())?;
+        let catalog_pin = verified.catalog_sha256().to_owned();
         active(control)?;
         Ok(Release {
             revision,
@@ -442,6 +420,9 @@ impl Repository<'_> {
         match settings().and_then(|settings| self.update(settings, control)) {
             Ok(release) => Ok(release),
             Err(error) => {
+                if error.is::<manifest::v2::Unsupported>() {
+                    anyhow::bail!(manifest::v2::Unsupported);
+                }
                 active(control)?;
                 if let Some(source) = &self.bootstrap
                     && !self.path().try_exists()?

@@ -211,7 +211,7 @@ fn register(names: &mut BTreeMap<String, Option<String>>, path: &str) -> Result<
     Ok(())
 }
 
-fn kind(path: &str) -> Kind {
+pub(crate) fn kind(path: &str) -> Kind {
     match path
         .split_once('/')
         .map(|(dir, _)| dir.to_ascii_lowercase())

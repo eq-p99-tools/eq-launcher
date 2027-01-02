@@ -1,5 +1,5 @@
 //! Resolve a profile and optional components into a validated file list.
-//! Schema 1 is documented alongside the synthetic inventory in fixtures/.
+//! The signed manifest and catalog use schema 2.
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{Entry, Kind, Selection, trust::valid_pin};
@@ -7,10 +7,9 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 
 pub mod sections;
-pub(crate) mod v1;
+
 pub mod v2;
-use v1::choices_for;
-pub(crate) use v1::p99_version;
+use sections::choices_for;
 mod cursors;
 pub use cursors::{cursor_sources, is_cursor};
 pub mod detect;
@@ -27,23 +26,15 @@ pub use p99::{P99Release, p99_release};
 pub(crate) use publisher::validate_publisher_url;
 pub use publisher::{Archive, Publisher};
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Manifest {
-    #[serde(skip)]
-    layout: Option<v2::Layout>,
-    schema: u32,
+    layout: v2::Layout,
     revision: String,
     generation: String,
     profiles: Vec<Profile>,
     components: Vec<Component>,
-    #[serde(default)]
     p99: Option<P99Release>,
-    #[serde(default)]
     compositions: Vec<Composition>,
     files: Vec<Entry>,
-    /// Derived from inventory paths. A manifest cannot declare this directly.
-    #[serde(skip)]
     cursors: BTreeSet<String>,
 }
 
@@ -60,25 +51,29 @@ struct Profile {
 }
 
 impl Profile {
-    fn selected_server<'a>(&'a self, extras: &'a [String]) -> Option<&'a str> {
-        self.p99_component()
-            .or_else(|| extras.iter().map(String::as_str).find(|id| p99_version(id)))
-    }
-
-    fn p99_component(&self) -> Option<&str> {
-        if self.server != "p99" {
-            return None;
-        }
-        self.components
-            .iter()
-            .map(String::as_str)
-            .find(|id| p99_version(id))
+    fn single_graphics(&self) -> bool {
+        self.executable == "original"
     }
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Component {
+    #[serde(rename = "type")]
+    role: v2::Role,
+    #[serde(default)]
+    when: Vec<v2::Rule>,
+    #[serde(default = "v2::enabled")]
+    enabled: bool,
+    #[serde(default)]
+    stock: bool,
+    #[serde(rename = "for")]
+    replaces: Option<String>,
+    package: Option<v2::Package>,
+    server: Option<String>,
+    version: Option<u32>,
+    #[serde(default)]
+    ui_files: BTreeSet<String>,
     id: String,
     label: Option<String>,
     publisher: Option<Publisher>,
@@ -87,9 +82,9 @@ struct Component {
     default: bool,
     /// A map-only leaf applies when the zone component was independently selected.
     map_for: Option<String>,
-    #[serde(default)]
+    #[serde(skip)]
     graphics: bool,
-    #[serde(default)]
+    #[serde(skip)]
     overlay: bool,
     #[serde(default)]
     requires: Vec<String>,
@@ -139,6 +134,10 @@ pub struct Choice {
 pub struct Parsed(Manifest);
 
 impl Parsed {
+    pub(crate) fn into_files(self) -> Vec<Entry> {
+        self.0.files
+    }
+
     pub fn parse(json: &[u8]) -> Result<Self> {
         Manifest::parse(json).map(Self)
     }
@@ -231,19 +230,16 @@ pub(crate) fn graphics_profile(json: &[u8], server: Option<&str>) -> Result<Stri
     let doc = Manifest::parse(json)?;
     let mut profiles = doc.profiles.into_iter().filter(|p| {
         p.single_graphics()
-            && (if let Some(layout) = &doc.layout {
-                p.components
-                    .iter()
-                    .find(|id| {
-                        matches!(
-                            layout.roles.get(*id),
-                            Some(sections::EntryType::ServerLayer)
-                        )
-                    })
-                    .map(String::as_str)
-            } else {
-                p.p99_component()
-            }) == server
+            && p.components
+                .iter()
+                .find(|id| {
+                    matches!(
+                        doc.layout.roles.get(*id),
+                        Some(sections::EntryType::ServerLayer)
+                    )
+                })
+                .map(String::as_str)
+                == server
             && doc
                 .components
                 .iter()
@@ -259,7 +255,9 @@ pub(crate) fn graphics_profile(json: &[u8], server: Option<&str>) -> Result<Stri
 /// Legacy overrides and their native counterparts share a pack directory.
 impl Entry {
     pub fn graphics_pack_id(&self) -> &str {
-        v1::native_id(&self.component).unwrap_or(&self.component)
+        self.component
+            .strip_prefix("legacy-")
+            .unwrap_or(&self.component)
     }
 }
 
@@ -306,7 +304,7 @@ pub fn texture_changes(
     let mut pack_ids = BTreeSet::new();
     for id in &preset.optional {
         if graphics.contains_key(id) {
-            let pack = native_id(doc.layout.as_ref(), id).unwrap_or(id);
+            let pack = native_id(&doc.layout, id).unwrap_or(id);
             crate::packs::validate_pack_id(pack)?;
             ensure!(
                 pack_ids.insert(pack.to_ascii_lowercase()),
@@ -324,15 +322,14 @@ pub fn texture_changes(
     }
     let mut desired: BTreeMap<_, _> = selected.files.iter().map(|f| (&f.path, f)).collect();
     let mut changes = Vec::new();
-    let server = if let Some(l) = &doc.layout {
+    let server = {
         preset
             .components
             .iter()
+            .filter(|_| preset.server == "p99")
             .chain(extras)
-            .find(|id| matches!(l.roles.get(*id), Some(sections::EntryType::ServerLayer)))
+            .find(|id| doc.server_layer(id))
             .map(String::as_str)
-    } else {
-        preset.selected_server(extras)
     };
     for original in stock.files {
         // Switching and reverting both leave authoritative server files alone,
@@ -418,15 +415,14 @@ fn resolve_for(manifest: &Manifest, profile: &str, extras: &[String]) -> Result<
             <= 1,
         "Choose one cursor at a time"
     );
-    let server = if let Some(l) = &manifest.layout {
+    let server = {
         preset
             .components
             .iter()
+            .filter(|_| preset.server == "p99")
             .chain(extras)
-            .find(|id| matches!(l.roles.get(*id), Some(sections::EntryType::ServerLayer)))
+            .find(|id| manifest.server_layer(id))
             .map(String::as_str)
-    } else {
-        preset.selected_server(extras)
     };
     if let Some(id) = server {
         ensure!(
@@ -573,20 +569,17 @@ fn resolve_for(manifest: &Manifest, profile: &str, extras: &[String]) -> Result<
     Ok(selection)
 }
 
-fn native_id<'a>(layout: Option<&'a v2::Layout>, id: &'a str) -> Option<&'a str> {
-    match layout {
-        None => v1::native_id(id),
-        Some(l) => match l.roles.get(id)? {
-            sections::EntryType::GraphicsPack { native_pack } => native_pack.as_deref(),
-            _ => None,
-        },
+fn native_id<'a>(layout: &'a v2::Layout, id: &str) -> Option<&'a str> {
+    match layout.roles.get(id)? {
+        sections::EntryType::GraphicsPack { native_pack } => native_pack.as_deref(),
+        _ => None,
     }
 }
 
 // A pair of declared graphics components shares a single set of bytes.
 // Never strip an arbitrary prefix or invent an original from local files.
 fn project_archives(
-    layout: Option<&v2::Layout>,
+    layout: &v2::Layout,
     components: &[Component],
     files: &mut Vec<Entry>,
 ) -> Result<()> {
@@ -694,21 +687,16 @@ fn valid_id(id: &str) -> bool {
 
 impl Manifest {
     fn server_layer(&self, id: &str) -> bool {
-        self.layout.as_ref().map_or_else(
-            || p99_version(id),
-            |layout| matches!(layout.roles.get(id), Some(sections::EntryType::ServerLayer)),
+        matches!(
+            self.layout.roles.get(id),
+            Some(sections::EntryType::ServerLayer)
         )
     }
     fn replacement(&self, id: &str) -> Option<String> {
-        match &self.layout {
-            None => Some(v1::legacy_id(id)),
-            Some(layout) => layout.roles.iter().find_map(|(key, role)| match role {
-                sections::EntryType::GraphicsPack {
-                    native_pack: Some(base),
-                } if base == id => Some(key.clone()),
-                _ => None,
-            }),
-        }
+        self.components
+            .iter()
+            .find(|c| c.replaces.as_deref() == Some(id))
+            .map(|c| c.id.clone())
     }
 
     fn profile(&self, id: &str) -> Result<&Profile> {
@@ -719,12 +707,7 @@ impl Manifest {
     }
 
     fn parse(json: &[u8]) -> Result<Self> {
-        let mut doc: Self = v2::parse(json).context("invalid manifest JSON")?;
-        ensure!(
-            doc.schema == 1,
-            "unsupported manifest schema {}",
-            doc.schema
-        );
+        let mut doc = v2::parse(json)?;
         ensure!(valid_id(&doc.revision), "invalid revision");
         ensure!(
             matches!(doc.generation.as_str(), "titanium" | "takp" | "rof2"),
@@ -789,7 +772,7 @@ impl Manifest {
         }
         // A signed pack folder can also supply Titanium replacements, but
         // only for exact root destinations with a declared stock owner.
-        project_archives(doc.layout.as_ref(), &doc.components, &mut doc.files)?;
+        project_archives(&doc.layout, &doc.components, &mut doc.files)?;
         doc.validate_files(&ids)?;
         doc.cursors = cursors::validate(&doc)?;
         doc.validate_map_layers()?;
@@ -1030,8 +1013,14 @@ mod tests {
     fn parsed_catalog_preserves_profile_validation_and_release_visibility() -> Result<()> {
         let mut doc = demo();
         for enabled in [false, true] {
-            doc["p99"] = json!({
-                "enabled": enabled, "version": 62, "size": 123, "sha256": "a".repeat(64),
+            let layer = json!({"id":"p99-v62","type":"server_layer","server":"p99","version":62});
+            doc["components"].as_array_mut().unwrap().push(layer);
+            doc["components"]
+                .as_array_mut()
+                .unwrap()
+                .last_mut()
+                .unwrap()["package"] = json!({
+                "enabled": enabled, "size": 123, "sha256": "a".repeat(64),
                 "url": "https://www.project1999.com/files/P99FilesV62.zip", "disable": []
             });
             let bytes = serde_json::to_vec(&doc)?;
@@ -1043,6 +1032,7 @@ mod tests {
             );
             assert!(parsed.resolve("classic", &["unknown".into()]).is_err());
             assert_eq!(parsed.into_p99_release(), p99_release(&bytes)?);
+            doc["components"].as_array_mut().unwrap().pop();
         }
         Ok(())
     }
@@ -1121,8 +1111,11 @@ mod tests {
     #[test]
     fn overlapping_pack_layers_are_native_only() {
         let mut doc = demo();
-        doc["files"][4]["path"] = json!("maps/packs/atlas/demo_4.txt");
-        doc["files"][5]["path"] = json!("maps/packs/landmarks/demo_4.txt");
+        for idx in [4, 5] {
+            doc["components"][idx]["stock"] = false.into();
+        }
+        doc["files"][4]["path"] = json!("maps/packs/maps/demo_4.txt");
+        doc["files"][5]["path"] = json!("maps/packs/maps-labels/demo_4.txt");
         let selected = check(&doc, &["maps", "maps-labels"]).unwrap();
         assert_eq!(
             crate::packs::inventory(&selected)
@@ -1154,7 +1147,7 @@ mod tests {
             .iter_mut()
             .find(|c| c["id"] == id)
             .unwrap();
-        c["graphics"] = json!(true);
+        c["type"] = json!("graphics_pack");
         assert!(check(&doc, &[id]).is_ok());
         let entry = doc["files"]
             .as_array_mut()
@@ -1325,7 +1318,7 @@ mod tests {
             doc["components"]
                 .as_array_mut()
                 .unwrap()
-                .push(json!({"id":id,"requires":["maps"],"overrides":["maps"]}));
+                .push(json!({"id":id,"type":"map_pack","stock":true,"requires":["maps"],"overrides":["maps"]}));
             doc["profiles"][0]["optional"]
                 .as_array_mut()
                 .unwrap()
@@ -1370,7 +1363,7 @@ mod tests {
     #[test]
     fn reject_invalid_metadata_even_in_deselected_layers() {
         for (pointer, value) in [
-            ("/schema", json!(2)),
+            ("/schema", json!(1)),
             ("/revision", json!("")),
             ("/components/0/id", json!("maps")),
             ("/components/1/requires", json!(["classic"])),
@@ -1394,4 +1387,11 @@ mod tests {
         doc["unknown"] = json!(1);
         assert!(check(&doc, &[]).is_err());
     }
+}
+
+// Installed receipts use canonical server IDs.
+pub(crate) fn p99_version(id: &str) -> bool {
+    id.strip_prefix("p99-v").is_some_and(|n| {
+        !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()) && n.parse::<u32>().is_ok()
+    })
 }

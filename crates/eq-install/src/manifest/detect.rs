@@ -287,7 +287,12 @@ pub(crate) fn installed_server(
     for id in doc
         .profiles
         .iter()
-        .filter_map(super::Profile::p99_component)
+        .filter_map(|p| {
+            p.components
+                .iter()
+                .find(|id| doc.server_layer(id))
+                .map(String::as_str)
+        })
         .collect::<BTreeSet<_>>()
     {
         let files: Vec<_> = doc
@@ -375,7 +380,10 @@ fn managed_base(doc: &Manifest, selected: &Selection, id: &str) -> Result<BTreeM
         .filter(|e| {
             e.kind == Kind::Required
                 && !super::p99_version(&e.component)
-                && super::native_id(doc.layout.as_ref(), &e.component).is_none()
+                && matches!(
+                    doc.layout.roles.get(&e.component),
+                    Some(super::sections::EntryType::Content)
+                )
                 && !e.path.contains('/')
                 && e.path.ends_with(".s3d")
         })
@@ -580,14 +588,8 @@ mod tests {
     use serde_json::json;
     use std::{fs, sync::atomic::AtomicBool};
 
-    fn file(id: &str, path: &str, kind: Kind, bytes: &[u8]) -> Entry {
-        Entry {
-            path: path.into(),
-            component: id.into(),
-            kind,
-            size: bytes.len() as u64,
-            sha256: sha256(bytes),
-        }
+    fn file(id: &str, path: &str, _kind: Kind, bytes: &[u8]) -> serde_json::Value {
+        json!({"component":id,"path":path,"size":bytes.len(),"sha256":sha256(bytes)})
     }
 
     #[test]
@@ -601,7 +603,7 @@ mod tests {
         doc["components"]
             .as_array_mut()
             .unwrap()
-            .push(json!({"id":"p99-v91"}));
+            .push(json!({"id":"p99-v91","type":"server_layer","server":"p99","version":91}));
         doc["profiles"][0]["optional"]
             .as_array_mut()
             .unwrap()
@@ -678,7 +680,7 @@ mod tests {
             ));
         }
         Ok(serde_json::to_vec(&json!({
-            "schema":1, "revision":"test", "generation":"titanium",
+            "schema":2, "revision":"test", "generation":"titanium",
             "profiles":[
                 {"id":"primary", "server":"eqemu", "executable":"native", "components":["classic","base"],
                  "optional":["kunark","luclin","atlas","other","originals","hd","sharp","ui","extra"]},
@@ -686,11 +688,11 @@ mod tests {
                  "components":["classic","kunark"], "optional":["legacy-hd","legacy-sharp"]}
             ],
             "components":[
-                {"id":"classic"},{"id":"kunark"},{"id":"luclin"},{"id":"ui","requires":["dependency"]},{"id":"atlas"},
-                {"id":"other"},{"id":"originals"},{"id":"base"},{"id":"extra"},{"id":"dependency"},
-                {"id":"hd","graphics":true},{"id":"sharp","graphics":true},
-                {"id":"legacy-hd","graphics":true,"requires":["kunark"],"overrides":["kunark"]},
-                {"id":"legacy-sharp","graphics":true,"requires":["classic"],"overrides":["classic"]}
+                {"id":"classic","type":"content"},{"id":"kunark","type":"content"},{"id":"luclin","type":"content"},{"id":"ui","type":"ui_skin","requires":["dependency"]},{"id":"atlas","type":"map_pack"},
+                {"id":"other","type":"map_pack"},{"id":"originals","type":"map_pack","stock":true},{"id":"base","type":"content"},{"id":"extra","type":"content"},{"id":"dependency","type":"content"},
+                {"id":"hd","type":"graphics_pack"},{"id":"sharp","type":"graphics_pack"},
+                {"id":"legacy-hd","type":"graphics_replacement","for":"hd","requires":["kunark"],"overrides":["kunark"]},
+                {"id":"legacy-sharp","type":"graphics_replacement","for":"sharp","requires":["classic"],"overrides":["classic"]}
             ],
             "files":files
         }))?)
@@ -720,7 +722,7 @@ mod tests {
         doc["components"]
             .as_array_mut()
             .unwrap()
-            .push(json!({"id":"p99-v91"}));
+            .push(json!({"id":"p99-v91","type":"server_layer","server":"p99","version":91}));
         doc["files"].as_array_mut().unwrap().push(json!(file(
             "p99-v91",
             "zone.s3d",

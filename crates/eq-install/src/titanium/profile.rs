@@ -77,7 +77,7 @@ pub fn inspect(bytes: &[u8]) -> Result<Profile> {
 fn required(bytes: &[u8]) -> Result<(Profile, Vec<Entry>)> {
     let selected = manifest::resolve(bytes, "titanium", &[])?;
     let doc: serde_json::Value = serde_json::from_slice(bytes)?;
-    let files: Vec<Entry> = serde_json::from_value(doc["files"].clone())?;
+    let files = crate::manifest::Parsed::parse(bytes)?.into_files();
     ensure!(
         files.len() == selected.files.len()
             && doc == serde_json::from_slice::<serde_json::Value>(&inventory(&files)?)?,

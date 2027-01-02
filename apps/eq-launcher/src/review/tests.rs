@@ -13,11 +13,11 @@ fn imported_graphics_do_not_hide_the_cursor_download_or_real_missing_files() -> 
         .unwrap()
         .push(json!("example"));
     doc["components"].as_array_mut().unwrap().push(json!({
-        "id":"example", "label":"Example cursor",
+        "id":"example","type":"cursor", "label":"Example cursor",
         "publisher":{"page":"https://example.org/", "files":{(path):"https://example.org/arrow.cur"}}
     }));
     doc["files"].as_array_mut().unwrap().push(json!({
-        "path":path, "component":"example", "kind":"skin", "size":42, "sha256":"a".repeat(64)
+        "path":path, "component":"example", "size":42, "sha256":"a".repeat(64)
     }));
     static MANIFEST: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
     let bundle = crate::torrents::Bundle::Builtin {

@@ -9,14 +9,14 @@ use std::fmt::Write;
 fn fixture() -> Result<tempfile::TempDir> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    let file = json!({"path":"example.s3d","kind":"required","component":"core","size":4,"sha256":sha256(b"demo")});
-    let manifest = json!({"schema":1,"revision":"sample","generation":"titanium",
+    let file = json!({"path":"example.s3d","component":"core","size":4,"sha256":sha256(b"demo")});
+    let manifest = json!({"schema":2,"revision":"sample","generation":"titanium",
         "profiles":[{"id":"classic","server":"eqemu","executable":"native","components":["core"]}],
-        "components":[{"id":"core"}],"files":[file]});
+        "components":[{"id":"core","type":"content"}],"files":[file]});
     // Opaque metadata bytes for the pin check. The engine's check_catalog
     // example separately validates peer visibility and bencoded contents.
     let metadata = b"synthetic";
-    let catalog = json!({"schema":1,"layers":[{"id":"base","version":"1","torrent":"base.torrent",
+    let catalog = json!({"schema":2,"layers":[{"id":"base","version":"1","torrent":"base.torrent",
         "sha256":sha256(metadata),"infohash":"0".repeat(40),"files":[file]}]});
     fs::write(root.join("base.torrent"), metadata)?;
     fs::write(root.join("manifest.json"), serde_json::to_vec(&manifest)?)?;

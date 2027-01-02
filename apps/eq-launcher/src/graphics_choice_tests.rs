@@ -54,13 +54,13 @@ fn original_switches_graphics_and_can_return_to_stock_without_losing_maps() -> R
     doc["components"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"id":"atlas","label":"Brewall's (demo)"}));
+        .push(json!({"id":"atlas","type":"map_pack","stock":true,"label":"Brewall's (demo)"}));
     doc["profiles"][1]["optional"]
         .as_array_mut()
         .unwrap()
         .push(json!("atlas"));
     doc["files"].as_array_mut().unwrap().push(json!({
-        "path":"maps/demo.txt","component":"atlas","kind":"map",
+        "path":"maps/demo.txt","component":"atlas",
         "size":5,"sha256":"a".repeat(64)
     }));
     let mut catalog = Catalog::load(serde_json::to_vec(&doc)?, "demo".into())?;
@@ -265,9 +265,9 @@ fn signed_choices() -> Result<Catalog> {
         doc["components"]
             .as_array_mut()
             .unwrap()
-            .push(json!({"id":id,"label":label,"default":kind == "required"}));
+            .push(json!({"id":id,"type":match kind {"required"=>"content","map"=>"map_pack",_=>"ui_skin"},"stock":id=="stock","label":label,"default":kind == "required"}));
         doc["files"].as_array_mut().unwrap().push(json!({
-            "component":id,"path":path,"kind":kind,"size":1,"sha256":"a".repeat(64)
+            "component":id,"path":path,"size":1,"sha256":"a".repeat(64)
         }));
     }
     Catalog::load(serde_json::to_vec(&doc)?, torrents::NAME.into())
@@ -279,7 +279,7 @@ fn texture_addons_are_independent_of_the_graphics_base() -> Result<()> {
     let ctx = egui::Context::default();
     let mut doc: serde_json::Value = serde_json::from_slice(&signed_choices()?.bytes)?;
     doc["files"].as_array_mut().unwrap().push(json!({
-        "path":"actors.s3d","kind":"required","component":"base","size":100,"sha256":"c".repeat(64)
+        "path":"actors.s3d","component":"base","size":100,"sha256":"c".repeat(64)
     }));
     // Display order differs from the canonical order of composition IDs.
     for (id, label) in [("rocks", "Rocks"), ("flames", "Flames")] {
@@ -288,11 +288,11 @@ fn texture_addons_are_independent_of_the_graphics_base() -> Result<()> {
             .unwrap()
             .push(json!(id));
         doc["components"].as_array_mut().unwrap().push(json!({
-            "id":id, "label":label, "graphics":true, "overlay":true
+            "id":id, "label":label, "type":"texture_addon"
         }));
         doc["files"].as_array_mut().unwrap().push(json!({
             "path":format!("graphics/packs/{id}/actors.s3d/{id}.bmp"),
-            "kind":"skin","component":id,"size":42,"sha256":"b".repeat(64)
+            "component":id,"size":42,"sha256":"b".repeat(64)
         }));
     }
     let mut catalog = Catalog::load(serde_json::to_vec(&doc)?, torrents::NAME.into())?;
@@ -593,8 +593,8 @@ fn active_receipts_are_display_only_and_protect_loose_maps_for_both_clients() ->
     )?;
     fs::create_dir(root.join(".eq-launcher-maps"))?;
     let state = root.join(".eq-launcher-maps/state.json");
-    let entry = json!({"component":"atlas","path":"maps/packs/atlas/qeynos.txt",
-        "kind":"map","size":1,"sha256":"a".repeat(64)});
+    let entry = json!({"kind":"map","component":"atlas","path":"maps/packs/atlas/qeynos.txt",
+        "size":1,"sha256":"a".repeat(64)});
     fs::write(
         &state,
         serde_json::to_vec(&json!({

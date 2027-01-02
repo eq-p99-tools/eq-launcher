@@ -19,7 +19,7 @@ fn control() -> Control<'static> {
 fn fixture() -> Result<Vec<u8>> {
     let file = |path: &str, owner: &str, bytes: &[u8]| {
         json!({
-            "path":path,"component":owner,"kind":"required","size":bytes.len(),"sha256":sha256(bytes)
+            "path":path,"component":owner,"size":bytes.len(),"sha256":sha256(bytes)
         })
     };
     let mut files = vec![
@@ -34,16 +34,16 @@ fn fixture() -> Result<Vec<u8>> {
     }
     let replacement = |id: &str| {
         json!({
-            "id":id,"graphics":true,"requires":["graphics-stock"],"overrides":["graphics-stock"]
+            "id":id,"type":"graphics_replacement","for":id.trim_start_matches("legacy-"),"requires":["graphics-stock"],"overrides":["graphics-stock"]
         })
     };
     Ok(serde_json::to_vec(&json!({
-        "schema":1,"revision":"test","generation":"titanium",
+        "schema":2,"revision":"test","generation":"titanium",
         "profiles":[
             {"id":STOCK,"server":"eqemu","executable":"original","components":["graphics-stock"],"optional":["legacy-bright","legacy-dark"]},
             {"id":SERVER,"server":"p99","executable":"original","components":["graphics-stock","p99-v62"],"optional":["legacy-bright","legacy-dark"]}
         ],
-        "components":[{"id":"graphics-stock"},{"id":"p99-v62"},replacement("legacy-bright"),replacement("legacy-dark")],
+        "components":[{"id":"graphics-stock","type":"content"},{"id":"bright","type":"graphics_pack"},{"id":"dark","type":"graphics_pack"},{"id":"p99-v62","type":"server_layer","server":"p99","version":62},replacement("legacy-bright"),replacement("legacy-dark")],
         "files":files
     }))?)
 }
@@ -188,11 +188,10 @@ fn combined_review_defers_only_exact_signed_downloads_and_checks_targets_before_
             "components":["graphics-stock"], "optional":["bright"]
         }),
     );
-    doc["components"]
+    doc["files"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"id":"bright","graphics":true}));
-    doc["files"].as_array_mut().unwrap().push(json!(source));
+        .push(json!(crate::manifest::v2::File::from(&source)));
     let bytes = serde_json::to_vec(&doc)?;
     let file = root.path.join(&source.path);
     fs::remove_file(&file)?;
@@ -300,11 +299,10 @@ fn reviewed_server_wins_even_when_its_files_are_missing_or_modified() -> Result<
         size: 7,
         sha256: sha256(b"texture"),
     };
-    doc["components"]
+    doc["files"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"id":"bright","graphics":true}));
-    doc["files"].as_array_mut().unwrap().push(json!(source));
+        .push(json!(crate::manifest::v2::File::from(&source)));
     fs::write(root.path.join(&source.path), b"texture")?;
     let bytes = serde_json::to_vec(&doc)?;
     let path = root.path.join(PATCH[0]);

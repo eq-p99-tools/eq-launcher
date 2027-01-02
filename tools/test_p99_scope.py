@@ -28,16 +28,16 @@ def script():
 
 def inventory():
     def entry(path, component="titanium"):
-        return dict(path=path, component=component, kind="required", size=1, sha256="a" * 64)
+        return dict(path=path, component=component, size=1, sha256="a" * 64)
 
     files = [entry(f"asset{i}.dat") for i in range(4516)]
     files += [entry("GatesEquip.s3d"), entry("Dir4/sub/test.dat")]
     files += [entry(f"Titanium.stock/p{i}.dat.original") for i in range(349)]
     files += [entry(f"P{i}.dat", "p99-v62") for i in range(5, 1249)]
-    return dict(schema=1, revision="titanium-p99-v62", generation="titanium",
+    return dict(schema=2, revision="titanium-p99-v62", generation="titanium",
                 profiles=[dict(id="titanium", server="p99", executable="original",
                                components=["titanium", "p99-v62"])],
-                components=[dict(id="titanium"), dict(id="p99-v62")], files=files)
+                components=[dict(id="titanium",type="content"), dict(id="p99-v62",type="server_layer",server="p99",version=62,ui_files=[])], files=files)
 
 
 class ScopeTests(unittest.TestCase):

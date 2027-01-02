@@ -15,20 +15,20 @@ const MAX_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Document {
+struct Document<T> {
     schema: u32,
-    layers: Vec<Published>,
+    layers: Vec<Published<T>>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Published {
+struct Published<T> {
     id: String,
     version: String,
     torrent: String,
     sha256: String,
     infohash: String,
-    files: Vec<Entry>,
+    files: Vec<T>,
 }
 
 #[derive(Clone, Debug)]
@@ -157,16 +157,61 @@ fn digest(value: &str, length: usize) -> bool {
 /// exactly one layer, including across case-insensitive installations.
 pub fn parse(bytes: &[u8]) -> Result<Catalog> {
     ensure!(bytes.len() <= MAX_BYTES, "Oversized repair catalog");
-    let doc: Document = serde_json::from_slice(bytes).context("Invalid repair catalog")?;
+    let doc: Document<Entry> = serde_json::from_slice(bytes).context("Invalid repair catalog")?;
     ensure!(
         doc.schema == 1 && (1..=256).contains(&doc.layers.len()),
         "Unsupported catalog schema or layer count"
     );
+    assemble(doc.layers)
+}
+
+/// Bind the signed catalog directly to the typed, validated manifest.
+/// Layer membership cannot supply a file kind or alter a signed path.
+pub fn published(manifest: &crate::manifest::Parsed, bytes: &[u8]) -> Result<Catalog> {
+    use crate::manifest::v2::{File, Unsupported};
+    ensure!(bytes.len() <= MAX_BYTES, "Oversized repair catalog");
+    let doc: Document<File> = serde_json::from_slice(bytes).context(Unsupported)?;
+    ensure!(doc.schema == 2, Unsupported);
+    ensure!((1..=256).contains(&doc.layers.len()), "Invalid layer count");
+    manifest.check_download_owners()?;
+    let entries = manifest.inventory();
+    let mut layers = Vec::new();
+    for layer in doc.layers {
+        if layer.files.iter().any(|f| manifest.paused(&f.component)) {
+            continue;
+        }
+        let files = layer
+            .files
+            .into_iter()
+            .map(|f| {
+                let e = entries
+                    .get(&(f.component.as_str(), f.path.as_str()))
+                    .context("Unknown catalog entry")?;
+                ensure!(
+                    e.size == f.size && e.sha256 == f.sha256,
+                    "Catalog file differs from manifest"
+                );
+                Ok((*e).clone())
+            })
+            .collect::<Result<Vec<_>>>()?;
+        layers.push(Published {
+            id: layer.id,
+            version: layer.version,
+            torrent: layer.torrent,
+            sha256: layer.sha256,
+            infohash: layer.infohash,
+            files,
+        });
+    }
+    assemble(layers)
+}
+
+fn assemble(published: Vec<Published<Entry>>) -> Result<Catalog> {
     let mut layers = Vec::<Layer>::new();
     let mut files = Vec::new();
     let mut infohashes = HashSet::new();
     let mut hashes = HashSet::new();
-    for item in doc.layers {
+    for item in published {
         ensure!(
             token(&item.id, false) && token(&item.version, true),
             "Invalid layer ID or version"

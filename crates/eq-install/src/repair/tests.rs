@@ -961,9 +961,9 @@ fn write_profile(f: &Fixture, p99: bool) -> Result<()> {
         file.component = "titanium".into();
     }
     let mut doc = json!({
-        "schema":1,"revision":"titanium-cds-1","generation":"titanium",
+        "schema":2,"revision":"titanium-cds-1","generation":"titanium",
         "profiles":[{"id":"titanium","server":"eqemu","executable":"original","components":["titanium"]}],
-        "components":[{"id":"titanium"}]
+        "components":[{"id":"titanium","type":"content"}]
     });
     let expected = if p99 {
         let sample = f.donor.join("sample");
@@ -976,12 +976,17 @@ fn write_profile(f: &Fixture, p99: bool) -> Result<()> {
         doc["revision"] = json!("titanium-p99-v62");
         doc["profiles"][0]["server"] = json!("p99");
         doc["profiles"][0]["components"] = json!(["titanium", "p99-v62"]);
-        doc["components"] = json!([{"id":"titanium"},{"id":"p99-v62"}]);
+        doc["components"] = json!([{"id":"titanium","type":"content"},{"id":"p99-v62","type":"server_layer","server":"p99","version":62,"ui_files":[]}]);
         Profile::Project1999(62)
     } else {
         Profile::Stock
     };
-    doc["files"] = json!(files);
+    doc["files"] = json!(
+        files
+            .iter()
+            .map(crate::manifest::v2::File::from)
+            .collect::<Vec<_>>()
+    );
     let bytes = serde_json::to_vec(&doc)?;
     assert_eq!(profile::inspect(&bytes)?, expected);
     fs::write(f.target.join(INVENTORY), bytes)?;
@@ -1093,6 +1098,7 @@ fn signed_inventory(files: &[Entry]) -> Result<HashSet<String>> {
         "id":"base", "version":"1", "torrent":"base.torrent",
         "infohash":"1".repeat(40), "sha256":SHA_ABC, "files":files
     }]}))?;
+    let catalog = torrent::catalog::parse(&catalog)?;
     let mut changed = files.to_vec();
     changed[0].size += 1;
     assert!(torrent::signed_replacements(&catalog, &changed).is_err());

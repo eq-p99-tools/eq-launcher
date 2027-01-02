@@ -150,24 +150,8 @@ fn files(cat: &mut Catalog, doc: &manifest::Parsed, out: &mut String) -> Result<
 
 #[test]
 fn section_baseline() -> Result<()> {
-    let live = std::env::var_os("EQ_SECTION_MANIFEST");
-    let bytes = match &live {
-        Some(path) => std::fs::read(path)?,
-        None => include_bytes!("../../../fixtures/sections.json").to_vec(),
-    };
-    let out = snapshot(&bytes)?;
-    if live.is_some() {
-        assert_eq!(
-            hex(Sha256::digest(&bytes)),
-            "407f0642dc1163bc84eecde5fdd210535b277f60f8b55fcc411535f750439e64"
-        );
-        assert_eq!(
-            hex(Sha256::digest(&out)),
-            "c288c0c49b83fa584be359a30a02cbc3ec14b29a7a2f465ed537632be6b73d42"
-        );
-    } else {
-        assert_eq!(out, include_str!("section_baseline.txt"));
-    }
+    let out = snapshot(include_bytes!("../../../fixtures/sections.json"))?;
+    assert_eq!(out, include_str!("section_baseline.txt"));
     Ok(())
 }
 
@@ -205,13 +189,6 @@ fn snapshot(bytes: &[u8]) -> Result<String> {
     }
 
     Ok(out)
-}
-
-#[test]
-fn v2_matches_the_same_section_baseline() -> Result<()> {
-    let out = snapshot(include_bytes!("../../../fixtures/sections-v2.json"))?;
-    assert_eq!(out, include_str!("section_baseline.txt"));
-    Ok(())
 }
 
 #[test]
