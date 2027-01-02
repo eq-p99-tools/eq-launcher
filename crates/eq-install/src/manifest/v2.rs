@@ -207,7 +207,8 @@ struct Program {
     label: String,
     #[serde(rename = "type")]
     kind: ProgramType,
-    source: String,
+    #[serde(default)]
+    source: serde_json::Value,
     #[serde(default = "enabled")]
     enabled: bool,
     #[serde(default)]
@@ -631,7 +632,11 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Manifest> {
         if layout.unsupported(&item.id, &item.extensions, &item.when) {
             layout.upgrade(&item.id);
         }
-        let action = match (&item.kind, item.id.as_str(), item.source.as_str()) {
+        let action = match (
+            &item.kind,
+            item.id.as_str(),
+            item.source.as_str().unwrap_or_default(),
+        ) {
             (ProgramType::Client, "titanium", "local") => Some(ClientAction::Titanium),
             (ProgramType::Client, "ma", "ma-client") => Some(ClientAction::Ma),
             (ProgramType::Tool, "proxy", "resources/proxy")

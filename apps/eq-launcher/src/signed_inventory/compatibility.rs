@@ -163,8 +163,10 @@ fn unknown_tool_does_not_block_known_downloads() -> Result<()> {
         .as_array_mut()
         .unwrap()
         .push(json!("other"));
-    refresh(&v)?;
-    refused_by_publisher(&v)
+    verify_addition(&v)?;
+    v["items"][4]["source"] = json!({"provider":"future"});
+    verify_addition(&v)?;
+    Ok(())
 }
 
 #[test]
@@ -375,4 +377,20 @@ fn publisher_rejects_unmatched_conditions_and_noncanonical_p99() -> Result<()> {
         .push(json!({"id":"p99-v66","type":"server_layer","server":"p99","version":66}));
     assert!(catalog(&v).is_err());
     Ok(())
+}
+
+#[test]
+fn missing_sections_do_not_recreate_the_old_layout() -> Result<()> {
+    let mut v = fixture();
+    v["sections"] = json!([]);
+    let cat = catalog(&v)?;
+    assert!(cat.sections().is_empty());
+    assert!(
+        cat.layout
+            .clients()
+            .unwrap_or_default()
+            .actions
+            .contains(&ClientAction::Titanium)
+    );
+    refused_by_publisher(&v)
 }
