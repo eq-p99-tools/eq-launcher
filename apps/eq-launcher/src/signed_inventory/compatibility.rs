@@ -455,6 +455,13 @@ fn requirements_are_checked_before_nested_fields() -> Result<()> {
             .unwrap();
         item["needs"] = json!(["future"]);
         item[field] = json!({"future":true});
+        if id == "p99-v64" {
+            let path = "uifiles/default/AboutSIDL.doc";
+            item["ui_files"] = json!([path]);
+            v["files"].as_array_mut().unwrap().push(json!({
+                "component":id, "path":path, "size":1, "sha256":"0".repeat(64)
+            }));
+        }
         let cat = verify_addition(&v)?;
         assert!(!cat.options.iter().any(|o| o.id == id));
         assert!(Parsed::parse(&cat.bytes)?.into_p99_release().is_none());

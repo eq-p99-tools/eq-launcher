@@ -527,6 +527,7 @@ fn components<'de, D: serde::Deserializer<'de>>(
                             | "requires"
                             | "overrides"
                             | "server"
+                            | "ui_files"
                             | "stock"
                             | "for"
                             | "map_for"
@@ -828,37 +829,16 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Manifest> {
             Reason::Upgrade => anyhow::bail!(Unsupported),
         }
     }
-    // A recipe for a disabled base is unusable too. Keep genuine
-    // references to nonexistent assets subject to normal validation.
-    if !layout.unavailable.is_empty() && !compositions.is_empty() {
-        let available = |id: &String| !layout.unavailable.contains_key(id);
-        let replaced: BTreeSet<_> = d
-            .components
-            .iter()
-            .filter(|c| available(&c.id))
-            .filter_map(|c| c.replaces.as_ref())
-            .collect();
-        let mut bases = BTreeMap::new();
-        for f in &files {
-            // A replacement takes its archive from the native pack's folder.
-            let native = f.path.strip_prefix("graphics/packs/").and_then(|p| {
-                p.strip_prefix(f.component.as_str())
-                    .and_then(|p| p.strip_prefix('/'))
-            });
-            let (path, usable) = match native {
-                Some(path) => (path, replaced.contains(&f.component)),
-                None if f.kind == Kind::Required
-                    && !matches!(layout.roles.get(&f.component), Some(EntryType::ServerLayer)) =>
-                {
-                    (f.path.as_str(), true)
-                }
-                None => continue,
-            };
-            *bases.entry((path, f.sha256.as_str())).or_insert(false) |=
-                usable && available(&f.component);
+    // Project the complete declaration once, before removing paused owners.
+    // Only publishing requires a declaration for every recipe.
+    project_archives(&layout, &d.components, &mut files)?;
+    for recipe in &compositions {
+        if !recipe.has_base(&layout, &files) {
+            layout.publication_errors.push(format!(
+                "No declared base for {} ({})",
+                recipe.archive, recipe.base_sha256
+            ));
         }
-        compositions
-            .retain(|c| bases.get(&(c.archive.as_str(), c.base_sha256.as_str())) != Some(&false));
     }
     // Retain known inactive paths as exclusions only. An active owner for
     // the same path still supplies its own validated record.

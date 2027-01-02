@@ -129,7 +129,7 @@ impl Layers {
         }
         ensure!(
             requested.is_empty(),
-            "Missing original archive for selected texture add-ons"
+            "No verified combination of these texture add-ons for the selected archives"
         );
         ensure!(
             ids.is_empty() || !result.builds.is_empty(),
