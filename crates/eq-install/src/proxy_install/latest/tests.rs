@@ -100,7 +100,9 @@ fn receipt_version_check_detects_changes_and_cancellation() -> Result<()> {
         executable: observed(&game, &control())?,
     };
     let path = receipt_path(&config, &receipt.executable);
+    assert!(installed_version_in(&game, &config, &control()).is_err());
     preferences::save(&path, &receipt)?;
+    assert_eq!(installed_version_in(&game, &config, &control())?, "2.0.2");
     let bytes = fs::read(&path)?;
     let get = || Ok(config.clone());
 
@@ -135,6 +137,9 @@ fn receipt_version_check_detects_changes_and_cancellation() -> Result<()> {
         .is_err()
     );
     assert_eq!(fs::read(&path)?, bytes);
+    let other = observed(&game, &control())?;
+    fs::copy(&path, receipt_path(&config, &other))?;
+    assert!(installed_version_in(&game, &config, &control()).is_err());
     Ok(())
 }
 

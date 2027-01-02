@@ -169,6 +169,15 @@ pub(super) fn cached(destination: &Path, config: &Path, control: &Control<'_>) -
     Ok(exe)
 }
 
+pub(crate) fn installed_version(root: &Path, control: &Control<'_>) -> Result<String> {
+    installed_version_in(root, &crate::config_dir()?, control)
+}
+
+fn installed_version_in(root: &Path, config: &Path, control: &Control<'_>) -> Result<String> {
+    let local = observed(root, control)?;
+    Ok(verified_receipt(config, &local)?.version)
+}
+
 /// Read-only scan. Missing files return None. Unknown executables fail before
 /// any network request. A verified local version can still be shown when
 /// the signed resource list is unavailable or inconsistent.

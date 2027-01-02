@@ -553,12 +553,21 @@ fn an_unavailable_first_profile_is_never_replaced() -> Result<()> {
 }
 
 #[test]
-fn tool_pause_cannot_be_published_yet() -> Result<()> {
-    for n in [2, 3] {
-        let mut v = fixture();
-        v["items"][n]["enabled"] = false.into();
-        verify_addition(&v)?;
-    }
+fn tool_section_controls_order_labels_and_availability() -> Result<()> {
+    use eq_install::manifest::v2::Tool;
+    let mut v = fixture();
+    v["items"][2]["enabled"] = false.into();
+    v["items"][3]["label"] = "Loot".into();
+    v["sections"][7]["entries"] = json!(["ninjalooter", "proxy"]);
+    let parsed = Parsed::parse(&serde_json::to_vec(&v)?)?;
+    parsed.check_publication()?;
+    let section = parsed.section_data().tools();
+    assert_eq!(section.entries[0].tool, Some(Tool::NinjaLooter));
+    assert_eq!(section.entries[0].label, "Loot");
+    assert_eq!(section.entries[1].unavailable, Some("Paused"));
+    v["items"][3]["source"] = "other".into();
+    let section = verify_addition(&v)?.layout.tools();
+    assert_eq!(section.entries[0].tool, None);
     Ok(())
 }
 

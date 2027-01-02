@@ -79,6 +79,7 @@ enum ClientSelection {
 
 #[derive(Default)]
 pub struct Session {
+    pub(super) tool_section: eq_install::manifest::v2::ToolSection,
     pub(super) client_section: eq_install::manifest::v2::ClientRow,
     pub visible: bool,
     pub(super) downloads: Downloads,
@@ -98,15 +99,21 @@ pub struct Session {
     selection: Option<ClientSelection>,
     offline: bool,
     utilities: utilities::Installed,
-    utility_check: Option<std::thread::JoinHandle<utilities::Installed>>,
+    utility_check: Option<utilities::Check>,
     managed: Option<Job>,
     proxy_child: Option<Child>,
+    ninja_child: Option<Child>,
     game: Option<Child>,
     message: Option<String>,
 }
 
 impl Session {
     pub(super) fn set_downloads(&mut self, downloads: Downloads) {
+        // Versions are not part of Downloads. Even an identical refresh can
+        // change an offer, including while the initial check is still running.
+        if self.utility_check.is_some() || self.utilities.proxy || self.utilities.ninja {
+            self.check_utilities();
+        }
         self.downloads = downloads;
         if !downloads.ma {
             self.automatic = None;
@@ -199,10 +206,15 @@ impl Session {
 
     fn enter(&mut self, root: &Path) {
         if self.root != root {
+            if let Some(child) = self.ninja_child.take() {
+                utilities::detach(child);
+            }
             *self = Self {
                 root: root.to_owned(),
                 downloads: self.downloads,
                 checking_ma: self.checking_ma,
+                tool_section: self.tool_section.clone(),
+                client_section: self.client_section.clone(),
                 ..Default::default()
             };
         }
@@ -320,13 +332,20 @@ impl Session {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
-        for (child, game) in [(&mut self.game, true), (&mut self.proxy_child, false)] {
+        use eq_install::manifest::v2::Tool;
+        for (child, tool) in [
+            (&mut self.game, None),
+            (&mut self.proxy_child, Some(Tool::Proxy)),
+            (&mut self.ninja_child, Some(Tool::NinjaLooter)),
+        ] {
             let Some(running) = child else { continue };
             match running.try_wait() {
                 Ok(None) => ctx.request_repaint_after(Duration::from_millis(700)),
                 Ok(Some(status)) => {
                     *child = None;
-                    if game {
+                    if let Some(tool) = tool {
+                        self.utilities.exited(tool, self.utility_check.as_mut());
+                    } else {
                         self.message = Some(format!("The game exited ({status})."));
                     }
                 }

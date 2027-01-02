@@ -185,6 +185,7 @@ impl Launcher {
             // A verified offline fallback is a successful refresh. On a hard
             // failure a previously loaded DLL pin must no longer be offered.
             self.session.client_section = Default::default();
+            self.session.tool_section = Default::default();
             self.update_p99(None);
             self.bundle = None;
             if matches!(self.catalog.name.as_str(), torrents::NAME | DEMO_NAME) {
@@ -225,6 +226,7 @@ impl Launcher {
         request: Option<Request>,
     ) -> Result<()> {
         self.session.client_section = next.layout.clients();
+        self.session.tool_section = next.layout.tools();
         let packs = self.catalog.name == torrents::NAME;
         let changed = packs && next.bytes != self.catalog.bytes;
         let first = self.bundle.is_none();

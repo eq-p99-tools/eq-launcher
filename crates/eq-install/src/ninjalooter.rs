@@ -222,6 +222,19 @@ pub fn enrolled(root: &Path) -> Result<bool> {
     Ok(verify_existing(root, &crate::config_dir()?, &control, || Ok(None))?.is_some())
 }
 
+pub(crate) fn installed_version(root: &Path, control: &Control<'_>) -> Result<String> {
+    installed_version_in(root, &crate::config_dir()?, control)
+}
+
+fn installed_version_in(root: &Path, config: &Path, control: &Control<'_>) -> Result<String> {
+    let exe = existing(root)?.context("NinjaLooter is absent")?;
+    let digest = observed(&exe, control)?;
+    let saved = preferences::read_settings::<Receipt>(&receipt(config, &digest), &game(root)?)?
+        .context("No receipt for this version")?;
+    ensure!(saved.executable == digest, "Invalid NinjaLooter receipt");
+    Ok(saved.version)
+}
+
 fn verify_existing(
     root: &Path,
     config: &Path,
@@ -460,7 +473,7 @@ fn command(exe: &Path) -> Result<std::process::Command> {
 
 /// Worker-only. Only a previously unknown installation needs the release feed.
 /// Never install here. Closing the launcher leaves NinjaLooter running.
-pub fn launch(root: &Path, control: &Control<'_>) -> Result<()> {
+pub fn spawn(root: &Path, control: &Control<'_>) -> Result<std::process::Child> {
     active(control)?;
     let installed = existing(root)?.context("Install NinjaLooter first.")?;
     // Keep the verified image stable through process creation. On Windows
@@ -485,12 +498,5 @@ pub fn launch(root: &Path, control: &Control<'_>) -> Result<()> {
     active(control)?;
     let child = cmd.spawn().context("Could not start NinjaLooter.")?;
     drop(image);
-    #[cfg(unix)]
-    std::thread::spawn(move || {
-        let mut child = child;
-        let _ = child.wait();
-    });
-    #[cfg(not(unix))]
-    drop(child);
-    Ok(())
+    Ok(child)
 }

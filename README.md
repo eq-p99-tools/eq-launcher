@@ -281,9 +281,11 @@ selection. When running the client directly, use `--map-pack brewalls` or
 `--map-pack goods`. Repeat the option in drawing order to use both.
 Verification and repair leave your own labels in `maps/player/` alone.
 
-### Utilities on Play
+### Tools on Play
 
-Choose **Install** beside a utility under **Play → Utilities**. Once installed,
+![Tools on Windows with the proxy installed and NinjaLooter ready to install](docs/tools-windows.png)
+
+Choose **Install** beside a utility under **Play → Tools**. Once installed,
 use the teal **Launch** button in its row or the arrow beside **Launch EQ**.
 Installing a utility does not start it. Neither utility is required to
 play, and **Launch EQ** always starts your selected game client normally.
@@ -292,11 +294,15 @@ play, and **Launch EQ** always starts your selected game client normally.
   to manage login, settings and updates, or to exit. The launcher does
   not change your login settings or start or stop the proxy with EQ.
 - **Launch NinjaLooter** opens NinjaLooter separately, even during play.
+  If it is already running, **Launch** brings its window to the front.
   On a fresh install, the launcher sets only `logdir = ../Logs` in the
   `[default]` section of `NinjaLooter/ninjalooter.ini`. It fills in a missing
   or blank log path and preserves any configured path, all other settings
   and custom `NINJALOOTER_HOME` locations.
 
+The **Running** status tracks processes started by this launcher. **Update
+available** appears when the installed version can be verified and the signed
+list offers a newer version. Launch the tool to manage its own updates.
 Closing the launcher leaves both utilities running.
 
 The launcher checks space, respects transfer limits and verifies initial
