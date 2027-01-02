@@ -1135,6 +1135,14 @@ mod tests {
             .find(|c| c["id"] == id)
             .unwrap();
         c["type"] = json!("graphics_pack");
+        doc["sections"][2]["entries"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|item| item != id);
+        doc["sections"][3]["entries"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(id));
         assert!(check(&doc, &[id]).is_ok());
         let entry = doc["files"]
             .as_array_mut()
@@ -1307,6 +1315,10 @@ mod tests {
                 .unwrap()
                 .push(json!({"id":id,"type":"map_pack","stock":true,"requires":["maps"],"overrides":["maps"]}));
             doc["profiles"][0]["optional"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(id));
+            doc["sections"][1]["entries"]
                 .as_array_mut()
                 .unwrap()
                 .push(json!(id));

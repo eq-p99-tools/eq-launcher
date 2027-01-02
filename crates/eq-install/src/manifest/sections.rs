@@ -45,31 +45,10 @@ pub struct Section {
 }
 
 #[derive(Clone, Copy)]
-pub enum Client<'a> {
+pub enum Client {
     Unbound,
-    Titanium {
-        stock: &'a BTreeSet<String>,
-    },
-    Ma {
-        stock: &'a BTreeSet<String>,
-        protected: bool,
-    },
-}
-
-impl Client<'_> {
-    pub fn visible(self, item: &Choice) -> bool {
-        match self {
-            Self::Unbound => item.entry_type != EntryType::Cursor,
-            Self::Titanium { stock }
-            | Self::Ma {
-                stock,
-                protected: true,
-            } => item.entry_type == EntryType::Cursor || !stock.contains(&item.id),
-            Self::Ma {
-                protected: false, ..
-            } => true,
-        }
-    }
+    Titanium,
+    Ma { protected: bool },
 }
 
 /// An entry's role is independent of the section where it appears.
@@ -93,95 +72,6 @@ impl Choice {
     }
 }
 
-impl SectionId {
-    fn kind(self, original: bool, client: Client<'_>) -> ChoiceKind {
-        match (self, client) {
-            (Self::Maps, Client::Titanium { .. }) => ChoiceKind::One {
-                stock: "Stock maps".into(),
-            },
-            (Self::Graphics, Client::Titanium { .. }) => ChoiceKind::One {
-                stock: "Original graphics".into(),
-            },
-            (Self::Graphics, _) if original => ChoiceKind::OneOrNone,
-            (Self::Cursor, _) => ChoiceKind::OneOrNone,
-            _ => ChoiceKind::Many,
-        }
-    }
-}
-
-/// Assemble visible rows in position order for the current binding. The
-/// profile choices remain intact when a row or a stock entry is hidden.
-pub fn layout(options: &[Choice], original: bool, client: Client<'_>) -> Vec<Section> {
-    use SectionId::*;
-    [
-        (Content, "Content"),
-        (Maps, "Map packs"),
-        (Skins, "UI skins"),
-        (Graphics, "Graphics packs"),
-        (Overlays, "Texture add-ons"),
-        (Cursor, "Cursor"),
-    ]
-    .into_iter()
-    .enumerate()
-    .filter_map(|(position, (id, label))| {
-        let kind = id.kind(original, client);
-        let entries: Vec<_> = options
-            .iter()
-            .enumerate()
-            .filter(|(_, o)| o.section == id && client.visible(o))
-            .map(|(index, _)| index)
-            .collect();
-        // Titanium still offers stock when there are no alternative packs.
-        if entries.is_empty() && !matches!(kind, ChoiceKind::One { .. }) {
-            return None;
-        }
-        Some(Section {
-            id,
-            key: format!("{id:?}"),
-            unavailable: vec![],
-            label: label.into(),
-            position,
-            kind,
-            entries,
-            presentation: if id == Cursor {
-                Presentation::Swatches
-            } else {
-                Presentation::Standard
-            },
-            hint: (id == Graphics && original).then(|| "Choose one or none".into()),
-        })
-    })
-    .collect()
-}
-
-/// Change an installation checkbox. Explicit Titanium activation requests
-/// are separate, even when they refer to the same pack.
-pub fn toggle(
-    options: &[Choice],
-    original: bool,
-    extras: &mut BTreeSet<String>,
-    index: usize,
-    enabled: bool,
-) -> bool {
-    let item = &options[index];
-    if !enabled {
-        extras.remove(&item.id);
-        return false;
-    }
-    let section = item.section;
-    let mut replaced = false;
-    if section.kind(original, Client::Unbound) == ChoiceKind::OneOrNone {
-        for other in options
-            .iter()
-            .filter(|o| o.section == section && o.id != item.id)
-        {
-            replaced |= extras.remove(&other.id);
-        }
-    }
-    extras.insert(item.id.clone());
-    replaced
-}
-
 impl Parsed {
     pub fn profile_options(&self, profile: &str) -> Result<(Vec<Choice>, BTreeSet<String>)> {
         let mut options = self.choices(profile)?;
@@ -201,13 +91,12 @@ fn section_positions_survive_hidden_rows() -> Result<()> {
     use SectionId::*;
     let doc = Parsed::parse(include_bytes!("../../../../fixtures/sections.json"))?;
     let (options, _) = doc.profile_options("titanium-graphics")?;
-    let original = doc.single_graphics("titanium-graphics")?;
-    let stock = BTreeSet::new();
-    let unbound = layout(&options, original, Client::Unbound);
+    let layout = doc.section_data();
+    let unbound = layout.sections(&options, "titanium-graphics", Client::Unbound);
     assert_eq!(unbound.len(), 1);
     assert_eq!(unbound[0].id, Graphics);
     assert_eq!(unbound[0].kind, ChoiceKind::OneOrNone);
-    let bound = layout(&options, original, Client::Titanium { stock: &stock });
+    let bound = layout.sections(&options, "titanium-graphics", Client::Titanium);
     assert_eq!(bound.len(), 2);
     assert_eq!(bound[0].id, Maps);
     assert!(bound[0].entries.is_empty());

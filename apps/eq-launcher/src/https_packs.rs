@@ -978,6 +978,9 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(json!("custom"));
+        doc["sections"].as_array_mut().unwrap().push(
+            json!({"id":"cursor","label":"cursor","choice":"one_or_none","entries":["custom"]}),
+        );
         doc["components"].as_array_mut().unwrap().push(json!({
             "id":"custom","type":"cursor", "label":"Arrow",
             "publisher":{"page":"https://www.project1999.com/forums/", "files":{(path):url}}
@@ -1050,6 +1053,10 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(json!("addon"));
+        doc["sections"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"addons","label":"addons","choice":"many","entries":["addon"]}));
         doc["components"].as_array_mut().unwrap().push(json!({
             "id":"addon", "type":"texture_addon",
             "publisher":{

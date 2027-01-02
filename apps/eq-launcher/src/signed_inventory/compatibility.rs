@@ -38,8 +38,7 @@ fn refresh(v: &Value) -> Result<Catalog> {
     let mut cat = app.catalog;
     cat.bind_client(root.path(), false);
     assert!(cat.client.is_some(), "{:?}", cat.conflict);
-    let layout = cat.layout.as_ref().unwrap();
-    let rows = layout.sections(&cat.options, &cat.profile, cat.section_client());
+    let rows = cat.sections();
     assert!(
         rows.iter()
             .any(|r| r.key == "content" && !r.entries.is_empty())
@@ -147,11 +146,7 @@ fn additional_section_displays_existing_choices() -> Result<()> {
         .unwrap()
         .push(json!({"id":"more","label":"More","choice":"many","entries":[moved]}));
     let cat = refresh(&v)?;
-    let rows =
-        cat.layout
-            .as_ref()
-            .unwrap()
-            .sections(&cat.options, &cat.profile, cat.section_client());
+    let rows = cat.sections();
     let row = rows.iter().find(|r| r.key == "more").unwrap();
     assert_eq!(cat.options[row.entries[0]].id, moved);
     Parsed::parse(&cat.bytes)?.check_publication()
@@ -216,14 +211,7 @@ fn removed_section_does_not_block_the_rest() -> Result<()> {
     v["sections"].as_array_mut().unwrap().remove(3);
     let cat = refresh(&v)?;
     assert!(!cat.options.iter().any(|c| c.id == "skin-duxaui"));
-    assert!(
-        !cat.layout
-            .as_ref()
-            .unwrap()
-            .sections(&cat.options, &cat.profile, cat.section_client())
-            .iter()
-            .any(|r| r.key == "skins")
-    );
+    assert!(!cat.sections().iter().any(|r| r.key == "skins"));
     Ok(())
 }
 
@@ -287,11 +275,7 @@ fn new_view_uses_standard_controls() -> Result<()> {
     let mut v = fixture();
     v["sections"][3]["view"] = "grid".into();
     let cat = verify_addition(&v)?;
-    let rows =
-        cat.layout
-            .as_ref()
-            .unwrap()
-            .sections(&cat.options, &cat.profile, cat.section_client());
+    let rows = cat.sections();
     let skins = rows.iter().find(|r| r.key == "skins").unwrap();
     assert_eq!(
         skins.presentation,
@@ -350,7 +334,7 @@ fn titanium_is_local_and_ma_respects_its_pause() -> Result<()> {
         v["items"][0]["enabled"] = false.into();
         v["items"][1]["enabled"] = (!paused).into();
         let cat = refresh(&v)?;
-        let actions = cat.layout.unwrap().clients().unwrap().actions;
+        let actions = cat.layout.clients().unwrap().actions;
         assert_eq!(
             actions,
             [

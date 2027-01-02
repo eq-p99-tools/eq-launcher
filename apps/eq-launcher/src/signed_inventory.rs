@@ -224,7 +224,7 @@ impl Launcher {
         release: Option<eq_install::manifest::P99Release>,
         request: Option<Request>,
     ) -> Result<()> {
-        self.session.client_section = next.layout.as_ref().and_then(|l| l.clients());
+        self.session.client_section = next.layout.clients();
         let packs = self.catalog.name == torrents::NAME;
         let changed = packs && next.bytes != self.catalog.bytes;
         let first = self.bundle.is_none();

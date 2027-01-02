@@ -2,6 +2,63 @@
   "schema": 2,
   "revision": "demo-4",
   "generation": "titanium",
+  "sections": [
+    {
+      "id": "content",
+      "label": "Content",
+      "choice": "many",
+      "entries": [
+        "luclin"
+      ]
+    },
+    {
+      "id": "map-packs",
+      "label": "Map packs",
+      "choice": "many",
+      "entries": [
+        "maps",
+        "maps-labels"
+      ],
+      "when": [
+        {
+          "client": "titanium",
+          "choice": "one",
+          "stock": "Stock maps"
+        }
+      ]
+    },
+    {
+      "id": "skins",
+      "label": "UI skins",
+      "choice": "many",
+      "entries": [
+        "skin-duxaui",
+        "skin-rustle",
+        "skin-rustle-4k"
+      ]
+    },
+    {
+      "id": "graphics",
+      "label": "Graphics packs",
+      "choice": "many",
+      "entries": [
+        "eq-classic-hd",
+        "highres-4x-hd"
+      ],
+      "when": [
+        {
+          "profile": "classic-original",
+          "choice": "one_or_none",
+          "hint": "Choose one or none"
+        },
+        {
+          "client": "titanium",
+          "choice": "one",
+          "stock": "Original graphics"
+        }
+      ]
+    }
+  ],
   "profiles": [
     {
       "id": "classic",

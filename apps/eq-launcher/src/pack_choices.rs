@@ -337,26 +337,21 @@ impl Catalog {
         self.client.as_ref().is_some_and(|c| !c.ma)
     }
 
-    pub(super) fn section_client(&self) -> manifest::sections::Client<'_> {
+    pub(super) fn section_client(&self) -> manifest::sections::Client {
         use manifest::sections::Client;
         match &self.client {
             None => Client::Unbound,
             Some(c) if c.ma => Client::Ma {
-                stock: &c.stock,
                 protected: c.protected,
             },
-            Some(c) => Client::Titanium { stock: &c.stock },
+            Some(_) => Client::Titanium,
         }
     }
 
     pub(super) fn show_choice(&self, item: &manifest::Choice) -> bool {
-        if let Some(layout) = &self.layout {
-            return layout
-                .sections(&self.options, &self.profile, self.section_client())
-                .iter()
-                .any(|s| s.entries.iter().any(|&i| self.options[i].id == item.id));
-        }
-        self.section_client().visible(item)
+        self.sections()
+            .iter()
+            .any(|s| s.entries.iter().any(|&i| self.options[i].id == item.id))
     }
 
     pub(super) fn request_pack(&mut self, graphics: bool, id: Option<String>) {
@@ -509,11 +504,7 @@ fn ma_shows_stock_only_when_maps_are_unprotected() -> Result<()> {
     catalog.bind_client(root.path(), true);
     for protected in [false, true] {
         catalog.client.as_mut().unwrap().protected = protected;
-        let sections = manifest::sections::layout(
-            &catalog.options,
-            catalog.single_graphics,
-            catalog.section_client(),
-        );
+        let sections = catalog.sections();
         let maps = sections
             .iter()
             .find(|s| s.id == manifest::sections::SectionId::Maps)

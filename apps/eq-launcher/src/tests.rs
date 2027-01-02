@@ -1724,6 +1724,7 @@ fn installer_blocks_unaffordable_or_unknown_transfers_before_start() -> Result<(
 #[test]
 fn expansions_start_in_release_order_with_kunark_and_velious_only() -> Result<()> {
     let mut doc: serde_json::Value = serde_json::from_slice(&Catalog::demo()?.bytes)?;
+    doc["sections"][0]["entries"] = serde_json::json!(["kunark", "velious", "luclin"]);
     for (id, order) in [("velious", 2), ("kunark", 1)] {
         doc["components"]
             .as_array_mut()
@@ -1777,6 +1778,7 @@ fn expansions_start_in_release_order_with_kunark_and_velious_only() -> Result<()
 fn expansion_preferences_follow_manifest_metadata_even_for_new_ids() -> Result<()> {
     use serde_json::json;
     let mut doc: serde_json::Value = serde_json::from_slice(&Catalog::demo()?.bytes)?;
+    doc["sections"][0]["entries"] = json!(["planes", "luclin", "future", "velious", "kunark"]);
     doc["profiles"][0]["optional"] = json!(["velious", "planes", "kunark", "luclin", "future"]);
     for mut item in [
         json!({"id":"velious"}),

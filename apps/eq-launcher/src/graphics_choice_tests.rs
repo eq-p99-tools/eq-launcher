@@ -55,6 +55,7 @@ fn original_switches_graphics_and_can_return_to_stock_without_losing_maps() -> R
         .as_array_mut()
         .unwrap()
         .push(json!({"id":"atlas","type":"map_pack","stock":true,"label":"Brewall's (demo)"}));
+    doc["sections"].as_array_mut().unwrap().insert(0,json!({"id":"maps","label":"Map packs","choice":"many","entries":["atlas"],"when":[{"client":"titanium","choice":"one","stock":"Stock maps"}]}));
     doc["profiles"][1]["optional"]
         .as_array_mut()
         .unwrap()
@@ -270,6 +271,17 @@ fn signed_choices() -> Result<Catalog> {
             "component":id,"path":path,"size":1,"sha256":"a".repeat(64)
         }));
     }
+    doc["components"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|c| c["id"] == "stock")
+        .unwrap()["when"] = json!([{"client":"titanium","hidden":true},{"client":"ma","maps_protected":true,"hidden":true}]);
+    doc["sections"].as_array_mut().unwrap().splice(0..0,[
+        json!({"id":"content","label":"Content","choice":"many","entries":["kunark","velious"]}),
+        json!({"id":"maps","label":"Map packs","choice":"many","entries":["stock","atlas","routes"],"when":[{"client":"titanium","choice":"one","stock":"Stock maps"}]}),
+        json!({"id":"skins","label":"UI skins","choice":"many","entries":["one","two"]})
+    ]);
     Catalog::load(serde_json::to_vec(&doc)?, torrents::NAME.into())
 }
 
@@ -281,6 +293,7 @@ fn texture_addons_are_independent_of_the_graphics_base() -> Result<()> {
     doc["files"].as_array_mut().unwrap().push(json!({
         "path":"actors.s3d","component":"base","size":100,"sha256":"c".repeat(64)
     }));
+    doc["sections"].as_array_mut().unwrap().push(json!({"id":"addons","label":"Texture add-ons","choice":"many","entries":["rocks","flames"]}));
     // Display order differs from the canonical order of composition IDs.
     for (id, label) in [("rocks", "Rocks"), ("flames", "Flames")] {
         doc["profiles"][0]["optional"]

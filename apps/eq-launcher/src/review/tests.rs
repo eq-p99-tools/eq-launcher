@@ -12,6 +12,10 @@ fn imported_graphics_do_not_hide_the_cursor_download_or_real_missing_files() -> 
         .as_array_mut()
         .unwrap()
         .push(json!("example"));
+    doc["sections"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"cursor","label":"cursor","choice":"one_or_none","entries":["example"]}));
     doc["components"].as_array_mut().unwrap().push(json!({
         "id":"example","type":"cursor", "label":"Example cursor",
         "publisher":{"page":"https://example.org/", "files":{(path):"https://example.org/arrow.cur"}}

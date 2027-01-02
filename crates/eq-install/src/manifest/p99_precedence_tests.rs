@@ -74,6 +74,10 @@ fn optional_server_beats_other_explicit_packs_on_the_primary_profile() -> Result
     doc["profiles"][1]["server"] = json!("eqemu");
     doc["profiles"][1]["components"] = json!(["base"]);
     doc["profiles"][1]["optional"] = json!(["legacy-bright", "p99-v73"]);
+    doc["sections"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"content","label":"Content","choice":"many","entries":["p99-v73"]}));
     let raw = to_vec(&doc)?;
     let mut extras = ["legacy-bright".into(), "p99-v73".into()];
     for _ in 0..2 {
@@ -95,6 +99,10 @@ fn non_graphics_layers_cannot_displace_the_patch() -> Result<()> {
         .unwrap()
         .push(json!({"id":"addon","type":"content","requires":["base","p99-v73"],"overrides":["base","p99-v73"]}));
     doc["profiles"][1]["optional"] = json!(["addon"]);
+    doc["sections"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"content","label":"Content","choice":"many","entries":["addon"]}));
     let mut extra = doc["files"][0].clone();
     extra["component"] = json!("addon");
     doc["files"].as_array_mut().unwrap().push(extra);

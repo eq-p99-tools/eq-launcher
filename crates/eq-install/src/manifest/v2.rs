@@ -798,8 +798,8 @@ impl Parsed {
         self.0.layout.unavailable.contains_key(id)
     }
 
-    pub fn section_data(&self) -> Option<Layout> {
-        (!self.0.layout.rows.is_empty()).then(|| self.0.layout.clone())
+    pub fn section_data(&self) -> Layout {
+        self.0.layout.clone()
     }
     pub fn check_publication(&self) -> Result<()> {
         let l = &self.0.layout;
@@ -888,11 +888,11 @@ impl Layout {
         }
         Some(ClientRow::new(&row.id, &row.label, actions))
     }
-    pub fn sections(&self, options: &[Choice], profile: &str, client: Client<'_>) -> Vec<Section> {
+    pub fn sections(&self, options: &[Choice], profile: &str, client: Client) -> Vec<Section> {
         let (name, protected) = match client {
             Client::Unbound => ("none", false),
-            Client::Titanium { .. } => ("titanium", false),
-            Client::Ma { protected, .. } => ("ma", protected),
+            Client::Titanium => ("titanium", false),
+            Client::Ma { protected } => ("ma", protected),
         };
         let mut out = vec![];
         for (position, row) in self.rows.iter().enumerate() {
@@ -994,7 +994,7 @@ mod tests {
         v["components"][0]["when"] = json!([{"future":true}]);
         v["components"][5]["enabled"] = false.into();
         let doc = parse(&v)?;
-        let layout = doc.section_data().unwrap();
+        let layout = doc.section_data();
         assert_eq!(
             layout.clients().unwrap().actions,
             ClientRow::default().actions
@@ -1019,7 +1019,7 @@ mod tests {
         v["items"][1]["source"] = "other".into();
         let doc = parse(&v)?;
         assert_eq!(
-            doc.section_data().unwrap().clients().unwrap().actions,
+            doc.section_data().clients().unwrap().actions,
             [
                 ClientAction::Titanium,
                 ClientAction::Unavailable("Needs a newer launcher")
@@ -1075,7 +1075,7 @@ mod tests {
         v["items"][0]["enabled"] = false.into();
         v["components"][0]["enabled"] = false.into();
         let doc = parse(&v)?;
-        let layout = doc.section_data().unwrap();
+        let layout = doc.section_data();
         assert_eq!(
             layout.clients().unwrap().actions,
             ClientRow::default().actions

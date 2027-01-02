@@ -2,6 +2,29 @@
   "schema": 2,
   "revision": "graphics-demo-1",
   "generation": "titanium",
+  "sections": [
+    {
+      "id": "graphics",
+      "label": "Graphics packs",
+      "choice": "many",
+      "entries": [
+        "bright",
+        "dark"
+      ],
+      "when": [
+        {
+          "profile": "legacy",
+          "choice": "one_or_none",
+          "hint": "Choose one or none"
+        },
+        {
+          "client": "titanium",
+          "choice": "one",
+          "stock": "Original graphics"
+        }
+      ]
+    }
+  ],
   "profiles": [
     {
       "id": "native",
