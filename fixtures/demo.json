@@ -1,7 +1,64 @@
 {
-  "schema": 1,
+  "schema": 2,
   "revision": "demo-4",
   "generation": "titanium",
+  "sections": [
+    {
+      "id": "content",
+      "label": "Content",
+      "choice": "many",
+      "entries": [
+        "luclin"
+      ]
+    },
+    {
+      "id": "map-packs",
+      "label": "Map packs",
+      "choice": "many",
+      "entries": [
+        "maps",
+        "maps-labels"
+      ],
+      "when": [
+        {
+          "client": "titanium",
+          "choice": "one",
+          "stock": "Stock maps"
+        }
+      ]
+    },
+    {
+      "id": "skins",
+      "label": "UI skins",
+      "choice": "many",
+      "entries": [
+        "skin-duxaui",
+        "skin-rustle",
+        "skin-rustle-4k"
+      ]
+    },
+    {
+      "id": "graphics",
+      "label": "Graphics packs",
+      "choice": "many",
+      "entries": [
+        "eq-classic-hd",
+        "highres-4x-hd"
+      ],
+      "when": [
+        {
+          "profile": "classic-original",
+          "choice": "one_or_none",
+          "hint": "Choose one or none"
+        },
+        {
+          "client": "titanium",
+          "choice": "one",
+          "stock": "Original graphics"
+        }
+      ]
+    }
+  ],
   "profiles": [
     {
       "id": "classic",
@@ -43,19 +100,22 @@
   ],
   "components": [
     {
-      "id": "core"
+      "id": "core",
+      "type": "content"
     },
     {
       "id": "classic",
       "requires": [
         "core"
-      ]
+      ],
+      "type": "content"
     },
     {
       "id": "shared",
       "requires": [
         "core"
-      ]
+      ],
+      "type": "content"
     },
     {
       "id": "luclin",
@@ -63,160 +123,157 @@
       "order": 3,
       "requires": [
         "shared"
-      ]
+      ],
+      "type": "content"
     },
     {
       "id": "maps",
-      "label": "Brewall's (demo)"
+      "label": "Brewall's (demo)",
+      "type": "map_pack",
+      "stock": true
     },
     {
       "id": "maps-labels",
-      "label": "Good's (demo)"
+      "label": "Good's (demo)",
+      "type": "map_pack",
+      "stock": true
     },
     {
       "id": "skin-duxaui",
-      "label": "DuxaUI (demo)"
+      "label": "DuxaUI (demo)",
+      "type": "ui_skin"
     },
     {
       "id": "skin-rustle",
-      "label": "Rustle (demo)"
+      "label": "Rustle (demo)",
+      "type": "ui_skin"
     },
     {
       "id": "skin-rustle-4k",
-      "label": "Rustle 4K (demo)"
+      "label": "Rustle 4K (demo)",
+      "type": "ui_skin"
     },
     {
-      "id": "stock-texture"
+      "id": "stock-texture",
+      "type": "content"
     },
     {
       "id": "eq-classic-hd",
       "label": "EQ Classic HD (demo)",
-      "graphics": true
+      "type": "graphics_pack"
     },
     {
       "id": "highres-4x-hd",
       "label": "Highres 4X HD (demo)",
-      "graphics": true
+      "type": "graphics_pack"
     },
     {
       "id": "legacy-eq-classic-hd",
       "label": "EQ Classic HD (demo)",
-      "graphics": true,
       "requires": [
         "stock-texture"
       ],
       "overrides": [
         "stock-texture"
-      ]
+      ],
+      "type": "graphics_replacement",
+      "for": "eq-classic-hd"
     },
     {
       "id": "legacy-highres-4x-hd",
       "label": "Highres 4X HD (demo)",
-      "graphics": true,
       "requires": [
         "stock-texture"
       ],
       "overrides": [
         "stock-texture"
-      ]
+      ],
+      "type": "graphics_replacement",
+      "for": "highres-4x-hd"
     }
   ],
   "files": [
     {
       "path": "core.dat",
       "component": "core",
-      "kind": "required",
       "size": 8,
       "sha256": "0981eb6d71eeb17c559cdeffa9fc8a585bb7b3a9ee13ff90011d4eca92c049ae"
     },
     {
       "path": "classic.dat",
       "component": "classic",
-      "kind": "required",
       "size": 11,
       "sha256": "518e652f2e96cb49796457ebc8cfdc9e4f1fff2790162684c6d53465498dc1cd"
     },
     {
       "path": "shared.dat",
       "component": "shared",
-      "kind": "required",
       "size": 10,
       "sha256": "4e6f8757f9bf33431512a6c6ffd610045189550152255b1a4bcef22911594362"
     },
     {
       "path": "luclin.dat",
       "component": "luclin",
-      "kind": "required",
       "size": 10,
       "sha256": "33925dbdbfb7a3544673b02f23bc35de065e63982549e2c684f378d89867f189"
     },
     {
       "path": "maps/demo.txt",
       "component": "maps",
-      "kind": "map",
       "size": 13,
       "sha256": "14031b6cb4a0eb807c22ec2a1d4d09ee9f83b0355ad467ffeaa9b16939408138"
     },
     {
       "path": "maps/demo_1.txt",
       "component": "maps-labels",
-      "kind": "map",
       "size": 15,
       "sha256": "00fb6022d5e43322f0832b918c8d6d2c415eb8f04d16aaa5c99bc7f1853a65c7"
     },
     {
       "path": "uifiles/demo-duxaui/demo.xml",
       "component": "skin-duxaui",
-      "kind": "skin",
       "size": 28,
       "sha256": "618c20ba167922552d1655095a5b7cd328d631ec6df3769c20dc35fdc536e847"
     },
     {
       "path": "uifiles/demo-rustle/demo.xml",
       "component": "skin-rustle",
-      "kind": "skin",
       "size": 28,
       "sha256": "e93d834bb67d073d2c0a9586e4ac829749fd0c665b46faf0d1831ef9e7b1cb26"
     },
     {
       "path": "uifiles/demo-rustle-4k/demo.xml",
       "component": "skin-rustle-4k",
-      "kind": "skin",
       "size": 31,
       "sha256": "e2dc6a9a58ceebc1fba4773710db3e36f0f5b98305865215a91e2c048e033532"
     },
     {
       "path": "demo.dds",
       "component": "stock-texture",
-      "kind": "required",
       "size": 8,
       "sha256": "229e154b610573206d924dbe5576699adb8a3114b5b51d7904af6bb4af152c23"
     },
     {
       "path": "graphics/packs/eq-classic-hd/demo.dds",
       "component": "eq-classic-hd",
-      "kind": "skin",
       "size": 37,
       "sha256": "4e3b07ea2ea4fe6ff1453f770350701d700f3022d1ba287fc57985bbc37ee0ac"
     },
     {
       "path": "graphics/packs/highres-4x-hd/demo.dds",
       "component": "highres-4x-hd",
-      "kind": "skin",
       "size": 37,
       "sha256": "ccdc30b4dab35b887eb2bd29bab7e5da4dfc6930c41c9c93085c4c109cccc01f"
     },
     {
       "path": "demo.dds",
       "component": "legacy-eq-classic-hd",
-      "kind": "required",
       "size": 37,
       "sha256": "4e3b07ea2ea4fe6ff1453f770350701d700f3022d1ba287fc57985bbc37ee0ac"
     },
     {
       "path": "demo.dds",
       "component": "legacy-highres-4x-hd",
-      "kind": "required",
       "size": 37,
       "sha256": "ccdc30b4dab35b887eb2bd29bab7e5da4dfc6930c41c9c93085c4c109cccc01f"
     }

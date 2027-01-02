@@ -24,7 +24,7 @@ class ReleaseTests(unittest.TestCase):
         self.allow = self.base / "allow.json"
         self.out = self.base / "release"
         self.doc = {
-            "schema": 1, "generation": "titanium", "revision": "synthetic-1",
+            "schema": 2, "generation": "titanium", "revision": "synthetic-1",
             "profiles": [{"id": "classic", "executable": "native", "server": "eqemu",
                           "components": ["classic"]}],
             "components": [{"id": "classic"}], "files": [],
@@ -36,7 +36,7 @@ class ReleaseTests(unittest.TestCase):
         path.write_bytes(data)
         self.doc["files"].append({
             "path": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
-            "kind": "required", "component": "classic",
+            "component": "classic",
         })
         return path
 
@@ -428,7 +428,7 @@ class ReleaseTests(unittest.TestCase):
         for name, kind in (("new_game_data.txt", "required"), ("user_assets.txt", "required"),
                            ("uifiles/new/player_window.tga", "skin")):
             self.asset(name, b"abc")
-            self.doc["files"][-1]["kind"] = kind
+            self.assertEqual(release.safe_path(name), kind)
             with self.assertWarnsRegex(UserWarning, "before signing: " + name):
                 self.assertEqual(release.select(self.doc, [name]), [self.doc["files"][-1]])
         with self.assertWarns(UserWarning), self.assertRaisesRegex(ValueError, "Missing allowlisted"):

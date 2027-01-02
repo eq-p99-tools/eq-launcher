@@ -17,12 +17,12 @@ impl Catalog {
         }
         let mut toggles = Vec::new();
         let mut requested = None;
-        field(ui, section.label, |ui| {
+        field(ui, &section.label, |ui| {
             ui.horizontal_wrapped(|ui| {
                 if !swatches {
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 }
-                if let ChoiceKind::One { stock } = section.kind {
+                if let ChoiceKind::One { stock } = &section.kind {
                     let selected = !section
                         .entries
                         .iter()
@@ -71,7 +71,10 @@ impl Catalog {
                     }
                 }
 
-                if let Some(hint) = section.hint {
+                for label in &section.unavailable {
+                    ui.add_enabled(false, egui::Label::new(label.as_str()));
+                }
+                if let Some(hint) = &section.hint {
                     ui.colored_label(MUTED, hint);
                 }
             })
@@ -79,7 +82,17 @@ impl Catalog {
         ui.spacing_mut().interact_size.y = normal_height;
         let changed = requested.is_some() || !toggles.is_empty();
         if let Some(pack) = requested {
-            self.request_pack(section.id == SectionId::Graphics, pack);
+            if self.titanium_choices()
+                && matches!(section.id, SectionId::Maps | SectionId::Graphics)
+            {
+                self.request_pack(section.id == SectionId::Graphics, pack);
+            } else {
+                // A data-defined radio group only changes its own selections.
+                for &index in &section.entries {
+                    let selected = pack.as_ref() == Some(&self.options[index].id);
+                    self.set_extra(index, selected);
+                }
+            }
             ui.ctx().request_discard("Refresh the active pack");
         }
         for (index, enabled) in toggles {

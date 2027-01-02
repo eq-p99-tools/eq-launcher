@@ -153,9 +153,9 @@ def safe_path(path):
 
 
 def select(doc, paths):
-    require(isinstance(doc, dict) and type(doc.get("schema")) is int and doc["schema"] == 1
+    require(isinstance(doc, dict) and type(doc.get("schema")) is int and doc["schema"] == 2
             and isinstance(doc.get("files"), list) and isinstance(doc.get("components"), list),
-            "Expected a schema 1 manifest")
+            "Expected a schema 2 manifest")
     owners = set()
     for component in doc["components"]:
         name = component.get("id") if isinstance(component, dict) else None
@@ -184,12 +184,12 @@ def select(doc, paths):
     require(not dirs.keys() & wanted.keys(), "Asset is also a directory")
     files = {}
     for entry in doc["files"]:
-        require(isinstance(entry, dict) and set(entry) == {"path", "component", "kind", "size", "sha256"}
+        require(isinstance(entry, dict) and set(entry) == {"path", "component", "size", "sha256"}
                 and isinstance(entry["path"], str), "Invalid manifest file entry")
         path = entry["path"]
         if path.lower() not in wanted:
             continue
-        require(wanted[path.lower()] == (path, entry["kind"]) and path not in files,
+        require(wanted[path.lower()][0] == path and path not in files,
                 f"Ambiguous asset or incorrect kind: {path}")
         require(isinstance(entry["component"], str) and entry["component"] in owners,
                 f"Unknown asset owner: {path}")
@@ -338,7 +338,7 @@ def layer_data(root, name, version, files, announce, public):
 
 
 def generate(root, doc, spec, stage=None, *, tracker=None, public=False):
-    catalog = {"schema": 1, "layers": []}
+    catalog = {"schema": 2, "layers": []}
     for name, version, files in layers_from(doc, spec):
         data, layer = layer_data(root, name, version, files, tracker, public)
         catalog["layers"].append(layer)
@@ -378,7 +378,8 @@ def verify_release(source, release, pin, *, public=False):
             and isinstance(catalog["layers"], list),
             "Invalid release catalog")
     # Reuse selection validation without depending on the author's manifest.
-    spec = {"schema": catalog.get("schema"), "layers": []}
+    require(catalog["schema"] == 2, "Expected a schema 2 catalog")
+    spec = {"schema": 1, "layers": []}
     files = []
     for layer in catalog["layers"]:
         require(isinstance(layer, dict) and isinstance(layer.get("files"), list)
@@ -387,7 +388,7 @@ def verify_release(source, release, pin, *, public=False):
         files.extend(layer["files"])
         spec["layers"].append({"id": layer.get("id"), "version": layer.get("version"),
                                "files": [f.get("path") for f in layer["files"]]})
-    doc = {"schema": 1, "files": files,
+    doc = {"schema": 2, "files": files,
            "components": [{"id": owner} for owner in {f["component"] for f in files}]}
     for (name, version, entries), layer in zip(layers_from(doc, spec), catalog["layers"], strict=True):
         # Derive the filename from a validated layer ID, never an arbitrary catalog path.

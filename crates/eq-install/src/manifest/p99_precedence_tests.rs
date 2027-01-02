@@ -10,7 +10,7 @@ fn preset() -> Value {
     doc["components"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"id":"p99-v73","graphics":false}));
+        .push(json!({"id":"p99-v73","type":"server_layer","server":"p99","version":73}));
     let mut patch = doc["files"][0].clone();
     patch["component"] = json!("p99-v73");
     patch["sha256"] = json!("a".repeat(64));
@@ -49,7 +49,13 @@ fn server_wins_stock_and_pack_in_any_order() -> Result<()> {
                 );
                 let switches = texture_changes(&raw, "legacy", &extras)?;
                 assert_eq!(switches.len(), 1);
-                assert_eq!(switches[0].desired, files[1]);
+                // The inventory retains the replacement ID. The switch uses
+                // the declared pack as cache owner for exactly those bytes.
+                let mut expected = files[1].clone();
+                if !extras.is_empty() {
+                    expected.component = "bright".into();
+                }
+                assert_eq!(switches[0].desired, expected);
             }
             doc["files"].as_array_mut().unwrap().reverse();
             doc["components"].as_array_mut().unwrap().reverse();
@@ -68,6 +74,10 @@ fn optional_server_beats_other_explicit_packs_on_the_primary_profile() -> Result
     doc["profiles"][1]["server"] = json!("eqemu");
     doc["profiles"][1]["components"] = json!(["base"]);
     doc["profiles"][1]["optional"] = json!(["legacy-bright", "p99-v73"]);
+    doc["sections"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"content","label":"Content","choice":"many","entries":["p99-v73"]}));
     let raw = to_vec(&doc)?;
     let mut extras = ["legacy-bright".into(), "p99-v73".into()];
     for _ in 0..2 {
@@ -87,8 +97,12 @@ fn non_graphics_layers_cannot_displace_the_patch() -> Result<()> {
     doc["components"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"id":"addon","requires":["base","p99-v73"],"overrides":["base","p99-v73"]}));
+        .push(json!({"id":"addon","type":"content","requires":["base","p99-v73"],"overrides":["base","p99-v73"]}));
     doc["profiles"][1]["optional"] = json!(["addon"]);
+    doc["sections"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"content","label":"Content","choice":"many","entries":["addon"]}));
     let mut extra = doc["files"][0].clone();
     extra["component"] = json!("addon");
     doc["files"].as_array_mut().unwrap().push(extra);
@@ -115,9 +129,9 @@ fn non_graphics_layers_cannot_displace_the_patch() -> Result<()> {
 fn ambiguous_or_unsafe_contributors_are_rejected() -> Result<()> {
     for (pointer, value) in [
         ("/files/6/path", json!("EXAMPLE.dds")),
-        ("/files/6/kind", json!("skin")),
+        ("/files/6/component", json!("missing")),
         ("/files/6/sha256", json!("bad")),
-        ("/components/5/graphics", json!(true)),
+        ("/components/5/type", json!("graphics_pack")),
         ("/components/3/overrides", json!([])),
     ] {
         let mut doc = preset();
@@ -139,7 +153,7 @@ fn ambiguous_or_unsafe_contributors_are_rejected() -> Result<()> {
     doc["components"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"id":"p99-v74"}));
+        .push(json!({"id":"p99-v74","type":"server_layer","server":"p99","version":74}));
     doc["profiles"][1]["components"] = json!(["p99-v73", "p99-v74", "base"]);
     assert!(resolve(&to_vec(&doc)?, "legacy", &[]).is_err());
     assert!(texture_changes(&to_vec(&doc)?, "legacy", &[]).is_err());
@@ -151,7 +165,7 @@ fn ambiguous_or_unsafe_contributors_are_rejected() -> Result<()> {
         "p99-v",
         "p99-v4294967296",
     ] {
-        assert!(!super::p99_version(id));
+        assert!(!super::canonical_server_id(id, 73));
     }
     Ok(())
 }

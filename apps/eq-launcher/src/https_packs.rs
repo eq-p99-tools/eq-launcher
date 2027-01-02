@@ -910,7 +910,7 @@ mod tests {
             );
             sources.insert(path.clone(), json!(url));
             entries.push(json!({
-                "component":id, "kind":"skin", "path":path,
+                "component":id, "path":path,
                 "size":10+i, "sha256":"b".repeat(64)
             }));
         }
@@ -978,12 +978,15 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(json!("custom"));
+        doc["sections"].as_array_mut().unwrap().push(
+            json!({"id":"cursor","label":"cursor","choice":"one_or_none","entries":["custom"]}),
+        );
         doc["components"].as_array_mut().unwrap().push(json!({
-            "id":"custom", "label":"Arrow",
+            "id":"custom","type":"cursor", "label":"Arrow",
             "publisher":{"page":"https://www.project1999.com/forums/", "files":{(path):url}}
         }));
         doc["files"].as_array_mut().unwrap().push(json!({
-            "path":path,"component":"custom","kind":"skin","size":42,"sha256":"a".repeat(64)
+            "path":path,"component":"custom","size":42,"sha256":"a".repeat(64)
         }));
         for ma in [true, false] {
             let mut catalog =
@@ -1050,8 +1053,12 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(json!("addon"));
+        doc["sections"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"addons","label":"addons","choice":"many","entries":["addon"]}));
         doc["components"].as_array_mut().unwrap().push(json!({
-            "id":"addon", "graphics":true, "overlay":true,
+            "id":"addon", "type":"texture_addon",
             "publisher":{
                 "page":"https://www.project1999.com/forums/",
                 "archives":[{
@@ -1064,7 +1071,7 @@ mod tests {
         for i in 0..29 {
             doc["files"].as_array_mut().unwrap().push(json!({
                 "path":format!("{destination}/skin{i}.bmp"), "component":"addon",
-                "kind":"skin", "size":7,
+                "size":7,
                 "sha256":"4d4c7eee2e28d03cb2dbf3df639c3290ade66e18755e83caade2d8f37bd8c044"
             }));
         }
@@ -1198,12 +1205,20 @@ mod tests {
     fn only_selected_named_packs_enter_https_review() -> Result<()> {
         let mut catalog = fixture(false)?;
         let mut manifest: serde_json::Value = serde_json::from_slice(&catalog.bytes)?;
+        manifest["components"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"id":"server-ui","type":"ui_skin"}));
+        manifest["profiles"][0]["components"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!("server-ui"));
         manifest["files"]
             .as_array_mut()
             .unwrap()
             .push(serde_json::json!({
-                "component":"luclin", "path":"uifiles/server/main.xml",
-                "kind":"skin","size":1,"sha256":"b".repeat(64)
+                "component":"server-ui", "path":"uifiles/server/main.xml",
+                "size":1,"sha256":"b".repeat(64)
             }));
         catalog = crate::Catalog::load(serde_json::to_vec(&manifest)?, catalog.name)?;
         catalog.extras = ["luclin", "maps"].into_iter().map(String::from).collect();
@@ -1376,7 +1391,7 @@ mod tests {
         let mut doc: Value = serde_json::from_slice(&fixture(false)?.bytes)?;
         let second = "uifiles/demo-rustle/second.xml";
         doc["files"].as_array_mut().unwrap().push(json!({
-            "path":second, "component":"skin-rustle", "kind":"skin", "size":7,
+            "path":second, "component":"skin-rustle", "size":7,
             "sha256":"4d4c7eee2e28d03cb2dbf3df639c3290ade66e18755e83caade2d8f37bd8c044"
         }));
         static MANIFEST: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();

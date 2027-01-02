@@ -362,13 +362,13 @@ fn play_only_offers_newer_manifest_releases_and_never_fetches_on_open() -> Resul
     let files = ["eqgame.exe", "dsetup.dll", "spells_us.txt"].map(|path| {
         serde_json::json!({
             "path":path, "component":if path=="eqgame.exe" {"titanium"} else {"p99-v62"},
-            "size":3,"kind":"required","sha256":"0".repeat(64)
+            "size":3,"sha256":"0".repeat(64)
         })
     });
     let doc = serde_json::json!({
-        "schema":1,"generation":"titanium","revision":"titanium-p99-v62",
+        "schema":2,"generation":"titanium","revision":"titanium-p99-v62",
         "profiles":[{"id":"titanium","server":"p99","executable":"original","components":["titanium","p99-v62"]}],
-        "components":[{"id":"titanium"},{"id":"p99-v62"}],"files":files
+        "components":[{"id":"titanium","type":"content"},{"id":"p99-v62","type":"server_layer","server":"p99","version":62,"ui_files":[]}],"files":files
     });
     std::fs::write(
         temp.path().join(titanium::INVENTORY),

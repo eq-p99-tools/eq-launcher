@@ -493,7 +493,7 @@ mod tests {
                             .filter(|e| e.path().extension().and_then(|x| x.to_str()) == extension)
                             .count()
                     };
-                    let catalog = eq_install::repair::torrent::catalog::parse(data.catalog())?;
+                    let catalog = data.layers();
                     let groups = catalog.group(catalog.available())?;
                     let cursors = eq_install::manifest::cursor_sources(data.manifest())?;
                     if count("torrent-cache", Some("torrent")) >= groups.len()

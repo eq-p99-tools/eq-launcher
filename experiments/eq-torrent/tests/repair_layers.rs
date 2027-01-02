@@ -130,9 +130,9 @@ fn two_layers_from_release_to_verified_install() -> Result<()> {
     // For this fixture the local generator is the trusted publisher.
     let pin = std::str::from_utf8(&output.stdout)?.trim();
     let index = fs::read(release.join("catalog.json"))?;
-    assert!(Release::authenticate(&index, &"0".repeat(64)).is_err());
-    assert!(Release::authenticate(&index, &format!("{pin} ")).is_err());
-    let publisher = Release::authenticate(&index, pin)?;
+    assert!(Release::published(&fs::read(&manifest)?, &index, &"0".repeat(64)).is_err());
+    assert!(Release::published(&fs::read(&manifest)?, &index, &format!("{pin} ")).is_err());
+    let publisher = Release::published(&fs::read(&manifest)?, &index, pin)?;
     let catalog = publisher.catalog();
     assert_eq!(
         publisher.verify_files(|layer| Ok(fs::read(release.join(layer.torrent()))?))?,

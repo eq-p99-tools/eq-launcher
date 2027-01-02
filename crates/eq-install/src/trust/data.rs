@@ -44,11 +44,11 @@ const KEYS: &[TrustedKey<'static>] = &[TrustedKey {
     ],
 }];
 const DIRECTORY: Option<&str> =
-    Some("https://raw.githubusercontent.com/eq-p99-tools/eq-launcher-data/main/stable/v1");
-// The first v1 release continues the signed stable sequence. Old builds
+    Some("https://raw.githubusercontent.com/eq-p99-tools/eq-launcher-data/main/stable/v2");
+// The new channel starts with a separate rollback floor. Older builds
 // read a different directory and cannot parse this manifest's new fields.
 const MIN_VERSION: u64 = 10;
-const CHANNEL: &str = "stable";
+const CHANNEL: &str = "stable-v2";
 const LIFETIME: u64 = 31 * 86400;
 // Retain the existing slot on upgrade. Only signed metadata is kept.
 const HISTORY: [&str; 4] = [
@@ -96,6 +96,7 @@ fn active(control: &Control<'_>) -> Result<()> {
 }
 
 struct Repository<'a> {
+    channel: &'static str,
     directory: PathBuf,
     source: Source,
     bootstrap: Option<Source>,
@@ -110,7 +111,8 @@ fn production() -> Result<Repository<'static>> {
         "This launcher has no signed file list configured. Install a build with the stable data channel enabled."
     );
     Ok(Repository {
-        directory: crate::config_dir()?.join("data-releases/stable/v1"),
+        channel: CHANNEL,
+        directory: crate::config_dir()?.join("data-releases/stable/v2"),
         source: Source::Https(DIRECTORY.context("Missing release location")?.into()),
         bootstrap: BOOTSTRAP,
         keys: KEYS,
@@ -163,7 +165,7 @@ impl Preference for Record {
         ensure!(
             self.checkpoint.purpose == Purpose::Data
                 && self.checkpoint.channel == CHANNEL
-                && doc.channel == CHANNEL
+                && doc.channel == self.checkpoint.channel
                 && self.checkpoint.version > 0
                 && doc.version == self.checkpoint.version
                 && self.checkpoint.index_sha256 == super::sha256(self.index.as_bytes()),
@@ -178,6 +180,7 @@ pub struct Release {
     record: Arc<Record>,
     revision: String,
     catalog_pin: String,
+    checked_catalog: Arc<catalog::Catalog>,
     source: Source,
     warning: Option<String>,
 }
@@ -198,6 +201,9 @@ impl Release {
     }
     pub fn catalog(&self) -> &[u8] {
         self.record.catalog.as_bytes()
+    }
+    pub fn layers(&self) -> &catalog::Catalog {
+        &self.checked_catalog
     }
     pub fn catalog_sha256(&self) -> &str {
         &self.catalog_pin
@@ -239,7 +245,7 @@ impl Repository<'_> {
         let mut packs = Vec::new();
         let mut invalid = None;
         for slot in HISTORY {
-            match self.read_history(slot, current, &mut seen) {
+            match self.read_history(slot, current.version(), &mut seen) {
                 Ok(files) => packs.extend(files),
                 Err(error) => invalid = Some(error),
             }
@@ -257,14 +263,14 @@ impl Repository<'_> {
     fn read_history(
         &self,
         slot: &str,
-        current: &Release,
+        upper: u64,
         seen: &mut HashSet<String>,
     ) -> Result<Vec<crate::Entry>> {
         let Some(old) = preferences::load::<Record>(&self.directory.join(slot))? else {
             return Ok(vec![]);
         };
         let index = serde_json::from_str::<Index<Pins>>(&old.index)?;
-        if !(self.minimum..current.version()).contains(&old.checkpoint.version)
+        if !(self.minimum..upper).contains(&old.checkpoint.version)
             || seen.contains(&index.content.catalog_sha256)
         {
             return Ok(vec![]);
@@ -280,7 +286,10 @@ impl Repository<'_> {
             old.manifest.as_bytes(),
             old.catalog.as_bytes(),
         )?;
-        let parsed = catalog::parse(verified.catalog())?;
+        let parsed = catalog::published(
+            &manifest::Parsed::parse(verified.manifest())?,
+            verified.catalog(),
+        )?;
         seen.insert(verified.catalog_sha256().to_owned());
         Ok(parsed
             .available()
@@ -331,7 +340,7 @@ impl Repository<'_> {
     fn policy<'a>(&'a self, previous: Option<&'a Checkpoint>) -> Result<Policy<'a>> {
         Ok(Policy {
             keys: self.keys,
-            channel: CHANNEL,
+            channel: self.channel,
             now: (self.now)()?,
             max_lifetime: LIFETIME,
             previous,
@@ -355,13 +364,16 @@ impl Repository<'_> {
         )?;
         ensure!(verified.version() >= self.minimum, "Withdrawn data release");
         active(control)?;
-        let layers = catalog::parse(verified.catalog())?;
-        let revision = manifest::release_revision(verified.manifest(), layers.available())?;
+        let manifest = manifest::Parsed::parse(verified.manifest())?;
+        let checked_catalog = catalog::published(&manifest, verified.catalog())?;
+        let revision =
+            manifest::release_revision(verified.manifest(), checked_catalog.available())?;
         let catalog_pin = verified.catalog_sha256().to_owned();
         active(control)?;
         Ok(Release {
             revision,
             catalog_pin,
+            checked_catalog: Arc::new(checked_catalog),
             record: Arc::new(record),
             source: self.source.clone(),
             warning,
@@ -393,7 +405,7 @@ impl Repository<'_> {
             release.record.index.as_bytes(),
             &release.record.signature,
             release.manifest(),
-            release.catalog(),
+            release.record.catalog.as_bytes(),
         )?;
         ensure!(release.version() >= self.minimum, "Withdrawn data release");
         active(control)
@@ -408,6 +420,12 @@ impl Repository<'_> {
         match settings().and_then(|settings| self.update(settings, control)) {
             Ok(release) => Ok(release),
             Err(error) => {
+                if error.is::<manifest::v2::Paused>() {
+                    anyhow::bail!(manifest::v2::Paused);
+                }
+                if error.is::<manifest::v2::Unsupported>() {
+                    anyhow::bail!(manifest::v2::Unsupported);
+                }
                 active(control)?;
                 if let Some(source) = &self.bootstrap
                     && !self.path().try_exists()?

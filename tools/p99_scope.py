@@ -68,7 +68,7 @@ def rules(raw):
 
 def stock_paths(doc):
     """Return active stock names only. Patch entries and backups never get indices."""
-    require(isinstance(doc, dict) and type(doc.get("schema")) is int and doc["schema"] == 1
+    require(isinstance(doc, dict) and type(doc.get("schema")) is int and doc["schema"] == 2
             and doc.get("generation") == "titanium" and isinstance(doc.get("files"), list),
             "Expected a full Titanium inventory")
     match = re.fullmatch(r"titanium-(p99-v[1-9][0-9]*)", str(doc.get("revision")))
@@ -76,13 +76,15 @@ def stock_paths(doc):
     patch = match[1]
     require(doc.get("profiles") == [dict(id="titanium", server="p99", executable="original",
                                          components=["titanium", patch])]
-            and doc.get("components") == [{"id": "titanium"}, {"id": patch}],
+            and doc.get("components") == [{"id": "titanium", "type": "content"},
+                                               {"id": patch, "type": "server_layer", "server": "p99",
+                                                "version": int(patch[5:]), "ui_files": [f["path"] for f in doc["files"]
+                                                if f["component"] == patch and f["path"].lower().startswith("uifiles/")]}],
             "Unexpected P99 profile or components")
     stock, backups, patched, seen = set(), set(), set(), set()
     for f in doc["files"]:
-        require(isinstance(f, dict) and set(f) == {"path", "component", "kind", "size", "sha256"}
+        require(isinstance(f, dict) and set(f) == {"path", "component", "size", "sha256"}
                 and f["component"] in ("titanium", patch)
-                and f["kind"] in ("required", "skin", "map")
                 and type(f["size"]) is int and 0 <= f["size"] < 2**64
                 and isinstance(f["sha256"], str) and re.fullmatch("[a-f0-9]{64}", f["sha256"]),
                 "Invalid file entry")

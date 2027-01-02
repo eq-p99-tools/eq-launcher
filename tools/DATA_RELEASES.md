@@ -1,26 +1,48 @@
 # Signed launcher data
 
-The separate [stable directory](https://github.com/eq-p99-tools/eq-launcher-data/tree/main/stable/v1)
-contains metadata only. The launcher pins its HTTPS location, Ed25519
-public keys and minimum version in [trust/data.rs](../crates/eq-install/src/trust/data.rs).
-A data release cannot authorize MA Client updates.
+## One signed file list
 
-## Versioned file lists
+The launcher accepts schema 2 in `stable/v2/` on signed channel `stable-v2`.
+The index envelope keeps schema 1 and starts at version 10 or higher.
+Only this channel's cache and history can prove an installed pack is unchanged.
+An unsupported schema disables downloads. Within schema 2, unknown types,
+program sources, conditions and required features disable only the affected
+items or rows and their dependents. Keep independent downloads in separate
+torrent layers. A layer containing an unavailable item or an unknown field
+on the layer or a member is unavailable as a whole. The publisher rejects
+these extensions. A missing or unreadable file owner or path invalidates
+the list, even inside an unsupported component. Local play remains available.
 
-Publish the index, signature, manifest, catalog and all listed torrent
-descriptors together under `stable/v1/`. RC15 retires the unversioned
-files directly under `stable/`. The launcher reads only its own
-directory. Its cache, rollback checkpoint and history live together under
-`data-releases/stable/v1/` in the user configuration directory.
+The first profile supplies the base inventory. It cannot be replaced by
+another profile. Publishing fails if a required component is paused, even
+through a dependency. Keep the proxy and NinjaLooter enabled until the
+launcher supports pausing tools.
 
-The directory identifies a compatible file format. Keep schema 1 and signed
-channel `stable`. The minimum `stable/v1/` index version is 10, continuing
-the existing signed sequence. Increment the index version on every update.
-The signature does not cover the URL. Never reuse a signed channel and key
-for conflicting index versions in different directories. Independent app
-and resource feeds retain their existing paths.
+The publisher rejects unknown fields. A future publisher adding a restriction
+must include its feature name in the item's or section's `needs` array.
+Readers ignore descriptive metadata on the manifest, profiles, items and
+sections. A top-level requirement applies to the whole list. An unsupported
+server or executable affects only the related profiles. Unknown views use
+standard controls. An unknown field on a file disables its component. Duplicate
+keys, invalid paths or checksums for known files, malformed dependency graphs
+and invalid P99 packages remain errors. Name the P99 layer `p99-v<version>`
+to match installed receipts. Use `for` to link a graphics replacement to its
+native pack, regardless of the replacement ID.
+
+Use `data_release` to validate the manifest and catalog before signing. It
+checks section membership, stock labels and Titanium pack controls. The catalog
+lists each file's component, path, size and hash. The reader derives its kind
+from the typed component. Existing torrent descriptors can stay byte-identical.
+
+Coordinate the first approved publication with the new renewal workflow and
+retire the previous directory at cutover. Older test builds require a manual
+upgrade for downloads. Obtain separate approval before shipping the launcher.
 
 ## Pause and restore download options
+
+To pause just the P99 ZIP download, set `package.enabled` to false on the
+server layer. Pausing the layer itself also removes its individual files
+and the Titanium + P99 profile.
 
 The launcher checks three independent signed lists at startup. Opening
 **Files & packs** also checks the signed stable index. An unchanged index
@@ -37,7 +59,7 @@ their own checks before planning.
 | NinjaLooter | `resources/index.json` | `ninjalooter.enabled` |
 | NinjaLooter for one system | `resources/index.json` | `ninjalooter.windows.enabled` or `ninjalooter.linux.enabled` |
 | Internet Archive | `resources/index.json` | `archive.enabled` |
-| P99 Files for setup and updates | `stable/v1/manifest.json` | `p99.enabled` |
+| P99 Files for setup and updates | `stable/v2/manifest.json` | `server_layer.package.enabled` |
 
 Each flag is an optional JSON boolean that defaults to true. Retain valid
 fields and checksums when pausing an entry. To restore it, remove the flag
@@ -98,7 +120,7 @@ and the locked Cargo dependencies already available. Compare the public key
 and version floor to the reviewed launcher source before using these commands.
 
 ```sh
-cargo run --locked --offline -p eq-install --example data_release -- verify ../eq-launcher-data/stable/v1 data-2026-12 5d75553e7a697dea26818eab8b9628f1ee9c153b705df662a0adc64ff55187f5 10
+cargo run --locked --offline -p eq-install --example data_release -- verify ../eq-launcher-data/stable/v2 data-2026-12 5d75553e7a697dea26818eab8b9628f1ee9c153b705df662a0adc64ff55187f5 10
 ```
 
 This verifies the signature, validity interval, manifest,
@@ -107,7 +129,7 @@ minimum. Check the reported version against the expected release and replace
 `CATALOG_SHA256` below with the authenticated digest printed above.
 
 ```sh
-cargo run --locked --offline -p eq-torrent --example check_catalog -- --public ../eq-launcher-data/stable/v1 CATALOG_SHA256
+cargo run --locked --offline -p eq-torrent --example check_catalog -- --public ../eq-launcher-data/stable/v2 CATALOG_SHA256
 ```
 
 The second command checks public discovery settings, infohashes and file
@@ -120,7 +142,7 @@ membership. Neither command connects to a tracker or downloads files.
    exactly the listed `<layer-id>.torrent` files. Leave the old index and
    signature behind. The optional `catalog.json.sha256` must match if present.
 2. Edit the relevant component's `publisher` in `manifest.json` for a pack
-   source, or edit the top-level `p99` for the server ZIP. See the
+   source, or edit the server layer's `package` for the server ZIP. See the
    [schema](../fixtures/README.md). Check URL, size, SHA-256 and extraction
    paths. Keep private keys, game content, fixtures and user data out.
 3. When installed bytes or membership change, update the manifest entries and
@@ -140,7 +162,7 @@ Use the digest printed by `prepare`. Have the authorized offline signer sign
 the exact new `index.json`, including the final LF. Save the 64 raw Ed25519
 bytes as `index.sig`. Any change invalidates the corresponding signature
 or hash. Recheck the final tree with both verification commands, using the
-new minimum, key and digest. Publish the full verified `stable/v1/` directory in
+new minimum, key and digest. After approval publish the verified `stable/v2/` directory in
 one commit on the data repository's `main` branch. Preserve all bytes across
 checkouts. Ordinary data updates require no launcher build.
 
@@ -166,7 +188,7 @@ of dependencies. Keep the stock assets and the archive layer separate.
 
 ## Renewal and rotation
 
-Read `expires_at` in the verified `stable/v1/index.json` as UTC Unix seconds.
+Read `expires_at` in the verified `stable/v2/index.json` as UTC Unix seconds.
 Aim to publish a higher signed index a week before each expiry. Expired
 caches and bundled snapshots cannot extend that deadline. Reusing an index
 version requires byte-identical signed content.
@@ -183,7 +205,7 @@ For a build with a reviewed first-use snapshot, verify the data checkout
 first. Set the absolute input path for this build only.
 
 ```sh
-EQ_LAUNCHER_DATA_DIR="$(cd ../eq-launcher-data/stable/v1 && pwd)" cargo build --locked --offline --release -p eq-launcher
+EQ_LAUNCHER_DATA_DIR="$(cd ../eq-launcher-data/stable/v2 && pwd)" cargo build --locked --offline --release -p eq-launcher
 ```
 
 The [build script](../crates/eq-install/build.rs) reads only `index.json`,

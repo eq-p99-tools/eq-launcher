@@ -14,9 +14,8 @@ fn control() -> Control<'static> {
 }
 
 fn fixture(root: &Path) -> Result<Vec<u8>> {
-    let mut files = vec![
-        json!({"path":"demo.s3d","component":"base","kind":"required","size":1,"sha256":"a".repeat(64)}),
-    ];
+    let mut files =
+        vec![json!({"path":"demo.s3d","component":"base","size":1,"sha256":"a".repeat(64)})];
     for (pack, name, body) in [
         ("one", "qeynos.txt", "map one"),
         ("one", "lake.txt", "new lake"),
@@ -28,10 +27,8 @@ fn fixture(root: &Path) -> Result<Vec<u8>> {
         let path = root.join(&relative);
         fs::create_dir_all(path.parent().unwrap())?;
         fs::write(&path, body)?;
-        files.push(
-            json!({"path":relative,"component":pack,"kind":"map","size":body.len(),
-            "sha256":crate::hash_file(&path,&control())?}),
-        );
+        files.push(json!({"path":relative,"component":pack,"size":body.len(),
+            "sha256":crate::hash_file(&path,&control())?}));
     }
     fs::create_dir_all(root.join("maps/player"))?;
     fs::write(root.join("maps/player/qeynos.txt"), "labels")?;
@@ -39,9 +36,9 @@ fn fixture(root: &Path) -> Result<Vec<u8>> {
     fs::write(root.join("maps/QEYNOS.TXT"), "my map")?;
     fs::write(root.join("maps/lake.txt"), "stock")?;
     Ok(serde_json::to_vec(&json!({
-        "schema":1,"revision":"map-test","generation":"titanium",
+        "schema":2,"revision":"map-test","generation":"titanium",
         "profiles":[{"id":"main","executable":"native","server":"eqemu","components":["base"],"optional":["one","two"]}],
-        "components":[{"id":"base"},{"id":"one"},{"id":"two"}],"files":files
+        "components":[{"id":"base","type":"content"},{"id":"one","type":"map_pack"},{"id":"two","type":"map_pack"}],"files":files
     }))?)
 }
 

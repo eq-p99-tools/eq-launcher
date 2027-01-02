@@ -1,6 +1,6 @@
 //! A named cursor is an optional cached source. No manifest path here
 //! authorizes writes to individual installed UI skins.
-use super::{Entry, Kind, Manifest, p99_version, validate_path, validate_publisher_url};
+use super::{Entry, Kind, Manifest, validate_path, validate_publisher_url};
 use anyhow::{Context, Result, ensure};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -82,7 +82,7 @@ pub(super) fn validate(doc: &Manifest) -> Result<BTreeSet<String>> {
             !c.graphics
                 && !c.overlay
                 && !c.default
-                && !p99_version(&c.id)
+                && !doc.server_layer(&c.id)
                 && c.requires.is_empty()
                 && c.overrides.is_empty()
                 && c.map_for.is_none()
@@ -116,19 +116,19 @@ mod tests {
 
     fn fixture() -> Value {
         let mut doc = json!({
-            "schema":1, "generation":"titanium","revision":"test",
+            "schema":2, "generation":"titanium","revision":"test",
             "profiles":[{"id":"native","server":"eqemu","executable":"native",
                 "components":["base"],"optional":["first","second"]}],
-            "components":[{"id":"base"}],
-            "files":[{"path":"zone.s3d","component":"base","kind":"required","size":1,"sha256":"a".repeat(64)}]
+            "components":[{"id":"base","type":"content"}],
+            "files":[{"path":"zone.s3d","component":"base","size":1,"sha256":"a".repeat(64)}]
         });
         for id in ["first", "second"] {
             let path = format!("cursors/{id}/arrow.cur");
             doc["components"].as_array_mut().unwrap().push(json!({
-                "id":id,"publisher":{"page":"https://drive.google.com/file/d/example/view","files":{(path.clone()):URL}}
+                "id":id,"type":"cursor","publisher":{"page":"https://drive.google.com/file/d/example/view","files":{(path.clone()):URL}}
             }));
             doc["files"].as_array_mut().unwrap().push(json!({
-                "path":path,"component":id,"kind":"skin","size":3,
+                "path":path,"component":id,"size":3,
                 "sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
             }));
         }

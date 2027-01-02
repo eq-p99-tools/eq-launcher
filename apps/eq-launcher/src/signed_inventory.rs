@@ -184,6 +184,7 @@ impl Launcher {
             }
             // A verified offline fallback is a successful refresh. On a hard
             // failure a previously loaded DLL pin must no longer be offered.
+            self.session.client_section = Default::default();
             self.update_p99(None);
             self.bundle = None;
             if matches!(self.catalog.name.as_str(), torrents::NAME | DEMO_NAME) {
@@ -223,6 +224,7 @@ impl Launcher {
         release: Option<eq_install::manifest::P99Release>,
         request: Option<Request>,
     ) -> Result<()> {
+        self.session.client_section = next.layout.clients();
         let packs = self.catalog.name == torrents::NAME;
         let changed = packs && next.bytes != self.catalog.bytes;
         let first = self.bundle.is_none();
@@ -244,6 +246,13 @@ impl Launcher {
                     }
                 }
                 next.conflict = next.selection().err().map(|e| e.to_string());
+            }
+            self.catalog.remember_clicks();
+            next.remembered = std::mem::take(&mut self.catalog.remembered);
+            let offered: std::collections::BTreeSet<_> =
+                next.options.iter().map(|c| &c.id).collect();
+            for clicks in next.remembered.values_mut() {
+                clicks.retain(|id, _| offered.contains(id));
             }
             self.catalog = next;
             self.include_damaged = false;
@@ -289,6 +298,9 @@ impl Launcher {
         }
     }
 }
+
+#[cfg(test)]
+mod compatibility;
 
 #[cfg(test)]
 mod tests {

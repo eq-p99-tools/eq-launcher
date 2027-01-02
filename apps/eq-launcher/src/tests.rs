@@ -35,15 +35,15 @@ fn managed_folder(root: &Path) -> Result<()> {
     fs::create_dir(root)?;
     fs::write(root.join("eqgame.exe"), b"fixture only")?;
     let doc = serde_json::json!({
-        "schema":1,"revision":"titanium-cds-1","generation":"titanium",
+        "schema":2,"revision":"titanium-cds-1","generation":"titanium",
         "profiles":[{"id":"titanium","server":"eqemu","executable":"original","components":["titanium"]}],
-        "components":[{"id":"titanium"}],
+        "components":[{"id":"titanium","type":"content"}],
         "files":[
-            {"path":"eqgame.exe","component":"titanium","kind":"required","size":12,
+            {"path":"eqgame.exe","component":"titanium","size":12,
              "sha256":eq_install::hash_file(&root.join("eqgame.exe"), &eq_install::Control {
                 cancel: &false.into(), progress: &|_, _| {}
              })?},
-            {"path":"test.dat","component":"titanium","kind":"required","size":1,"sha256":"0".repeat(64)}]
+            {"path":"test.dat","component":"titanium","size":1,"sha256":"0".repeat(64)}]
     });
     fs::write(root.join(titanium::INVENTORY), serde_json::to_vec(&doc)?)?;
     Ok(())
@@ -1724,18 +1724,22 @@ fn installer_blocks_unaffordable_or_unknown_transfers_before_start() -> Result<(
 #[test]
 fn expansions_start_in_release_order_with_kunark_and_velious_only() -> Result<()> {
     let mut doc: serde_json::Value = serde_json::from_slice(&Catalog::demo()?.bytes)?;
+    doc["sections"][0]["entries"] = serde_json::json!(["kunark", "velious", "luclin"]);
     for (id, order) in [("velious", 2), ("kunark", 1)] {
         doc["components"]
             .as_array_mut()
             .unwrap()
-            .push(serde_json::json!({"id":id, "order":order, "default":true}));
+            .push(serde_json::json!({"id":id,"type":"content", "order":order, "default":true}));
         doc["profiles"][0]["optional"]
             .as_array_mut()
             .unwrap()
             .push(serde_json::json!(id));
-        doc["files"].as_array_mut().unwrap().push(serde_json::json!({
-            "component":id,"kind":"required","size":1,"sha256":"0".repeat(64),"path":format!("{id}.s3d")
-        }));
+        doc["files"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "component":id,"size":1,"sha256":"0".repeat(64),"path":format!("{id}.s3d")
+            }));
     }
     let mut catalog = Catalog::load(serde_json::to_vec(&doc)?, "Synthetic differences".into())?;
     let defaults = BTreeSet::from(["kunark".to_string(), "velious".to_string()]);
@@ -1774,16 +1778,18 @@ fn expansions_start_in_release_order_with_kunark_and_velious_only() -> Result<()
 fn expansion_preferences_follow_manifest_metadata_even_for_new_ids() -> Result<()> {
     use serde_json::json;
     let mut doc: serde_json::Value = serde_json::from_slice(&Catalog::demo()?.bytes)?;
+    doc["sections"][0]["entries"] = json!(["planes", "luclin", "future", "velious", "kunark"]);
     doc["profiles"][0]["optional"] = json!(["velious", "planes", "kunark", "luclin", "future"]);
-    for item in [
+    for mut item in [
         json!({"id":"velious"}),
         json!({"id":"planes","order":3,"default":true}),
         json!({"id":"kunark","default":false}),
         json!({"id":"future","order":u32::MAX}),
     ] {
+        item["type"] = json!("content");
         let id = item["id"].as_str().unwrap();
         doc["files"].as_array_mut().unwrap().push(json!({
-            "component":id,"kind":"required","size":1,"sha256":"0".repeat(64),"path":format!("{id}.s3d")
+            "component":id,"size":1,"sha256":"0".repeat(64),"path":format!("{id}.s3d")
         }));
         doc["components"].as_array_mut().unwrap().push(item);
     }

@@ -488,6 +488,7 @@ mod tests {
 
     fn fixture(paths: &[&str]) -> Selection {
         Selection {
+            server_component: None,
             revision: "r1".into(),
             generation: "synthetic".into(),
             files: paths

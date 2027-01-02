@@ -56,7 +56,7 @@ impl Detected {
             }
         }
         selection.files.retain(|e| {
-            if super::p99_version(&e.component) {
+            if selection.server_component.as_ref() == Some(&e.component) {
                 paths.remove(&e.path.to_ascii_lowercase());
                 return true;
             }
@@ -120,8 +120,8 @@ fn candidates(doc: &Manifest, profile: &str, ma: bool) -> Result<Vec<Candidate>>
         if graphics.contains(id.as_str()) {
             // Both clients can point at a folder modified by a pre-launcher
             // texture pack. Only MA also checks independent named copies.
-            let legacy = super::v1::legacy_id(id);
-            if graphics.contains(legacy.as_str())
+            if let Some(legacy) = doc.replacement(id)
+                && graphics.contains(legacy.as_str())
                 && doc
                     .profiles
                     .iter()
@@ -226,6 +226,7 @@ fn observe<'a>(
         return Ok(BTreeMap::new());
     }
     let query = Selection {
+        server_component: None,
         generation: doc.generation.clone(),
         revision: doc.revision.clone(),
         files: expected.values().copied().cloned().collect(),
@@ -287,7 +288,12 @@ pub(crate) fn installed_server(
     for id in doc
         .profiles
         .iter()
-        .filter_map(super::Profile::p99_component)
+        .filter_map(|p| {
+            p.components
+                .iter()
+                .find(|id| doc.server_layer(id))
+                .map(String::as_str)
+        })
         .collect::<BTreeSet<_>>()
     {
         let files: Vec<_> = doc
@@ -332,7 +338,7 @@ pub(crate) fn managed_graphics(
         for stock in selected
             .files
             .iter()
-            .filter(|f| f.kind == Kind::Required && !super::p99_version(&f.component))
+            .filter(|f| f.kind == Kind::Required && !doc.server_layer(&f.component))
         {
             let base = active.get(&stock.path).unwrap_or(stock);
             let mut ids: BTreeSet<_> = BTreeSet::new();
@@ -352,7 +358,9 @@ pub(crate) fn managed_graphics(
 }
 
 fn managed_base(doc: &Manifest, selected: &Selection, id: &str) -> Result<BTreeMap<String, Entry>> {
-    let legacy = super::v1::legacy_id(id);
+    let Some(legacy) = doc.replacement(id) else {
+        return Ok(BTreeMap::new());
+    };
     let Some(graphics) = doc.components.iter().find(|c| c.graphics && c.id == legacy) else {
         return Ok(BTreeMap::new());
     };
@@ -372,8 +380,10 @@ fn managed_base(doc: &Manifest, selected: &Selection, id: &str) -> Result<BTreeM
         .iter()
         .filter(|e| {
             e.kind == Kind::Required
-                && !super::p99_version(&e.component)
-                && super::v1::native_id(&e.component).is_none()
+                && matches!(
+                    doc.layout.roles.get(&e.component),
+                    Some(super::sections::EntryType::Content)
+                )
                 && !e.path.contains('/')
                 && e.path.ends_with(".s3d")
         })
@@ -399,7 +409,7 @@ fn managed_base(doc: &Manifest, selected: &Selection, id: &str) -> Result<BTreeM
                     && excluded.contains(f.path.as_str())
                     && graphics.overrides.contains(&f.component)
                     && !primary.contains(&f.component)
-                    && !super::p99_version(&f.component)
+                    && !doc.server_layer(&f.component)
             })
             .map(|e| e.path.as_str()),
     );
@@ -457,14 +467,14 @@ pub fn packs(
     // the final match count. Named pack folders keep their full scope.
     let mut server_paths = BTreeSet::new();
     let candidates = candidates(&doc, profile, ma)?;
-    for server in candidates.iter().filter(|o| super::p99_version(&o.id)) {
+    for server in candidates.iter().filter(|o| doc.server_layer(&o.id)) {
         if matches_layer(&root, &doc, &server.files, control)? {
             server_paths.extend(server.files.iter().map(|e| key(&e.path)));
             result.selected.insert(server.id.clone());
         }
     }
     for mut option in candidates {
-        if super::p99_version(&option.id) {
+        if doc.server_layer(&option.id) {
             continue;
         }
         option
@@ -578,14 +588,8 @@ mod tests {
     use serde_json::json;
     use std::{fs, sync::atomic::AtomicBool};
 
-    fn file(id: &str, path: &str, kind: Kind, bytes: &[u8]) -> Entry {
-        Entry {
-            path: path.into(),
-            component: id.into(),
-            kind,
-            size: bytes.len() as u64,
-            sha256: sha256(bytes),
-        }
+    fn file(id: &str, path: &str, _kind: Kind, bytes: &[u8]) -> serde_json::Value {
+        json!({"component":id,"path":path,"size":bytes.len(),"sha256":sha256(bytes)})
     }
 
     #[test]
@@ -599,7 +603,7 @@ mod tests {
         doc["components"]
             .as_array_mut()
             .unwrap()
-            .push(json!({"id":"p99-v91"}));
+            .push(json!({"id":"p99-v91","type":"server_layer","server":"p99","version":91}));
         doc["profiles"][0]["optional"]
             .as_array_mut()
             .unwrap()
@@ -676,7 +680,7 @@ mod tests {
             ));
         }
         Ok(serde_json::to_vec(&json!({
-            "schema":1, "revision":"test", "generation":"titanium",
+            "schema":2, "revision":"test", "generation":"titanium",
             "profiles":[
                 {"id":"primary", "server":"eqemu", "executable":"native", "components":["classic","base"],
                  "optional":["kunark","luclin","atlas","other","originals","hd","sharp","ui","extra"]},
@@ -684,11 +688,11 @@ mod tests {
                  "components":["classic","kunark"], "optional":["legacy-hd","legacy-sharp"]}
             ],
             "components":[
-                {"id":"classic"},{"id":"kunark"},{"id":"luclin"},{"id":"ui","requires":["dependency"]},{"id":"atlas"},
-                {"id":"other"},{"id":"originals"},{"id":"base"},{"id":"extra"},{"id":"dependency"},
-                {"id":"hd","graphics":true},{"id":"sharp","graphics":true},
-                {"id":"legacy-hd","graphics":true,"requires":["kunark"],"overrides":["kunark"]},
-                {"id":"legacy-sharp","graphics":true,"requires":["classic"],"overrides":["classic"]}
+                {"id":"classic","type":"content"},{"id":"kunark","type":"content"},{"id":"luclin","type":"content"},{"id":"ui","type":"ui_skin","requires":["dependency"]},{"id":"atlas","type":"map_pack"},
+                {"id":"other","type":"map_pack"},{"id":"originals","type":"map_pack","stock":true},{"id":"base","type":"content"},{"id":"extra","type":"content"},{"id":"dependency","type":"content"},
+                {"id":"hd","type":"graphics_pack"},{"id":"sharp","type":"graphics_pack"},
+                {"id":"legacy-hd","type":"graphics_replacement","for":"hd","requires":["kunark"],"overrides":["kunark"]},
+                {"id":"legacy-sharp","type":"graphics_replacement","for":"sharp","requires":["classic"],"overrides":["classic"]}
             ],
             "files":files
         }))?)
@@ -718,7 +722,7 @@ mod tests {
         doc["components"]
             .as_array_mut()
             .unwrap()
-            .push(json!({"id":"p99-v91"}));
+            .push(json!({"id":"p99-v91","type":"server_layer","server":"p99","version":91}));
         doc["files"].as_array_mut().unwrap().push(json!(file(
             "p99-v91",
             "zone.s3d",
@@ -955,6 +959,13 @@ mod tests {
             .find(|f| f.path == loose)
             .unwrap()
             .component = "p99-v62".into();
+        assert!(
+            inspect(&both, &stock, false)
+                .files
+                .iter()
+                .all(|e| e.path != loose)
+        );
+        stock.server_component = Some("p99-v62".into());
         for scan in [false, true] {
             let selected = inspect(&both, &stock, scan);
             assert_eq!(selected.files.iter().filter(|e| e.path == loose).count(), 1);

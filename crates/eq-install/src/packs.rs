@@ -132,6 +132,7 @@ mod tests {
 
     fn selection(paths: &[&str]) -> Selection {
         Selection {
+            server_component: None,
             revision: "demo".into(),
             generation: "titanium".into(),
             files: paths

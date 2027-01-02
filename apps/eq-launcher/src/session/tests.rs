@@ -914,3 +914,17 @@ fn reuse_standalone_without_relaunch_or_preference_changes() -> Result<()> {
     assert_eq!(fs::read(f.config)?, ini);
     one_call(&f.proxy, f.proxy.parent().unwrap(), &[])
 }
+
+#[test]
+fn titanium_selection_does_not_require_an_installed_game() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut session = Session {
+        root: root.path().to_owned(),
+        native: Some(root.path().join("ma")),
+        offline: true,
+        ..Session::default()
+    };
+    session.select_titanium();
+    assert!(!session.is_ma() && !session.offline && session.message.is_none());
+    Ok(())
+}

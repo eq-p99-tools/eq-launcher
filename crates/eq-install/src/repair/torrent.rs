@@ -716,7 +716,7 @@ pub fn preview_combined(
     let signed_paths = match options.signed {
         Some(release) if options.include_damaged => {
             release.recheck(control)?;
-            let mut paths = signed_replacements(release.catalog(), sources.torrents)?;
+            let mut paths = signed_replacements(release.layers(), sources.torrents)?;
             if sources
                 .publisher
                 .iter()
@@ -825,6 +825,7 @@ fn mixed_stage_accepts_only_verified_publishers_and_empty_torrent_slots() -> Res
         })
         .collect();
     let selected = Selection {
+        server_component: None,
         revision: "test".into(),
         generation: "test".into(),
         files,
@@ -868,6 +869,7 @@ fn overlay_edits_require_the_exact_signed_entry_and_explicit_approval() -> Resul
         sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(),
     };
     let selected = Selection {
+        server_component: None,
         revision: "test".into(),
         generation: "test".into(),
         files: vec![file.clone()],
@@ -928,9 +930,12 @@ fn overlay_edits_require_the_exact_signed_entry_and_explicit_approval() -> Resul
     Ok(())
 }
 
-pub(super) fn signed_replacements(signed: &[u8], available: &[Entry]) -> Result<HashSet<String>> {
+pub(super) fn signed_replacements(
+    signed: &catalog::Catalog,
+    available: &[Entry],
+) -> Result<HashSet<String>> {
     ensure!(
-        catalog::parse(signed)?.available() == available,
+        signed.available() == available,
         "Repair inventory differs from the signed catalog"
     );
     let mut paths = HashSet::new();
@@ -1072,7 +1077,7 @@ pub(super) fn preview_impl(
                 if file.kind == Kind::Required
                     // A selected server replacement wins even when an older
                     // graphics pack is still installed at its destination.
-                    && !crate::manifest::p99_version(&file.component)
+                    && selected.server_component.as_ref() != Some(&file.component)
                     && previous.as_ref().is_some_and(|actual| {
                         textures.contains(&(
                             file.path.to_ascii_lowercase(),
@@ -1131,12 +1136,9 @@ pub(super) fn preview_impl(
         base,
         parent,
         matched_components,
-        server_component: selected
-            .files
-            .iter()
-            .find(|e| crate::manifest::p99_version(&e.component))
-            .map(|e| e.component.clone()),
+        server_component: selected.server_component.clone(),
         approved: Selection {
+            server_component: selected.server_component.clone(),
             revision: selected.revision.clone(),
             generation: selected.generation.clone(),
             files: additions,

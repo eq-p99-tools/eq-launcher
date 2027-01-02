@@ -28,7 +28,7 @@ fn rollback_restores_first_and_keeps_concurrent_edit_to_second() -> Result<()> {
         fs::write(target.join(name), b"stock")?;
         fs::write(donor.join(name), b"bright")?;
         let original = entry(name, &target.join(name), "stock", &ctl)?;
-        let desired = entry(name, &donor.join(name), "legacy-bright", &ctl)?;
+        let desired = entry(name, &donor.join(name), "bright", &ctl)?;
         textures.push(TextureChange {
             original,
             desired: desired.clone(),
@@ -107,7 +107,7 @@ fn malformed_change_records_cannot_authorize_writes() {
     };
     change.variants[0].component = "legacy-../bad".into();
     assert!(validate(&change).is_err());
-    change.variants[0].component = "legacy-bright".into();
+    change.variants[0].component = "bright".into();
     change.desired.sha256 = "1".repeat(64);
     assert!(validate(&change).is_err());
 }

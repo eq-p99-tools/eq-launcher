@@ -36,6 +36,7 @@ impl Fixture {
     }
     fn repo(&self) -> Repository<'_> {
         Repository {
+            channel: CHANNEL,
             directory: self.dir.path().join("cache"),
             source: Source::Local(self.dir.path().join("remote")),
             bootstrap: None,
@@ -50,15 +51,16 @@ impl Fixture {
         version: u64,
         modify: impl FnOnce(&mut Value, &mut Value, &mut Value),
     ) -> Result<()> {
-        let file = json!({"path":"example.s3d","component":"base","kind":"required","size":4,"sha256":sha256(b"demo")});
-        let mut manifest = json!({"schema":1,"revision":format!("test-{version}"),"generation":"titanium",
+        let file =
+            json!({"path":"example.s3d","component":"base","size":4,"sha256":sha256(b"demo")});
+        let mut manifest = json!({"schema":2,"revision":format!("test-{version}"),"generation":"titanium",
             "profiles":[{"id":"classic","server":"eqemu","executable":"native","components":["base"]}],
-            "components":[{"id":"base"}],"files":[file]});
-        let mut catalog = json!({"schema":1,"layers":[{
+            "components":[{"id":"base","type":"content"}],"files":[file]});
+        let mut catalog = json!({"schema":2,"layers":[{
             "id":"base","version":"r1","torrent":"base.torrent","sha256":sha256(b"mock"),
             "infohash":"a".repeat(40),"files":[file]}]});
         let mut index = json!({"schema":1,"version":version,"key_id":self.key.id,
-            "channel":"stable","issued_at":900,"expires_at":1100});
+            "channel":CHANNEL,"issued_at":900,"expires_at":1100});
         modify(&mut index, &mut manifest, &mut catalog);
         // Include noncanonical formatting: cache reuse must preserve exact bytes.
         let manifest = format!("{}\r\n", serde_json::to_string_pretty(&manifest)?);
@@ -85,14 +87,14 @@ fn refresh(repo: &Repository<'_>) -> Result<Release> {
 
 #[test]
 fn signed_https_overlay_members_cannot_be_substituted_or_turned_into_torrents() -> Result<()> {
-    use crate::repair::torrent::{catalog, signed_overlay_paths};
+    use crate::repair::torrent::signed_overlay_paths;
     let f = Fixture::new("overlay")?;
     let repo = f.repo();
     let path = "graphics/packs/detail/example.s3d/face.bmp";
     f.write(1, |_, m, _| {
         m["profiles"][0]["optional"] = json!(["detail"]);
         m["components"].as_array_mut().unwrap().push(json!({
-            "id":"detail", "graphics":true, "overlay":true,
+            "id":"detail", "type":"texture_addon",
             "publisher":{"page":"https://www.project1999.com/forums/", "archives":[{
                 "url":"https://www.eqinterface.com/example.zip", "size":123,
                 "sha256":sha256(b"zip"), "strip_prefix":"",
@@ -100,7 +102,7 @@ fn signed_https_overlay_members_cannot_be_substituted_or_turned_into_torrents() 
             }]}
         }));
         m["files"].as_array_mut().unwrap().push(json!({
-            "path":path, "component":"detail", "kind":"skin", "size":3, "sha256":sha256(b"abc")
+            "path":path, "component":"detail", "size":3, "sha256":sha256(b"abc")
         }));
     })?;
     let release = refresh(&repo)?;
@@ -108,7 +110,7 @@ fn signed_https_overlay_members_cannot_be_substituted_or_turned_into_torrents() 
     let mut members = crate::manifest::overlay_files(release.manifest())?;
     assert_eq!(members.len(), 1);
     assert!(signed_overlay_paths(&release, &members)?.contains(path));
-    assert!(catalog::parse(release.catalog())?.group(&members).is_err());
+    assert!(release.layers().group(&members).is_err());
     members[0].sha256 = sha256(b"bad");
     assert!(signed_overlay_paths(&release, &members)?.is_empty());
     members[0].sha256 = sha256(b"abc");
@@ -124,22 +126,27 @@ fn manifest_cannot_override_a_torrent_tracker() -> Result<()> {
     f.write(1, |_, m, _| {
         m["tracker"] = json!("https://alternate.example.org/announce")
     })?;
-    assert!(repo.update(Settings::default(), &control()).is_err());
-    assert!(!repo.path().exists());
+    let release = repo.update(Settings::default(), &control())?;
+    // Future top-level metadata cannot configure a tracker. Publishers must
+    // still see the unknown key before signing a release.
+    let err = manifest::Parsed::parse(release.manifest())?
+        .check_publication()
+        .unwrap_err();
+    assert!(err.to_string().contains("manifest.tracker"));
     f.publish(2)?;
     assert_eq!(refresh(&repo)?.version(), 2);
     Ok(())
 }
 
 #[test]
-fn stable_v1_uses_an_independent_cache_and_rejects_pre_v1_releases() -> Result<()> {
+fn stable_v2_has_an_independent_cache_and_version_floor() -> Result<()> {
     let configured = production()?;
-    assert!(matches!(configured.source, Source::Https(ref url) if url.ends_with("/stable/v1")));
+    assert!(matches!(configured.source, Source::Https(ref url) if url.ends_with("/stable/v2")));
     let config = crate::config_dir()?;
     let relative = configured.directory.strip_prefix(config)?;
-    assert_eq!(relative, Path::new("data-releases/stable/v1"));
+    assert_eq!(relative, Path::new("data-releases/stable/v2"));
 
-    let f = Fixture::new("v1")?;
+    let f = Fixture::new("separate")?;
     let mut legacy = f.repo();
     legacy.directory = f.dir.path().join("data-releases");
     f.publish(9)?;
@@ -238,7 +245,12 @@ fn historical_catalog_identifies_old_maps_but_cannot_supply_downloads() -> Resul
     f.write(1, |_, m, c| {
         let mut file = m["files"][0].clone();
         file["path"] = "maps/example.txt".into();
-        file["kind"] = "map".into();
+        file["component"] = "stock".into();
+        m["components"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"stock","type":"map_pack","stock":true}));
+        m["profiles"][0]["components"] = json!(["base", "stock"]);
         m["files"].as_array_mut().unwrap().push(file.clone());
         c["layers"][0]["files"].as_array_mut().unwrap().push(file);
     })?;
@@ -260,8 +272,13 @@ fn historical_catalog_identifies_old_maps_but_cannot_supply_downloads() -> Resul
 
 fn publish_map(f: &Fixture, version: u64, content: u8) -> Result<Release> {
     f.write(version, |_, m, c| {
-        let file = json!({"path":"maps/example.txt","kind":"map","component":"base",
+        let file = json!({"path":"maps/example.txt","component":"stock",
             "size":1,"sha256":sha256(&[content])});
+        m["components"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"stock","type":"map_pack","stock":true}));
+        m["profiles"][0]["components"] = json!(["base", "stock"]);
         m["files"].as_array_mut().unwrap().push(file.clone());
         c["layers"][0]["files"].as_array_mut().unwrap().push(file);
     })?;
@@ -452,12 +469,31 @@ fn bad_updates_leave_the_verified_record_unchanged() -> Result<()> {
         })?;
         rejected()?;
     }
-    f.write(4, |_, m, _| m["schema"] = 2.into())?;
-    rejected()?;
+    f.write(4, |_, m, _| m["schema"] = 1.into())?;
+    assert_eq!(
+        refresh(&repo).unwrap_err().to_string(),
+        "This file list needs a newer launcher"
+    );
+    assert_eq!(fs::read(repo.path())?, saved);
+    // Never revive the cached profile when its replacement is unavailable.
     f.write(4, |_, m, _| m["profiles"][0]["server"] = "takp".into())?;
-    rejected()?;
+    assert_eq!(
+        refresh(&repo).unwrap_err().to_string(),
+        manifest::v2::UPGRADE_MESSAGE
+    );
+    assert_eq!(fs::read(repo.path())?, saved);
+    f.write(4, |_, m, _| m["components"][0]["enabled"] = false.into())?;
+    assert_eq!(
+        refresh(&repo).unwrap_err().to_string(),
+        manifest::v2::PAUSED_MESSAGE
+    );
+    assert_eq!(fs::read(repo.path())?, saved);
     f.write(4, |_, _, c| c["schema"] = 0.into())?;
-    rejected()?;
+    assert_eq!(
+        refresh(&repo).unwrap_err().to_string(),
+        "This file list needs a newer launcher"
+    );
+    assert_eq!(fs::read(repo.path())?, saved);
     f.write(4, |_, _, c| {
         c["layers"][0]["files"][0]["sha256"] = sha256(b"evil").into()
     })?;
@@ -548,5 +584,39 @@ fn a_broken_or_linked_cache_is_never_accepted_as_first_use() -> Result<()> {
     raw["checkpoint"]["version"] = 1.into();
     fs::write(repo.path(), serde_json::to_vec(&raw)?)?;
     assert!(refresh(&repo).is_err());
+    Ok(())
+}
+
+#[test]
+fn identical_v2_history_uses_the_signed_catalog_digest() -> Result<()> {
+    let f = Fixture::new("data")?;
+    let mut repo = f.repo();
+    repo.channel = CHANNEL;
+    let publish = |version| -> Result<Release> {
+        f.write(version, |idx, m, c| {
+            idx["channel"] = CHANNEL.into();
+            m["schema"] = 2.into();
+            m["components"][0]["type"] = "content".into();
+            c["schema"] = 2.into();
+            m["files"][0].as_object_mut().unwrap().remove("kind");
+            m["files"].as_array_mut().unwrap().push(json!({
+                "path":"maps/example.txt", "component":"stock", "size":1, "sha256":sha256(b"x")
+            }));
+            m["components"].as_array_mut().unwrap().push(json!({
+                "id":"stock", "type":"map_pack", "stock":true
+            }));
+            m["profiles"][0]["components"] = json!(["base", "stock"]);
+            c["layers"][0]["files"] = m["files"].clone();
+        })?;
+        refresh(&repo)
+    };
+    let old = publish(10)?;
+    let current = publish(11)?;
+    preferences::save(&repo.directory.join(HISTORY[0]), old.record.as_ref())?;
+    assert_eq!(
+        current.catalog_sha256(),
+        sha256(current.record.catalog.as_bytes())
+    );
+    assert!(repo.previous_packs(&current)?.is_empty());
     Ok(())
 }

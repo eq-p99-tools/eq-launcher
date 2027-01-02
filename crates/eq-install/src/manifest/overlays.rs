@@ -15,6 +15,18 @@ pub(crate) struct Composition {
 }
 
 impl Composition {
+    pub(super) fn has_base(&self, layout: &v2::Layout, files: &[Entry]) -> bool {
+        files.iter().any(|f| {
+            f.path == self.archive
+                && f.kind == Kind::Required
+                && !matches!(
+                    layout.roles.get(&f.component),
+                    Some(sections::EntryType::ServerLayer)
+                )
+                && f.sha256 == self.base_sha256
+        })
+    }
+
     pub fn entry(&self) -> Entry {
         Entry {
             path: self.archive.clone(),
@@ -69,13 +81,13 @@ pub(super) fn validate(doc: &Manifest) -> Result<()> {
         crate::packs::validate_pack_id(&c.id)?;
         ensure!(
             c.graphics
-                && super::v1::native_id(&c.id).is_none()
+                && c.replaces.is_none()
                 && c.overrides.is_empty()
                 && c.requires.is_empty()
                 && !doc
                     .components
                     .iter()
-                    .any(|o| o.id == super::v1::legacy_id(&c.id))
+                    .any(|o| o.replaces.as_ref() == Some(&c.id))
                 && doc
                     .profiles
                     .iter()
@@ -117,11 +129,7 @@ pub(super) fn validate(doc: &Manifest) -> Result<()> {
                 && valid_pin(&r.base_sha256)
                 && !r.overlays.is_empty()
                 && r.overlays.windows(2).all(|w| w[0] < w[1])
-                && keys.insert((&r.archive, &r.base_sha256, &r.overlays))
-                && doc.files.iter().any(|f| f.path == r.archive
-                    && f.kind == Kind::Required
-                    && !p99_version(&f.component)
-                    && f.sha256 == r.base_sha256),
+                && keys.insert((&r.archive, &r.base_sha256, &r.overlays)),
             "Invalid or duplicate archive composition for {}",
             r.archive
         );

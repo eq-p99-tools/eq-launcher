@@ -136,7 +136,7 @@ fn cache_file(entry: &Entry, stock: &Entry) -> Entry {
     } else if overlay::generated(entry) {
         format!("{CACHE}/composed/{}/{}", entry.sha256, entry.path)
     } else {
-        format!("graphics/packs/{}/{}", entry.graphics_pack_id(), entry.path)
+        format!("graphics/packs/{}/{}", entry.component, entry.path)
     };
     Entry {
         path,
@@ -171,7 +171,7 @@ fn validate(change: &TextureChange) -> Result<()> {
         );
     }
     for variant in &change.variants {
-        packs::validate_pack_id(variant.graphics_pack_id())?;
+        packs::validate_pack_id(&variant.component)?;
     }
     ensure!(
         change.desired == change.original || change.variants.contains(&change.desired),
@@ -224,11 +224,7 @@ fn donor_source(
     }
     let root = plan.donor.as_ref().context("Missing graphics donor")?;
     let mut file = Entry {
-        path: format!(
-            "graphics/packs/{}/{}",
-            desired.graphics_pack_id(),
-            desired.path
-        ),
+        path: format!("graphics/packs/{}/{}", desired.component, desired.path),
         ..desired.clone()
     };
     if size(root, &file)?.is_none() {
@@ -292,7 +288,7 @@ fn preview_one(
                 present == previous.is_some()
                     && entry == desired
                     && entry != stock
-                    && incoming.component == desired.graphics_pack_id()
+                    && incoming.component == desired.component
                     && incoming.size == file.size
                     && incoming.sha256 == file.sha256,
                 "Graphics download changed. Review the installation again."

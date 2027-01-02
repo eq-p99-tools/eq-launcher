@@ -1,6 +1,6 @@
 //! Full Titanium media installation into a new directory. Keep this separate
 //! from donor repair: only the exact qualified media may supply executables.
-mod discs;
+pub(crate) mod discs;
 pub(crate) mod fetch;
 mod images;
 pub mod p99;
@@ -520,22 +520,26 @@ fn read_images(
     Ok(paths)
 }
 
-fn inventory(files: &[Entry]) -> Result<Vec<u8>> {
+fn inventory(entries: &[Entry]) -> Result<Vec<u8>> {
+    let files = entries
+        .iter()
+        .map(manifest::v2::File::from)
+        .collect::<Vec<_>>();
     if let Some(component) = files
         .iter()
         .map(|f| &f.component)
         .find(|id| id.starts_with("p99-v"))
     {
         return Ok(serde_json::to_vec(&serde_json::json!({
-            "schema":1,"revision":format!("titanium-{component}"),"generation":"titanium",
+            "schema":2,"revision":format!("titanium-{component}"),"generation":"titanium",
             "profiles":[{"id":"titanium","server":"p99","executable":"original","components":["titanium",component]}],
-            "components":[{"id":"titanium"},{"id":component}],"files":files
+            "components":[{"id":"titanium","type":"content"},{"id":component,"type":"server_layer","server":"p99","version":component[5..].parse::<u32>()?,"ui_files":entries.iter().filter(|e|e.component==*component&&e.kind==crate::Kind::Skin).map(|e|&e.path).collect::<Vec<_>>()}],"files":files
         }))?);
     }
     Ok(serde_json::to_vec(&serde_json::json!({
-        "schema":1,"revision":"titanium-cds-1","generation":"titanium",
+        "schema":2,"revision":"titanium-cds-1","generation":"titanium",
         "profiles":[{"id":"titanium","server":"eqemu","executable":"original","components":["titanium"]}],
-        "components":[{"id":"titanium"}],"files":files
+        "components":[{"id":"titanium","type":"content"}],"files":files
     }))?)
 }
 

@@ -17,6 +17,7 @@ pub(super) struct Layers {
 #[derive(Clone, Debug)]
 pub(super) struct Build {
     pub base: Entry,
+    pub(super) named_base: bool,
     textures: Vec<Entry>,
 }
 
@@ -29,7 +30,6 @@ impl Layers {
         target: &Root,
         bytes: &[u8],
         profile: &str,
-        extras: &[String],
         ids: &[String],
         changes: &mut Vec<TextureChange>,
     ) -> Result<Self> {
@@ -40,10 +40,10 @@ impl Layers {
             "Duplicate texture add-on"
         );
         let mut result = Self {
-            pack: extras
-                .first()
-                .and_then(|s| manifest::v1::native_id(s))
-                .map(str::to_owned),
+            pack: changes
+                .iter()
+                .find(|c| c.desired != c.original)
+                .map(|c| c.desired.component.clone()),
             overlays: selected,
             builds: BTreeMap::new(),
         };
@@ -64,11 +64,12 @@ impl Layers {
         // An add-on may target a stock archive no full replacement uses.
         let archives: BTreeSet<_> = recipes.iter().map(|r| r.archive.as_str()).collect();
         let existing: BTreeSet<_> = changes.iter().map(|c| c.original.path.clone()).collect();
-        for e in manifest::resolve(bytes, profile, &[])?.files {
+        let selection = manifest::resolve(bytes, profile, &[])?;
+        for e in selection.files {
             if !archives.contains(e.path.as_str()) || existing.contains(&e.path) {
                 continue;
             }
-            if manifest::p99_version(&e.component) {
+            if selection.server_component.as_ref() == Some(&e.component) {
                 requested.remove(e.path.as_str());
                 continue;
             }
@@ -119,6 +120,7 @@ impl Layers {
                     path.clone(),
                     Build {
                         base: change.desired.clone(),
+                        named_base: change.desired != change.original,
                         textures,
                     },
                 );
@@ -127,7 +129,7 @@ impl Layers {
         }
         ensure!(
             requested.is_empty(),
-            "Missing original archive for selected texture add-ons"
+            "No verified combination of these texture add-ons for the selected archives"
         );
         ensure!(
             ids.is_empty() || !result.builds.is_empty(),
@@ -155,7 +157,7 @@ pub(super) fn inputs(
                 present == old.is_some()
                     && incoming.size == file.size
                     && incoming.sha256 == file.sha256
-                    && incoming.component == file.graphics_pack_id(),
+                    && incoming.component == file.component,
                 "Changed texture add-on download"
             );
             if let Some(previous) = old {
@@ -210,13 +212,9 @@ impl Build {
             );
             Ok(data)
         };
-        let base = if manifest::v1::native_id(&self.base.component).is_some() {
+        let base = if self.named_base {
             Entry {
-                path: format!(
-                    "graphics/packs/{}/{}",
-                    self.base.graphics_pack_id(),
-                    self.base.path
-                ),
+                path: format!("graphics/packs/{}/{}", self.base.component, self.base.path),
                 ..self.base.clone()
             }
         } else {

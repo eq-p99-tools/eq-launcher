@@ -356,7 +356,13 @@ mod tests {
         let mut source = publisher(&mut doc).clone();
         source["page"] = "https://www.redguides.com/community/resources/example.123/".into();
         source["archives"][0]["url"] = "https://www.eqmaps.info/example.zip".into();
-        source["archives"][0]["destination"] = "maps/packs/demo".into();
+        source["archives"][0]["destination"] = "maps/packs/maps".into();
+        doc["components"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|c| c["id"] == "maps")
+            .unwrap()["stock"] = false.into();
         doc["components"]
             .as_array_mut()
             .unwrap()
@@ -369,7 +375,7 @@ mod tests {
             .unwrap()
             .iter_mut()
             .find(|c| c["component"] == "maps")
-            .unwrap()["path"] = "maps/packs/demo/zones.txt".into();
+            .unwrap()["path"] = "maps/packs/maps/zones.txt".into();
         source["archives"][0]["destination"] = "graphics/packs/eq-classic-hd".into();
         doc["components"]
             .as_array_mut()
@@ -432,14 +438,23 @@ mod tests {
             ("destination", json!("uifiles/other")),
             ("destination", json!("../uifiles/demo-rustle")),
             ("destination", json!("uifiles")),
-            ("redirect", json!(true)),
-            ("command", json!("cmd")),
         ] {
             let mut doc = original.clone();
             publisher(&mut doc)["archives"][0][key] = value;
             rejects(&doc);
         }
         let mut doc = original.clone();
+        // Unknown archive instructions disable the whole source, even if
+        // the user explicitly requests it. Other choices stay available.
+        for (key, value) in [("redirect", json!(true)), ("command", json!("cmd"))] {
+            let mut changed = original.clone();
+            publisher(&mut changed)["archives"][0][key] = value;
+            let bytes = serde_json::to_vec(&changed).unwrap();
+            let parsed = super::super::Parsed::parse(&bytes).unwrap();
+            assert!(parsed.check_publication().is_err());
+            assert!(super::super::resolve(&bytes, "classic", &[]).is_ok());
+            assert!(super::super::resolve(&bytes, "classic", &["skin-rustle".into()]).is_err());
+        }
         let duplicate = publisher(&mut doc)["archives"][0].clone();
         publisher(&mut doc)["archives"]
             .as_array_mut()

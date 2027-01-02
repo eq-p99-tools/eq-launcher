@@ -173,7 +173,7 @@ fn managed(root: &Root) -> Result<(Entry, u32, Vec<Entry>)> {
     // Compare against the generator including the original file ordering.
     // This rejects extra profiles, optional layers and alternate ownership.
     let doc: serde_json::Value = serde_json::from_slice(&bytes)?;
-    let files: Vec<Entry> = serde_json::from_value(doc["files"].clone())?;
+    let files = crate::manifest::Parsed::parse(bytes.as_ref())?.into_files();
     ensure!(
         files.len() == selected.files.len()
             && doc == serde_json::from_slice::<serde_json::Value>(&inventory(&files)?)?,

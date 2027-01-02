@@ -54,13 +54,14 @@ fn original_switches_graphics_and_can_return_to_stock_without_losing_maps() -> R
     doc["components"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"id":"atlas","label":"Brewall's (demo)"}));
+        .push(json!({"id":"atlas","type":"map_pack","stock":true,"label":"Brewall's (demo)"}));
+    doc["sections"].as_array_mut().unwrap().insert(0,json!({"id":"maps","label":"Map packs","choice":"many","entries":["atlas"],"when":[{"client":"titanium","choice":"one","stock":"Stock maps"}]}));
     doc["profiles"][1]["optional"]
         .as_array_mut()
         .unwrap()
         .push(json!("atlas"));
     doc["files"].as_array_mut().unwrap().push(json!({
-        "path":"maps/demo.txt","component":"atlas","kind":"map",
+        "path":"maps/demo.txt","component":"atlas",
         "size":5,"sha256":"a".repeat(64)
     }));
     let mut catalog = Catalog::load(serde_json::to_vec(&doc)?, "demo".into())?;
@@ -265,11 +266,22 @@ fn signed_choices() -> Result<Catalog> {
         doc["components"]
             .as_array_mut()
             .unwrap()
-            .push(json!({"id":id,"label":label,"default":kind == "required"}));
+            .push(json!({"id":id,"type":match kind {"required"=>"content","map"=>"map_pack",_=>"ui_skin"},"stock":id=="stock","label":label,"default":kind == "required"}));
         doc["files"].as_array_mut().unwrap().push(json!({
-            "component":id,"path":path,"kind":kind,"size":1,"sha256":"a".repeat(64)
+            "component":id,"path":path,"size":1,"sha256":"a".repeat(64)
         }));
     }
+    doc["components"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|c| c["id"] == "stock")
+        .unwrap()["when"] = json!([{"client":"titanium","hidden":true},{"client":"ma","maps_protected":true,"hidden":true}]);
+    doc["sections"].as_array_mut().unwrap().splice(0..0,[
+        json!({"id":"content","label":"Content","choice":"many","entries":["kunark","velious"]}),
+        json!({"id":"maps","label":"Map packs","choice":"many","entries":["stock","atlas","routes"],"when":[{"client":"titanium","choice":"one","stock":"Stock maps"}]}),
+        json!({"id":"skins","label":"UI skins","choice":"many","entries":["one","two"]})
+    ]);
     Catalog::load(serde_json::to_vec(&doc)?, torrents::NAME.into())
 }
 
@@ -279,8 +291,9 @@ fn texture_addons_are_independent_of_the_graphics_base() -> Result<()> {
     let ctx = egui::Context::default();
     let mut doc: serde_json::Value = serde_json::from_slice(&signed_choices()?.bytes)?;
     doc["files"].as_array_mut().unwrap().push(json!({
-        "path":"actors.s3d","kind":"required","component":"base","size":100,"sha256":"c".repeat(64)
+        "path":"actors.s3d","component":"base","size":100,"sha256":"c".repeat(64)
     }));
+    doc["sections"].as_array_mut().unwrap().push(json!({"id":"addons","label":"Texture add-ons","choice":"many","entries":["rocks","flames"]}));
     // Display order differs from the canonical order of composition IDs.
     for (id, label) in [("rocks", "Rocks"), ("flames", "Flames")] {
         doc["profiles"][0]["optional"]
@@ -288,11 +301,11 @@ fn texture_addons_are_independent_of_the_graphics_base() -> Result<()> {
             .unwrap()
             .push(json!(id));
         doc["components"].as_array_mut().unwrap().push(json!({
-            "id":id, "label":label, "graphics":true, "overlay":true
+            "id":id, "label":label, "type":"texture_addon"
         }));
         doc["files"].as_array_mut().unwrap().push(json!({
             "path":format!("graphics/packs/{id}/actors.s3d/{id}.bmp"),
-            "kind":"skin","component":id,"size":42,"sha256":"b".repeat(64)
+            "component":id,"size":42,"sha256":"b".repeat(64)
         }));
     }
     let mut catalog = Catalog::load(serde_json::to_vec(&doc)?, torrents::NAME.into())?;
@@ -593,8 +606,8 @@ fn active_receipts_are_display_only_and_protect_loose_maps_for_both_clients() ->
     )?;
     fs::create_dir(root.join(".eq-launcher-maps"))?;
     let state = root.join(".eq-launcher-maps/state.json");
-    let entry = json!({"component":"atlas","path":"maps/packs/atlas/qeynos.txt",
-        "kind":"map","size":1,"sha256":"a".repeat(64)});
+    let entry = json!({"kind":"map","component":"atlas","path":"maps/packs/atlas/qeynos.txt",
+        "size":1,"sha256":"a".repeat(64)});
     fs::write(
         &state,
         serde_json::to_vec(&json!({
@@ -653,5 +666,54 @@ fn active_receipts_are_display_only_and_protect_loose_maps_for_both_clients() ->
     catalog.bind_client(other.path(), false);
     assert!(!catalog.activation().pending());
     assert!(!catalog.extras.contains("dark"));
+    Ok(())
+}
+
+#[test]
+fn loose_map_survives_a_client_round_trip_as_detection_only() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut doc: serde_json::Value = serde_json::from_slice(&signed_choices()?.bytes)?;
+    // On Titanium, maps are radios. A detected skin also exercises the dash.
+    for entry in doc["files"].as_array_mut().unwrap() {
+        if entry["component"] == "atlas" || entry["component"] == "one" {
+            entry["sha256"] =
+                "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881".into();
+        }
+    }
+    for path in ["maps/qeynos.txt", "uifiles/one/wnd.xml"] {
+        let path = root.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        std::fs::write(path, b"x")?;
+    }
+    let mut cat = Catalog::load(serde_json::to_vec(&doc)?, torrents::NAME.into())?;
+    let ctx = egui::Context::default();
+    let mut initial = None;
+    for ma in [false, true, false] {
+        cat.bind_client(root.path(), ma);
+        let found = manifest::detect::packs(
+            root.path(),
+            &cat.bytes,
+            &cat.profile,
+            ma,
+            &eq_install::Control {
+                cancel: &false.into(),
+                progress: &|_, _| {},
+            },
+        )?;
+        cat.recognize(found);
+        if ma {
+            continue;
+        }
+        assert!(cat.extras.contains("atlas") && !cat.explicit("atlas"));
+        assert!(cat.extras.contains("one") && !cat.explicit("one"));
+        assert!(cat.detected().unwrap().projected.contains_key("atlas"));
+        let out = frame(&mut cat, &ctx, vec![]);
+        assert!(out.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(t) if t.galley.text().contains("A dash means"))));
+        let plan = (cat.inspection()?, cat.repair_selection()?);
+        assert!(!plan.1.files.iter().any(|f| f.kind == Kind::Map));
+        assert!(!cat.activation().pending());
+        assert_eq!(initial.get_or_insert_with(|| plan.clone()), &plan);
+    }
     Ok(())
 }

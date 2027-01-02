@@ -137,6 +137,8 @@ struct Catalog {
     client: Option<pack_choices::Client>,
     profile: String,
     single_graphics: bool,
+    layout: manifest::v2::Layout,
+    remembered: pack_choices::Remembered,
     installed_profile: Option<titanium::profile::Profile>,
     options: Vec<manifest::Choice>,
     extras: BTreeSet<String>,
@@ -180,6 +182,8 @@ impl Catalog {
             profiles,
             profile,
             single_graphics,
+            layout: doc.section_data(),
+            remembered: Default::default(),
             installed_profile: None,
             options,
             extras,
@@ -206,6 +210,8 @@ impl Catalog {
             client: None,
             profile: String::new(),
             single_graphics: false,
+            layout: Default::default(),
+            remembered: Default::default(),
             installed_profile: None,
             options: vec![],
             extras: BTreeSet::new(),
@@ -301,13 +307,31 @@ impl Catalog {
     /// Return true when another checkbox also needs to be redrawn.
     fn set_extra(&mut self, index: usize, enabled: bool) -> bool {
         self.mark_choice(index);
-        manifest::sections::toggle(
-            &self.options,
-            self.single_graphics,
-            &mut self.extras,
-            index,
-            enabled,
-        )
+        let id = &self.options[index].id;
+        if !enabled {
+            self.extras.remove(id);
+            return false;
+        }
+        let mut replaced = false;
+        if let Some(row) = self
+            .sections()
+            .into_iter()
+            .find(|r| r.entries.contains(&index))
+            && row.kind == manifest::sections::ChoiceKind::OneOrNone
+        {
+            for other in row.entries {
+                if other != index {
+                    replaced |= self.extras.remove(&self.options[other].id);
+                }
+            }
+        }
+        self.extras.insert(id.clone());
+        replaced
+    }
+
+    fn sections(&self) -> Vec<manifest::sections::Section> {
+        self.layout
+            .sections(&self.options, &self.profile, self.section_client())
     }
 
     fn controls(&mut self, ui: &mut Ui) -> Result<bool> {
@@ -327,9 +351,7 @@ impl Catalog {
             });
         }
         let mut show_detection_hint = false;
-        let sections =
-            manifest::sections::layout(&self.options, self.single_graphics, self.section_client());
-        for section in sections {
+        for section in self.sections() {
             changed |= self.draw_section(ui, &section, &mut show_detection_hint);
         }
         if show_detection_hint {
@@ -1631,11 +1653,14 @@ impl Launcher {
         }
         if self.inventory_error.is_some() || self.resources_error.is_some() {
             if let Some(message) = &self.inventory_error {
-                ui.colored_label(
-                    GOLD,
-                    "Couldn’t verify the list of zones and packs. Check your connection and system clock, then retry.",
-                )
-                .on_hover_text(message);
+                let warning = match message.as_str() {
+                    manifest::v2::PAUSED_MESSAGE => manifest::v2::PAUSED_MESSAGE,
+                    manifest::v2::UPGRADE_MESSAGE => manifest::v2::UPGRADE_MESSAGE,
+                    _ => {
+                        "Couldn’t verify the list of zones and packs. Check your connection and system clock, then retry."
+                    }
+                };
+                ui.colored_label(GOLD, warning).on_hover_text(message);
             }
             if let Some(message) = &self.resources_error {
                 ui.colored_label(

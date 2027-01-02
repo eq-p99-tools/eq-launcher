@@ -62,11 +62,26 @@ fn release(args: &[String], now: u64) -> Result<()> {
         let files = eq_install::titanium::p99::Package::scan_entries(Path::new(zip), &pin)?;
         let mut doc: serde_json::Value = serde_json::from_slice(&bytes)?;
         let component = format!("p99-v{}", pin.version);
+        let layer = doc["components"]
+            .as_array_mut()
+            .context("Missing components")?
+            .iter_mut()
+            .find(|c| c["type"] == "server_layer")
+            .context("Missing server layer")?;
+        ensure!(layer["id"] == component, "Unexpected P99 component");
+        layer["ui_files"] = serde_json::json!(
+            files
+                .iter()
+                .filter(|e| e.kind == eq_install::Kind::Skin)
+                .map(|e| &e.path)
+                .collect::<Vec<_>>()
+        );
         let entries = doc["files"].as_array_mut().context("Missing file list")?;
         entries.retain(|e| e["component"] != component);
         entries.extend(
             files
                 .iter()
+                .map(manifest::v2::File::from)
                 .map(serde_json::to_value)
                 .collect::<Result<Vec<_>, _>>()?,
         );
@@ -89,7 +104,10 @@ fn release(args: &[String], now: u64) -> Result<()> {
     let manifest = read(&root, "manifest.json", MAX_ARTIFACT_BYTES)?;
     let raw = read(&root, "catalog.json", MAX_ARTIFACT_BYTES)?;
     let pin = sha256(&raw);
-    let catalog = catalog::parse(&raw)?;
+    let channel = "stable-v2";
+    let parsed = manifest::Parsed::parse(&manifest)?;
+    parsed.check_publication()?;
+    let catalog = catalog::for_publication(&parsed, &raw)?;
     let revision = manifest::release_revision(&manifest, catalog.available())?;
     let mut names = BTreeSet::from(["catalog.json", "manifest.json"]);
     if verify {
@@ -134,7 +152,7 @@ fn release(args: &[String], now: u64) -> Result<()> {
         }
         let policy = Policy {
             keys: &[key],
-            channel: "stable",
+            channel,
             now,
             max_lifetime: LIFETIME,
             previous: None,
@@ -175,7 +193,7 @@ fn release(args: &[String], now: u64) -> Result<()> {
             "Invalid version or lifetime"
         );
         let index = serde_json::json!({
-            "schema":1, "channel":"stable", "key_id":id, "version":version,
+            "schema":1, "channel":channel, "key_id":id, "version":version,
             "issued_at":issued_at, "expires_at":expires_at,
             "manifest_sha256":sha256(&manifest), "catalog_sha256":pin,
         });

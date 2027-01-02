@@ -25,7 +25,8 @@ fn main() -> Result<()> {
         .next()
         .context("Expected an independent catalog SHA-256 pin")?;
     ensure!(args.next().is_none(), "Unexpected arguments");
-    let release = Release::authenticate(
+    let release = Release::published(
+        &read(root.join("manifest.json"))?,
         &read(root.join("catalog.json"))?,
         pin.to_str().context("Invalid pin")?,
     )?;

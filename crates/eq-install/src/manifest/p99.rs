@@ -79,23 +79,46 @@ mod tests {
         })
     }
 
+    fn add_server(doc: &mut Value) -> &mut Value {
+        let mut pkg = example();
+        pkg.as_object_mut().unwrap().remove("version");
+        let components = doc["components"].as_array_mut().unwrap();
+        components.push(
+            json!({"id":"p99-v62","type":"server_layer","server":"p99","version":62,"package":pkg}),
+        );
+        components.last_mut().unwrap()
+    }
+
     #[test]
     fn only_explicit_manifest_metadata_nominates_a_release() -> Result<()> {
         assert_eq!(p99_release(DEMO)?, None);
         let mut doc: Value = serde_json::from_slice(DEMO)?;
-        doc["p99"] = example();
+        add_server(&mut doc);
         assert_eq!(
             p99_release(&serde_json::to_vec(&doc)?)?,
             Some(serde_json::from_value(example())?)
         );
-        doc["p99"]["version"] = json!(63);
-        doc["p99"]["url"] = json!("https://www.project1999.com/files/P99FilesV63.zip");
-        doc["p99"]["size"] = json!(64 << 20);
+        doc["components"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap()["version"] = json!(63);
+        doc["components"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap()["package"]["url"] =
+            json!("https://www.project1999.com/files/P99FilesV63.zip");
+        doc["components"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap()["package"]["size"] = json!(64 << 20);
         assert_eq!(
             p99_release(&serde_json::to_vec(&doc)?)?.unwrap().version,
             63
         );
-        doc["schema"] = json!(2);
+        doc["schema"] = json!(1);
         assert!(p99_release(&serde_json::to_vec(&doc)?).is_err());
         Ok(())
     }
@@ -103,18 +126,38 @@ mod tests {
     #[test]
     fn paused_p99_is_unavailable_without_removing_or_relaxing_pins() -> Result<()> {
         let mut doc: Value = serde_json::from_slice(DEMO)?;
-        doc["p99"] = example();
-        doc["p99"]["enabled"] = json!(false);
+        add_server(&mut doc);
+        doc["components"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap()["package"]["enabled"] = json!(false);
         assert!(p99_release(&serde_json::to_vec(&doc)?)?.is_none());
-        doc["p99"]["enabled"] = json!(true);
+        doc["components"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap()["package"]["enabled"] = json!(true);
         assert_eq!(
             p99_release(&serde_json::to_vec(&doc)?)?.unwrap().version,
             62
         );
-        doc["p99"]["enabled"] = json!("true");
+        doc["components"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap()["package"]["enabled"] = json!("true");
         assert!(p99_release(&serde_json::to_vec(&doc)?).is_err());
-        doc["p99"]["enabled"] = json!(false);
-        doc["p99"]["url"] = json!("http://example.invalid");
+        doc["components"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap()["package"]["enabled"] = json!(false);
+        doc["components"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap()["package"]["url"] = json!("http://example.invalid");
         assert!(p99_release(&serde_json::to_vec(&doc)?).is_err());
         Ok(())
     }
@@ -131,8 +174,12 @@ mod tests {
             ("unexpected", json!(1)),
         ] {
             let mut doc: Value = serde_json::from_slice(DEMO)?;
-            doc["p99"] = example();
-            doc["p99"][field] = bad;
+            add_server(&mut doc);
+            doc["components"]
+                .as_array_mut()
+                .unwrap()
+                .last_mut()
+                .unwrap()["package"][field] = bad;
             let raw = serde_json::to_vec(&doc)?;
             assert!(p99_release(&raw).is_err(), "{field}");
             assert!(crate::manifest::profiles(&raw).is_err(), "{field}");
