@@ -394,3 +394,29 @@ fn missing_sections_do_not_recreate_the_old_layout() -> Result<()> {
     );
     refused_by_publisher(&v)
 }
+
+#[test]
+fn newest_click_survives_a_new_list() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = Launcher::new()?;
+    app.catalog = catalog(&fixture())?;
+    let at = |c: &Catalog, id: &str| c.options.iter().position(|o| o.id == id).unwrap();
+    app.catalog.bind_client(root.path(), true);
+    let n = at(&app.catalog, "goods");
+    app.catalog.set_extra(n, true);
+    app.catalog.bind_client(root.path(), false);
+    app.catalog.bind_client(root.path(), true);
+    let n = at(&app.catalog, "goods");
+    assert!(app.catalog.extras.contains("goods"));
+    app.catalog.set_extra(n, false);
+    assert!(!app.catalog.extras.contains("goods"));
+    let mut v = fixture();
+    v["components"][0]["label"] = json!("Changed");
+    app.accept_inventory(Bundle::test_only(), catalog(&v)?, None, None)?;
+    app.catalog.bind_client(root.path(), true);
+    assert!(
+        !app.catalog.extras.contains("goods"),
+        "an older click came back"
+    );
+    Ok(())
+}

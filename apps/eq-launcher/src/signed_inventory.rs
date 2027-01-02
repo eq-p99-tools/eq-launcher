@@ -247,6 +247,7 @@ impl Launcher {
                 }
                 next.conflict = next.selection().err().map(|e| e.to_string());
             }
+            self.catalog.remember_clicks();
             next.remembered = std::mem::take(&mut self.catalog.remembered);
             let offered: std::collections::BTreeSet<_> =
                 next.options.iter().map(|c| &c.id).collect();
