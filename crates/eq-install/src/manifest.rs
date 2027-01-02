@@ -766,13 +766,13 @@ impl Manifest {
             );
             ensure!(!p.components.is_empty(), "empty profile {}", p.id);
         }
-        // A signed pack folder can also supply Titanium replacements, but
-        // only for exact root destinations with a declared stock owner.
-        project_archives(&doc.layout, &doc.components, &mut doc.files)?;
         doc.validate_files(&ids)?;
         doc.cursors = cursors::validate(&doc)?;
         doc.validate_map_layers()?;
+        // Validate recipe contents even when the base cannot be selected.
         overlays::validate(&doc)?;
+        doc.compositions
+            .retain(|recipe| recipe.has_base(&doc.layout, &doc.files));
         publisher::validate(&doc)?;
         if let Some(release) = &doc.p99 {
             release.validate()?;
