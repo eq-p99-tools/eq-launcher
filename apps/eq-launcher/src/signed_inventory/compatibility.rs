@@ -584,9 +584,7 @@ fn one_unreadable_member_disables_the_pack_and_its_dependents() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn unknown_catalog_fields_isolate_one_whole_layer() -> Result<()> {
-    use eq_install::repair::torrent::catalog::published;
+fn two_layer_catalog() -> Result<(Parsed, Value)> {
     let v = fixture();
     let doc = Parsed::parse(&serde_json::to_vec(&v)?)?;
     let layer = |id: &str, n: usize| {
@@ -594,6 +592,50 @@ fn unknown_catalog_fields_isolate_one_whole_layer() -> Result<()> {
         "sha256":n.to_string().repeat(64),"infohash":n.to_string().repeat(40),"files":[v["files"][n]]})
     };
     let base = json!({"schema":2,"layers":[layer("brewalls",0),layer("goods",5)]});
+    Ok((doc, base))
+}
+
+#[test]
+fn catalog_metadata_preserves_all_downloads() -> Result<()> {
+    use eq_install::repair::torrent::catalog::published;
+    let (doc, mut catalog) = two_layer_catalog()?;
+    let expected = published(&doc, &serde_json::to_vec(&catalog)?)?;
+    catalog["description"] = json!({"en":"Maps"});
+    let actual = published(&doc, &serde_json::to_vec(&catalog)?)?;
+    assert_eq!(actual.available().len(), 2);
+    assert_eq!(actual.available(), expected.available());
+    Ok(())
+}
+
+#[test]
+fn catalog_metadata_must_be_known_for_publication() -> Result<()> {
+    use eq_install::repair::torrent::catalog::for_publication;
+    let (doc, mut catalog) = two_layer_catalog()?;
+    catalog["needs"] = json!([]);
+    for_publication(&doc, &serde_json::to_vec(&catalog)?)?;
+    catalog["description"] = json!({"en":"Maps"});
+    let error = for_publication(&doc, &serde_json::to_vec(&catalog)?).unwrap_err();
+    assert!(error.to_string().contains("description"));
+    Ok(())
+}
+
+#[test]
+fn catalog_requirement_applies_to_every_layer() -> Result<()> {
+    use eq_install::repair::torrent::catalog::published;
+    let (doc, mut catalog) = two_layer_catalog()?;
+    catalog["needs"] = json!([]);
+    let parsed = published(&doc, &serde_json::to_vec(&catalog)?)?;
+    assert_eq!(parsed.available().len(), 2);
+    catalog["needs"] = json!(["future"]);
+    let error = published(&doc, &serde_json::to_vec(&catalog)?).unwrap_err();
+    assert_eq!(error.to_string(), eq_install::manifest::v2::UPGRADE_MESSAGE);
+    Ok(())
+}
+
+#[test]
+fn unknown_catalog_fields_isolate_one_whole_layer() -> Result<()> {
+    use eq_install::repair::torrent::catalog::published;
+    let (doc, base) = two_layer_catalog()?;
     for pointer in ["/layers/0", "/layers/0/files/0"] {
         let mut c = base.clone();
         c.pointer_mut(pointer).unwrap()["extra"] = true.into();

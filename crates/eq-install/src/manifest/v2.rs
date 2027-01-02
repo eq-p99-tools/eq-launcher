@@ -8,11 +8,11 @@ pub(crate) use unique::Unique;
 type Extra = BTreeMap<String, serde::de::IgnoredAny>;
 
 #[derive(Clone, Debug, Deserialize)]
-pub(super) struct Extensions {
+pub(crate) struct Extensions {
     #[serde(default)]
-    needs: Vec<String>,
+    pub(crate) needs: Vec<String>,
     #[serde(flatten)]
-    extra: Extra,
+    pub(crate) extra: Extra,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

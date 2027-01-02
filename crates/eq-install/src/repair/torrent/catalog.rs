@@ -15,9 +15,17 @@ const MAX_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Document<T> {
+struct LocalDocument {
     schema: u32,
-    layers: Vec<T>,
+    layers: Vec<Published<Entry>>,
+}
+
+#[derive(Deserialize)]
+struct SignedDocument {
+    schema: u32,
+    layers: Vec<serde_json::Value>,
+    #[serde(flatten)]
+    extensions: crate::manifest::v2::Extensions,
 }
 
 #[derive(Deserialize)]
@@ -157,8 +165,7 @@ fn digest(value: &str, length: usize) -> bool {
 /// exactly one layer, including across case-insensitive installations.
 pub fn parse(bytes: &[u8]) -> Result<Catalog> {
     ensure!(bytes.len() <= MAX_BYTES, "Oversized repair catalog");
-    let doc: Document<Published<Entry>> =
-        serde_json::from_slice(bytes).context("Invalid repair catalog")?;
+    let doc: LocalDocument = serde_json::from_slice(bytes).context("Invalid repair catalog")?;
     ensure!(
         doc.schema == 1 && (1..=256).contains(&doc.layers.len()),
         "Unsupported catalog schema or layer count"
@@ -185,8 +192,20 @@ fn read_published(
     use crate::manifest::v2::{File, Unsupported};
     ensure!(bytes.len() <= MAX_BYTES, "Oversized repair catalog");
     serde_json::from_slice::<crate::manifest::v2::Unique>(bytes)?;
-    let doc: Document<serde_json::Value> = serde_json::from_slice(bytes).context(Unsupported)?;
-    ensure!(doc.schema == 2, Unsupported);
+    let doc: SignedDocument = serde_json::from_slice(bytes).context(Unsupported)?;
+    ensure!(
+        doc.schema == 2 && doc.extensions.needs.is_empty(),
+        Unsupported
+    );
+    ensure!(
+        !strict || doc.extensions.extra.is_empty(),
+        "Unknown catalog fields: {}",
+        doc.extensions
+            .extra
+            .into_keys()
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
     ensure!((1..=256).contains(&doc.layers.len()), "Invalid layer count");
     manifest.check_download_owners()?;
     let entries = manifest.inventory();
