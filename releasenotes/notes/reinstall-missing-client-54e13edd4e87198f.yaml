@@ -1,4 +1,5 @@
 fixes:
   - |
     If the file of your installed MA Client is gone, for example because an
-    antivirus program removed it, selecting **MA Client** installs it again.
+    antivirus program removed it, you can reinstall it by selecting
+    **MA Client** once MA Client downloads resume.
