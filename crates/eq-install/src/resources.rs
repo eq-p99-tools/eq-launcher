@@ -677,6 +677,7 @@ mod tests {
             sha256: "a".repeat(64),
         };
         let mut selection = Selection {
+            server_component: None,
             revision: "titanium-p99-v62".into(),
             generation: "titanium".into(),
             files: vec![

@@ -404,6 +404,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         fs::write(dir.path().join("eqhost.txt"), b"personal route")?;
         let selection = Selection {
+            server_component: None,
             revision: "test".into(),
             generation: "titanium".into(),
             excluded: vec![],
@@ -438,6 +439,7 @@ mod tests {
     #[test]
     fn both_formats_cover_damage_without_exposing_private_paths() {
         let selection = Selection {
+            server_component: None,
             revision: "r2".into(),
             generation: "fixture".into(),
             excluded: vec![],

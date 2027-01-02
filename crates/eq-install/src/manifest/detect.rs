@@ -56,7 +56,7 @@ impl Detected {
             }
         }
         selection.files.retain(|e| {
-            if super::p99_version(&e.component) {
+            if selection.server_component.as_ref() == Some(&e.component) {
                 paths.remove(&e.path.to_ascii_lowercase());
                 return true;
             }
@@ -226,6 +226,7 @@ fn observe<'a>(
         return Ok(BTreeMap::new());
     }
     let query = Selection {
+        server_component: None,
         generation: doc.generation.clone(),
         revision: doc.revision.clone(),
         files: expected.values().copied().cloned().collect(),
@@ -379,7 +380,6 @@ fn managed_base(doc: &Manifest, selected: &Selection, id: &str) -> Result<BTreeM
         .iter()
         .filter(|e| {
             e.kind == Kind::Required
-                && !super::p99_version(&e.component)
                 && matches!(
                     doc.layout.roles.get(&e.component),
                     Some(super::sections::EntryType::Content)
@@ -959,6 +959,13 @@ mod tests {
             .find(|f| f.path == loose)
             .unwrap()
             .component = "p99-v62".into();
+        assert!(
+            inspect(&both, &stock, false)
+                .files
+                .iter()
+                .all(|e| e.path != loose)
+        );
+        stock.server_component = Some("p99-v62".into());
         for scan in [false, true] {
             let selected = inspect(&both, &stock, scan);
             assert_eq!(selected.files.iter().filter(|e| e.path == loose).count(), 1);

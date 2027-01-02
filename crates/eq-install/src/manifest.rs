@@ -34,6 +34,7 @@ struct Manifest {
     components: Vec<Component>,
     p99: Option<P99Release>,
     compositions: Vec<Composition>,
+    inactive_paths: BTreeSet<String>,
     files: Vec<Entry>,
     cursors: BTreeSet<String>,
 }
@@ -551,8 +552,16 @@ fn resolve_for(manifest: &Manifest, profile: &str, extras: &[String]) -> Result<
         files.iter().any(|e| e.kind == Kind::Required),
         "profile {profile} contains no required files"
     );
+    if !manifest.inactive_paths.is_empty() {
+        excluded.extend(manifest.inactive_paths.iter().cloned());
+        excluded.sort();
+    }
     let native = preset.executable == "native";
     let selection = Selection {
+        server_component: files
+            .iter()
+            .find(|e| manifest.server_layer(&e.component))
+            .map(|e| e.component.clone()),
         revision: manifest.revision.clone(),
         generation: manifest.generation.clone(),
         files,
@@ -1390,8 +1399,6 @@ mod tests {
 }
 
 // Installed receipts use canonical server IDs.
-pub(crate) fn p99_version(id: &str) -> bool {
-    id.strip_prefix("p99-v").is_some_and(|n| {
-        !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()) && n.parse::<u32>().is_ok()
-    })
+fn canonical_server_id(id: &str, version: u32) -> bool {
+    id == format!("p99-v{version}")
 }

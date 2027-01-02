@@ -420,6 +420,9 @@ impl Repository<'_> {
         match settings().and_then(|settings| self.update(settings, control)) {
             Ok(release) => Ok(release),
             Err(error) => {
+                if error.is::<manifest::v2::Paused>() {
+                    anyhow::bail!(manifest::v2::Paused);
+                }
                 if error.is::<manifest::v2::Unsupported>() {
                     anyhow::bail!(manifest::v2::Unsupported);
                 }

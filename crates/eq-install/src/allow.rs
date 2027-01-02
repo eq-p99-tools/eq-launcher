@@ -241,6 +241,7 @@ mod tests {
 
     fn selection() -> Selection {
         Selection {
+            server_component: None,
             revision: "1".into(),
             generation: "titanium".into(),
             files: [

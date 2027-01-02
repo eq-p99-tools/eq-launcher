@@ -120,7 +120,7 @@ pub(super) fn validate(doc: &Manifest) -> Result<()> {
                 && keys.insert((&r.archive, &r.base_sha256, &r.overlays))
                 && doc.files.iter().any(|f| f.path == r.archive
                     && f.kind == Kind::Required
-                    && !p99_version(&f.component)
+                    && !doc.server_layer(&f.component)
                     && f.sha256 == r.base_sha256),
             "Invalid or duplicate archive composition for {}",
             r.archive

@@ -497,6 +497,12 @@ impl Session {
                     match row.actions[index] {
                         ClientAction::Titanium => self.titanium_choice(ui),
                         ClientAction::Ma => self.ma_choice(ui),
+                        ClientAction::MaUnavailable(reason) => {
+                            ui.add_enabled(
+                                false,
+                                egui::Label::new(format!("{MA_CLIENT} ({reason})")),
+                            );
+                        }
                         ClientAction::Unavailable(reason) => {
                             ui.add_enabled(false, egui::Label::new(reason));
                         }

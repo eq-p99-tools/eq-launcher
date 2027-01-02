@@ -165,7 +165,7 @@ fn ambiguous_or_unsafe_contributors_are_rejected() -> Result<()> {
         "p99-v",
         "p99-v4294967296",
     ] {
-        assert!(!super::p99_version(id));
+        assert!(!super::canonical_server_id(id, 73));
     }
     Ok(())
 }

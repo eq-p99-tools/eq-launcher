@@ -7,6 +7,7 @@ const SHA_ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f
 
 fn selection(paths: &[&str]) -> Selection {
     Selection {
+        server_component: None,
         revision: "demo".into(),
         generation: "synthetic".into(),
         files: paths
@@ -1285,6 +1286,7 @@ fn signed_graphics_repair_preserves_active_variants_and_cached_stock() -> Result
     assert!(review()?.additions().is_empty());
     let mut patched = selected.clone();
     patched.files[0].component = "p99-v73".into();
+    patched.server_component = Some("p99-v73".into());
     let mut catalog = available.clone();
     catalog[1] = patched.files[0].clone();
     let server_review = torrent::preview_impl(

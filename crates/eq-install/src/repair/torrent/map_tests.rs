@@ -21,6 +21,7 @@ fn entry(path: &str, component: &str) -> Entry {
 
 fn select(files: Vec<Entry>) -> Selection {
     Selection {
+        server_component: None,
         revision: "installed".into(),
         generation: "titanium".into(),
         files,

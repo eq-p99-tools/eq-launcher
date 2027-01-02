@@ -342,7 +342,7 @@ fn titanium_is_local_and_ma_respects_its_pause() -> Result<()> {
             [
                 ClientAction::Titanium,
                 if paused {
-                    ClientAction::Unavailable("Paused")
+                    ClientAction::MaUnavailable("Paused")
                 } else {
                     ClientAction::Ma
                 }
@@ -371,6 +371,9 @@ fn publisher_rejects_unmatched_conditions_and_noncanonical_p99() -> Result<()> {
         .unwrap();
     layer["version"] = 65.into();
     refused_by_publisher(&v)?;
+    let doc = Parsed::parse(&serde_json::to_vec(&v)?)?;
+    let layers = br#"{"schema":2,"layers":[{"id":"other","future":true,"files":[]}]}"#;
+    assert!(eq_install::repair::torrent::catalog::published(&doc, layers).is_err());
     v["components"]
         .as_array_mut()
         .unwrap()
@@ -418,5 +421,173 @@ fn newest_click_survives_a_new_list() -> Result<()> {
         !app.catalog.extras.contains("goods"),
         "an older click came back"
     );
+    Ok(())
+}
+
+#[test]
+fn requirements_are_checked_before_nested_fields() -> Result<()> {
+    for (id, field) in [("custom-arrow", "publisher"), ("p99-v64", "package")] {
+        let mut v = fixture();
+        let item = v["components"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|c| c["id"] == id)
+            .unwrap();
+        item["needs"] = json!(["future"]);
+        item[field] = json!({"future":true});
+        let cat = verify_addition(&v)?;
+        assert!(!cat.options.iter().any(|o| o.id == id));
+        assert!(Parsed::parse(&cat.bytes)?.into_p99_release().is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unknown_server_file_disables_both_the_profile_and_the_zip() -> Result<()> {
+    let mut v = fixture();
+    let layer = v["components"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|c| c["type"] == "server_layer")
+        .unwrap();
+    layer["package"] = json!({"size":123,"sha256":"a".repeat(64),"disable":[],
+        "url":"https://www.project1999.com/files/P99FilesV64.zip"});
+    let before = Parsed::parse(&serde_json::to_vec(&v)?)?;
+    assert!(
+        before
+            .resolve("p99-v64-graphics", &[])?
+            .server_component
+            .is_some()
+    );
+    assert!(before.into_p99_release().is_some());
+    let file = v["files"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["component"] == "p99-v64")
+        .unwrap();
+    file["future"] = true.into();
+    let cat = verify_addition(&v)?;
+    let after = Parsed::parse(&cat.bytes)?;
+    assert!(after.resolve("p99-v64-graphics", &[]).is_err());
+    assert!(after.into_p99_release().is_none());
+    Ok(())
+}
+
+#[test]
+fn nested_extensions_only_disable_the_affected_choice() -> Result<()> {
+    let mut v = fixture();
+    v["components"][23]["publisher"]["future"] = true.into();
+    assert!(
+        !verify_addition(&v)?
+            .options
+            .iter()
+            .any(|o| o.id == "custom-arrow")
+    );
+    let mut v = fixture();
+    v["compositions"] =
+        json!([{"archive":"future.s3d","overlays":["better-elementals"],"future":true}]);
+    verify_addition(&v)?;
+    for (name, value) in [
+        ("choice", json!({"variant":"future"})),
+        ("when", json!([{"client":["ma"]}])),
+    ] {
+        let mut v = fixture();
+        v["sections"][3][name] = value;
+        assert!(
+            !verify_addition(&v)?
+                .sections()
+                .iter()
+                .any(|s| s.key == "skins")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unavailable_first_profile_is_never_replaced() -> Result<()> {
+    for (key, value, message) in [
+        ("enabled", json!(false), "paused"),
+        ("needs", json!(["future"]), "newer launcher"),
+    ] {
+        let mut v = fixture();
+        v["components"][1][key] = value;
+        let error = Parsed::parse(&serde_json::to_vec(&v)?)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains(message), "{error}");
+    }
+    let mut v = fixture();
+    v["profiles"][0]["executable"] = "other".into();
+    assert!(catalog(&v).is_err());
+    Ok(())
+}
+
+#[test]
+fn tool_pause_cannot_be_published_yet() -> Result<()> {
+    for n in [2, 3] {
+        let mut v = fixture();
+        v["items"][n]["enabled"] = false.into();
+        verify_addition(&v)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn one_unreadable_member_disables_the_pack_and_its_dependents() -> Result<()> {
+    let mut v = fixture();
+    let mut other = v["files"][0].clone();
+    other["path"] = "maps/packs/brewalls/other.txt".into();
+    other["future"] = true.into();
+    v["files"].as_array_mut().unwrap().push(other);
+    v["components"][3]["requires"] = json!(["brewalls"]);
+    let cat = verify_addition(&v)?;
+    assert!(
+        !cat.options
+            .iter()
+            .any(|o| matches!(o.id.as_str(), "brewalls" | "skin-duxaui"))
+    );
+    let selection = cat.selection()?;
+    assert!(
+        selection
+            .excluded
+            .contains(&"maps/packs/brewalls/demo.txt".into())
+    );
+    for key in ["component", "path"] {
+        let mut v = fixture();
+        v["components"][0]["type"] = "future".into();
+        v["files"][0][key] = json!({});
+        assert!(catalog(&v).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn unknown_catalog_fields_isolate_one_whole_layer() -> Result<()> {
+    use eq_install::repair::torrent::catalog::published;
+    let v = fixture();
+    let doc = Parsed::parse(&serde_json::to_vec(&v)?)?;
+    let layer = |id: &str, n: usize| {
+        json!({"id":id,"version":"1","torrent":format!("{id}.torrent"),
+        "sha256":n.to_string().repeat(64),"infohash":n.to_string().repeat(40),"files":[v["files"][n]]})
+    };
+    let base = json!({"schema":2,"layers":[layer("brewalls",0),layer("goods",5)]});
+    for pointer in ["/layers/0", "/layers/0/files/0"] {
+        let mut c = base.clone();
+        c.pointer_mut(pointer).unwrap()["extra"] = true.into();
+        let bytes = serde_json::to_vec(&c)?;
+        assert!(eq_install::repair::torrent::catalog::for_publication(&doc, &bytes).is_err());
+        let catalog = published(&doc, &bytes)?;
+        assert_eq!(catalog.available().len(), 1);
+        assert_eq!(catalog.available()[0].component, "goods");
+        for key in ["component", "path"] {
+            let mut broken = c.clone();
+            broken["layers"][0]["files"][0][key] = json!(null);
+            assert!(published(&doc, &serde_json::to_vec(&broken)?).is_err());
+        }
+    }
     Ok(())
 }

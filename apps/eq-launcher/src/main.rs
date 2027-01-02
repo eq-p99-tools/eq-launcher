@@ -1653,11 +1653,14 @@ impl Launcher {
         }
         if self.inventory_error.is_some() || self.resources_error.is_some() {
             if let Some(message) = &self.inventory_error {
-                ui.colored_label(
-                    GOLD,
-                    "Couldn’t verify the list of zones and packs. Check your connection and system clock, then retry.",
-                )
-                .on_hover_text(message);
+                let warning = match message.as_str() {
+                    manifest::v2::PAUSED_MESSAGE => manifest::v2::PAUSED_MESSAGE,
+                    manifest::v2::UPGRADE_MESSAGE => manifest::v2::UPGRADE_MESSAGE,
+                    _ => {
+                        "Couldn’t verify the list of zones and packs. Check your connection and system clock, then retry."
+                    }
+                };
+                ui.colored_label(GOLD, warning).on_hover_text(message);
             }
             if let Some(message) = &self.resources_error {
                 ui.colored_label(

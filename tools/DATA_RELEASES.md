@@ -8,8 +8,15 @@ Only this channel's cache and history can prove an installed pack is unchanged.
 An unsupported schema disables downloads. Within schema 2, unknown types,
 program sources, conditions and required features disable only the affected
 items or rows and their dependents. Keep independent downloads in separate
-torrent layers. A layer containing an unavailable item cannot be used.
-Local play remains available.
+torrent layers. A layer containing an unavailable item or an unknown field
+on the layer or a member is unavailable as a whole. The publisher rejects
+these extensions. A missing or unreadable file owner or path invalidates
+the list, even inside an unsupported component. Local play remains available.
+
+The first profile supplies the base inventory. It cannot be replaced by
+another profile. Publishing fails if a required component is paused, even
+through a dependency. Keep the proxy and NinjaLooter enabled until the
+launcher supports pausing tools.
 
 The publisher rejects unknown fields. A future publisher adding a restriction
 must include its feature name in the item's or section's `needs` array.
@@ -32,6 +39,10 @@ retire the previous directory at cutover. Older test builds require a manual
 upgrade for downloads. Obtain separate approval before shipping the launcher.
 
 ## Pause and restore download options
+
+To pause just the P99 ZIP download, set `package.enabled` to false on the
+server layer. Pausing the layer itself also removes its individual files
+and the Titanium + P99 profile.
 
 The launcher checks three independent signed lists at startup. Opening
 **Files & packs** also checks the signed stable index. An unchanged index

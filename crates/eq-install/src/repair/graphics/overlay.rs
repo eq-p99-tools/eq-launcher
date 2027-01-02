@@ -64,11 +64,12 @@ impl Layers {
         // An add-on may target a stock archive no full replacement uses.
         let archives: BTreeSet<_> = recipes.iter().map(|r| r.archive.as_str()).collect();
         let existing: BTreeSet<_> = changes.iter().map(|c| c.original.path.clone()).collect();
-        for e in manifest::resolve(bytes, profile, &[])?.files {
+        let selection = manifest::resolve(bytes, profile, &[])?;
+        for e in selection.files {
             if !archives.contains(e.path.as_str()) || existing.contains(&e.path) {
                 continue;
             }
-            if manifest::p99_version(&e.component) {
+            if selection.server_component.as_ref() == Some(&e.component) {
                 requested.remove(e.path.as_str());
                 continue;
             }

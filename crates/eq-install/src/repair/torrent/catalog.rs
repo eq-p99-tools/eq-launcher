@@ -17,7 +17,7 @@ const MAX_BYTES: usize = 16 * 1024 * 1024;
 #[serde(deny_unknown_fields)]
 struct Document<T> {
     schema: u32,
-    layers: Vec<Published<T>>,
+    layers: Vec<T>,
 }
 
 #[derive(Deserialize)]
@@ -157,7 +157,8 @@ fn digest(value: &str, length: usize) -> bool {
 /// exactly one layer, including across case-insensitive installations.
 pub fn parse(bytes: &[u8]) -> Result<Catalog> {
     ensure!(bytes.len() <= MAX_BYTES, "Oversized repair catalog");
-    let doc: Document<Entry> = serde_json::from_slice(bytes).context("Invalid repair catalog")?;
+    let doc: Document<Published<Entry>> =
+        serde_json::from_slice(bytes).context("Invalid repair catalog")?;
     ensure!(
         doc.schema == 1 && (1..=256).contains(&doc.layers.len()),
         "Unsupported catalog schema or layer count"
@@ -168,6 +169,19 @@ pub fn parse(bytes: &[u8]) -> Result<Catalog> {
 /// Bind the signed catalog directly to the typed, validated manifest.
 /// Layer membership cannot supply a file kind or alter a signed path.
 pub fn published(manifest: &crate::manifest::Parsed, bytes: &[u8]) -> Result<Catalog> {
+    read_published(manifest, bytes, false)
+}
+
+/// A publisher must understand the whole catalog, including future extensions.
+pub fn for_publication(manifest: &crate::manifest::Parsed, bytes: &[u8]) -> Result<Catalog> {
+    read_published(manifest, bytes, true)
+}
+
+fn read_published(
+    manifest: &crate::manifest::Parsed,
+    bytes: &[u8],
+    strict: bool,
+) -> Result<Catalog> {
     use crate::manifest::v2::{File, Unsupported};
     ensure!(bytes.len() <= MAX_BYTES, "Oversized repair catalog");
     serde_json::from_slice::<crate::manifest::v2::Unique>(bytes)?;
@@ -177,30 +191,51 @@ pub fn published(manifest: &crate::manifest::Parsed, bytes: &[u8]) -> Result<Cat
     manifest.check_download_owners()?;
     let entries = manifest.inventory();
     let mut layers = Vec::new();
-    for layer in doc.layers {
-        if layer.files.iter().any(|f| {
-            f["component"]
-                .as_str()
-                .is_some_and(|id| manifest.unavailable(id))
-        }) {
+    for mut raw in doc.layers {
+        let mut unsupported = raw.as_object().context("Invalid layer")?.keys().any(|k| {
+            !matches!(
+                k.as_str(),
+                "id" | "version" | "torrent" | "sha256" | "infohash" | "files"
+            )
+        });
+        let members = raw["files"].take();
+        let mut files = vec![];
+        let mut unavailable = false;
+        for member in members.as_array().context("Missing layer members")? {
+            let id = member["component"].as_str().context("Missing file owner")?;
+            ensure!(manifest.known_owner(id), "Unknown catalog component");
+            ensure!(
+                member["path"].as_str().is_some_and(|s| !s.is_empty()),
+                "Missing file path"
+            );
+            if manifest.unavailable(id) {
+                unavailable = true;
+                continue;
+            }
+            let f = File::deserialize(member)?;
+            unsupported |= !f.extra.is_empty();
+            let e = entries
+                .get(&(f.component.as_str(), f.path.as_str()))
+                .context("Unknown catalog entry")?;
+            ensure!(
+                e.size == f.size && e.sha256 == f.sha256,
+                "Catalog file differs from manifest"
+            );
+            files.push((*e).clone());
+        }
+        if unsupported {
+            ensure!(
+                !strict,
+                "Unsupported catalog metadata on layer {}",
+                raw["id"]
+            );
             continue;
         }
-        let files = layer
-            .files
-            .into_iter()
-            .map(|raw| {
-                let f: File = serde_json::from_value(raw)?;
-                ensure!(f.extra.is_empty(), "Unknown catalog file field");
-                let e = entries
-                    .get(&(f.component.as_str(), f.path.as_str()))
-                    .context("Unknown catalog entry")?;
-                ensure!(
-                    e.size == f.size && e.sha256 == f.sha256,
-                    "Catalog file differs from manifest"
-                );
-                Ok((*e).clone())
-            })
-            .collect::<Result<Vec<_>>>()?;
+        if unavailable {
+            continue;
+        }
+        raw["files"] = serde_json::json!([]);
+        let layer: Published<Entry> = serde_json::from_value(raw)?;
         layers.push(Published {
             id: layer.id,
             version: layer.version,

@@ -107,7 +107,7 @@ fn release(args: &[String], now: u64) -> Result<()> {
     let channel = "stable-v2";
     let parsed = manifest::Parsed::parse(&manifest)?;
     parsed.check_publication()?;
-    let catalog = catalog::published(&parsed, &raw)?;
+    let catalog = catalog::for_publication(&parsed, &raw)?;
     let revision = manifest::release_revision(&manifest, catalog.available())?;
     let mut names = BTreeSet::from(["catalog.json", "manifest.json"]);
     if verify {

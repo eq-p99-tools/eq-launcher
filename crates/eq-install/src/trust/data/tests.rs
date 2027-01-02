@@ -475,8 +475,19 @@ fn bad_updates_leave_the_verified_record_unchanged() -> Result<()> {
         "This file list needs a newer launcher"
     );
     assert_eq!(fs::read(repo.path())?, saved);
+    // Never revive the cached profile when its replacement is unavailable.
     f.write(4, |_, m, _| m["profiles"][0]["server"] = "takp".into())?;
-    rejected()?;
+    assert_eq!(
+        refresh(&repo).unwrap_err().to_string(),
+        manifest::v2::UPGRADE_MESSAGE
+    );
+    assert_eq!(fs::read(repo.path())?, saved);
+    f.write(4, |_, m, _| m["components"][0]["enabled"] = false.into())?;
+    assert_eq!(
+        refresh(&repo).unwrap_err().to_string(),
+        manifest::v2::PAUSED_MESSAGE
+    );
+    assert_eq!(fs::read(repo.path())?, saved);
     f.write(4, |_, _, c| c["schema"] = 0.into())?;
     assert_eq!(
         refresh(&repo).unwrap_err().to_string(),

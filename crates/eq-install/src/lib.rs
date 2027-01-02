@@ -116,6 +116,10 @@ pub struct Entry {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Selection {
+    /// Server owner resolved from the manifest. Never infer this from a file name
+    /// or accept it from an imported selection.
+    #[serde(skip)]
+    pub server_component: Option<String>,
     pub revision: String,
     pub generation: String,
     pub files: Vec<Entry>,

@@ -1,6 +1,6 @@
 //! A named cursor is an optional cached source. No manifest path here
 //! authorizes writes to individual installed UI skins.
-use super::{Entry, Kind, Manifest, p99_version, validate_path, validate_publisher_url};
+use super::{Entry, Kind, Manifest, validate_path, validate_publisher_url};
 use anyhow::{Context, Result, ensure};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -82,7 +82,7 @@ pub(super) fn validate(doc: &Manifest) -> Result<BTreeSet<String>> {
             !c.graphics
                 && !c.overlay
                 && !c.default
-                && !p99_version(&c.id)
+                && !doc.server_layer(&c.id)
                 && c.requires.is_empty()
                 && c.overrides.is_empty()
                 && c.map_for.is_none()
