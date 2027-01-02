@@ -44,6 +44,24 @@ fn combine_restore_and_detect() -> Result<()> {
     for f in doc["files"].as_array_mut().unwrap() {
         f.as_object_mut().unwrap().remove("kind");
     }
+    // Pausing a pack, or only its replacement, drops the add-on's recipe for it.
+    // The recipe for the stock archive and the rest of the list stay.
+    for id in ["hd", "replacement-world"] {
+        for (key, value) in [("enabled", json!(false)), ("needs", json!(["new"]))] {
+            let mut off = doc.clone();
+            off["sections"] =
+                json!([{"id":"addons","label":"Add-ons","choice":"many","entries":["lights"]}]);
+            let list = off["components"].as_array_mut().unwrap();
+            list.iter_mut().find(|c| c["id"] == id).unwrap()[key] = value;
+            let mut bytes = serde_json::to_vec(&off)?;
+            let found = manifest::resolve(&bytes, "native", &["lights".into()])?;
+            assert!(found.files.iter().any(|f| f.component == "lights"));
+            // A recipe for bytes that nothing declares is still an error.
+            off["compositions"][1]["base_sha256"] = "0".repeat(64).into();
+            bytes = serde_json::to_vec(&off)?;
+            assert!(manifest::resolve(&bytes, "native", &[]).is_err());
+        }
+    }
     let bytes = serde_json::to_vec(&doc)?;
     let dir = tempfile::tempdir()?;
     let target = Root::open(dir.path())?;

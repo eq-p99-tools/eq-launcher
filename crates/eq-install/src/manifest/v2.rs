@@ -831,16 +831,34 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Manifest> {
     // A recipe for a disabled base is unusable too. Keep genuine
     // references to nonexistent assets subject to normal validation.
     if !layout.unavailable.is_empty() && !compositions.is_empty() {
+        let available = |id: &String| !layout.unavailable.contains_key(id);
+        let replaced: BTreeSet<_> = d
+            .components
+            .iter()
+            .filter(|c| available(&c.id))
+            .filter_map(|c| c.replaces.as_ref())
+            .collect();
         let mut bases = BTreeMap::new();
         for f in &files {
-            if f.kind == Kind::Required
-                && !matches!(layout.roles.get(&f.component), Some(EntryType::ServerLayer))
-            {
-                *bases.entry((&f.path, &f.sha256)).or_insert(false) |=
-                    !layout.unavailable.contains_key(&f.component);
-            }
+            // A replacement takes its archive from the native pack's folder.
+            let native = f.path.strip_prefix("graphics/packs/").and_then(|p| {
+                p.strip_prefix(f.component.as_str())
+                    .and_then(|p| p.strip_prefix('/'))
+            });
+            let (path, usable) = match native {
+                Some(path) => (path, replaced.contains(&f.component)),
+                None if f.kind == Kind::Required
+                    && !matches!(layout.roles.get(&f.component), Some(EntryType::ServerLayer)) =>
+                {
+                    (f.path.as_str(), true)
+                }
+                None => continue,
+            };
+            *bases.entry((path, f.sha256.as_str())).or_insert(false) |=
+                usable && available(&f.component);
         }
-        compositions.retain(|c| bases.get(&(&c.archive, &c.base_sha256)) != Some(&false));
+        compositions
+            .retain(|c| bases.get(&(c.archive.as_str(), c.base_sha256.as_str())) != Some(&false));
     }
     // Retain known inactive paths as exclusions only. An active owner for
     // the same path still supplies its own validated record.
@@ -996,23 +1014,20 @@ impl ClientRow {
     }
 }
 impl Layout {
-    pub fn clients(&self) -> Option<ClientRow> {
-        let row = self
-            .rows
-            .iter()
-            .find(|r| r.page == Page::Play && r.choice == Mode::One)?;
-        if self.unavailable.contains_key(&row.id) {
+    /// Without a readable Play row, use the built-in one. It must still not
+    /// offer a paused MA Client.
+    pub fn clients(&self) -> ClientRow {
+        let Some(row) = self.rows.iter().find(|r| {
+            r.page == Page::Play && r.choice == Mode::One && !self.unavailable.contains_key(&r.id)
+        }) else {
             let mut fallback = ClientRow::default();
-            if self
-                .items
-                .get("ma")
-                .is_some_and(|item| item.action.is_some())
+            if self.items.get("ma").is_some_and(|i| i.action.is_some())
                 && self.unavailable.get("ma") == Some(&Reason::Paused)
             {
                 fallback.actions[1] = ClientAction::MaUnavailable(Reason::Paused.label());
             }
-            return Some(fallback);
-        }
+            return fallback;
+        };
         let mut actions: Vec<_> = row
             .entries
             .iter()
@@ -1035,7 +1050,7 @@ impl Layout {
         if !actions.contains(&ClientAction::Titanium) {
             actions.insert(0, ClientAction::Titanium);
         }
-        Some(ClientRow::new(&row.id, &row.label, actions))
+        ClientRow::new(&row.id, &row.label, actions)
     }
     pub fn sections(&self, options: &[Choice], profile: &str, client: Client) -> Vec<Section> {
         let (name, protected) = match client {
@@ -1144,10 +1159,7 @@ mod tests {
         v["components"][5]["enabled"] = false.into();
         let doc = parse(&v)?;
         let layout = doc.section_data();
-        assert_eq!(
-            layout.clients().unwrap().actions,
-            ClientRow::default().actions
-        );
+        assert_eq!(layout.clients().actions, ClientRow::default().actions);
         let profile = "zone-and-pack-audit";
         let rows = layout.sections(&doc.choices(profile)?, profile, Client::Unbound);
         assert!(!rows.iter().any(|r| r.key == "skins"));
@@ -1168,7 +1180,7 @@ mod tests {
         v["items"][1]["source"] = "other".into();
         let doc = parse(&v)?;
         assert_eq!(
-            doc.section_data().clients().unwrap().actions,
+            doc.section_data().clients().actions,
             [
                 ClientAction::Titanium,
                 ClientAction::MaUnavailable("Needs a newer launcher")
@@ -1225,10 +1237,7 @@ mod tests {
         v["components"][0]["enabled"] = false.into();
         let doc = parse(&v)?;
         let layout = doc.section_data();
-        assert_eq!(
-            layout.clients().unwrap().actions,
-            ClientRow::default().actions
-        );
+        assert_eq!(layout.clients().actions, ClientRow::default().actions);
         assert!(
             !doc.choices("zone-and-pack-audit")?
                 .iter()

@@ -79,7 +79,7 @@ enum ClientSelection {
 
 #[derive(Default)]
 pub struct Session {
-    pub(super) client_section: Option<eq_install::manifest::v2::ClientRow>,
+    pub(super) client_section: eq_install::manifest::v2::ClientRow,
     pub visible: bool,
     pub(super) downloads: Downloads,
     pub(super) checking_ma: bool,
@@ -490,7 +490,7 @@ impl Session {
 
     fn client_ui(&mut self, ui: &mut Ui) {
         use eq_install::manifest::v2::ClientAction;
-        let row = self.client_section.clone().unwrap_or_default();
+        let row = self.client_section.clone();
         field(ui, &row.section.label, |ui| {
             ui.horizontal_wrapped(|ui| {
                 for &index in &row.section.entries {

@@ -33,7 +33,7 @@ fn refresh(v: &Value) -> Result<Catalog> {
         [("brewalls".into(), true)].into(),
     );
     app.accept_inventory(Bundle::test_only(), catalog(v)?, None, None)?;
-    let row = app.session.client_section.unwrap();
+    let row = app.session.client_section;
     assert!(row.actions.contains(&ClientAction::Titanium));
     let mut cat = app.catalog;
     cat.bind_client(root.path(), false);
@@ -336,7 +336,7 @@ fn titanium_is_local_and_ma_respects_its_pause() -> Result<()> {
         v["items"][0]["enabled"] = false.into();
         v["items"][1]["enabled"] = (!paused).into();
         let cat = refresh(&v)?;
-        let actions = cat.layout.clients().unwrap().actions;
+        let actions = cat.layout.clients().actions;
         assert_eq!(
             actions,
             [
@@ -348,6 +348,26 @@ fn titanium_is_local_and_ma_respects_its_pause() -> Result<()> {
                 }
             ]
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_paused_ma_client_stays_paused_without_a_readable_play_row() -> Result<()> {
+    for change in [
+        json!({"needs":["new"]}),
+        json!({"page":"home"}),
+        json!({"choice":"grid"}),
+    ] {
+        let mut v = fixture();
+        v["items"][1]["enabled"] = false.into();
+        let play = v["sections"][0].as_object_mut().unwrap();
+        play.extend(change.as_object().unwrap().clone());
+        let paused = [
+            ClientAction::Titanium,
+            ClientAction::MaUnavailable("Paused"),
+        ];
+        assert_eq!(refresh(&v)?.layout.clients().actions, paused);
     }
     Ok(())
 }
@@ -391,7 +411,6 @@ fn missing_sections_do_not_recreate_the_old_layout() -> Result<()> {
     assert!(
         cat.layout
             .clients()
-            .unwrap_or_default()
             .actions
             .contains(&ClientAction::Titanium)
     );
