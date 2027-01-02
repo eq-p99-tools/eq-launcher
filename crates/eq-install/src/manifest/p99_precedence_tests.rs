@@ -49,7 +49,13 @@ fn server_wins_stock_and_pack_in_any_order() -> Result<()> {
                 );
                 let switches = texture_changes(&raw, "legacy", &extras)?;
                 assert_eq!(switches.len(), 1);
-                assert_eq!(switches[0].desired, files[1]);
+                // The inventory retains the replacement ID. The switch uses
+                // the declared pack as cache owner for exactly those bytes.
+                let mut expected = files[1].clone();
+                if !extras.is_empty() {
+                    expected.component = "bright".into();
+                }
+                assert_eq!(switches[0].desired, expected);
             }
             doc["files"].as_array_mut().unwrap().reverse();
             doc["components"].as_array_mut().unwrap().reverse();

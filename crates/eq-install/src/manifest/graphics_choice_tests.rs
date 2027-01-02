@@ -43,7 +43,7 @@ fn original_rejects_distinct_packs_even_on_disjoint_paths() {
     let switch = super::texture_changes(&disjoint, "legacy", &["legacy-dark".into()]).unwrap();
     assert_eq!(switch.len(), 2);
     assert_eq!(switch[0].desired, switch[0].original);
-    assert_eq!(switch[1].desired.component, "legacy-dark");
+    assert_eq!(switch[1].desired.component, "dark");
 
     let components = doc["components"].as_array_mut().unwrap();
     let bright = components

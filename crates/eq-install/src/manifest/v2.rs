@@ -4,6 +4,7 @@ use super::*;
 use sections::{ChoiceKind, Client, EntryType, Presentation, Section, SectionId};
 
 mod unique;
+pub(crate) use unique::Unique;
 type Extra = BTreeMap<String, serde::de::IgnoredAny>;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -42,24 +43,27 @@ pub(super) fn enabled() -> bool {
     true
 }
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Document {
+    #[serde(flatten)]
+    extensions: Extensions,
     schema: u32,
     revision: String,
     generation: String,
-    profiles: Vec<Profile>,
+    profiles: Vec<serde_json::Value>,
+    #[serde(deserialize_with = "components")]
     components: Vec<Component>,
     #[serde(default)]
-    items: Vec<Program>,
+    items: Vec<serde_json::Value>,
     #[serde(default)]
-    sections: Vec<Row>,
+    sections: Vec<serde_json::Value>,
     #[serde(default)]
     compositions: Vec<Composition>,
-    files: Vec<File>,
+    files: Vec<serde_json::Value>,
 }
 #[derive(Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct File {
+    #[serde(flatten, skip_serializing)]
+    pub(crate) extra: Extra,
     pub path: String,
     pub component: String,
     pub size: u64,
@@ -223,6 +227,7 @@ pub struct Layout {
     items: BTreeMap<String, Item>,
     unavailable: BTreeMap<String, Reason>,
     publication_errors: Vec<String>,
+    conditions: Vec<(String, String, bool)>,
     pub(super) roles: BTreeMap<String, EntryType>,
 }
 fn label_ok(l: &str) -> bool {
@@ -240,6 +245,12 @@ impl Layout {
         self.report_fields(id, &ext.extra);
         let mut unsupported = !ext.needs.is_empty();
         for (n, rule) in rules.iter().enumerate() {
+            if let Some(client) = &rule.client {
+                self.conditions.push((id.into(), client.clone(), true));
+            }
+            if let Some(profile) = &rule.profile {
+                self.conditions.push((id.into(), profile.clone(), false));
+            }
             self.report_fields(&format!("{id}.when[{n}]"), &rule.extensions.extra);
             unsupported |= !rule.extensions.extra.is_empty()
                 || !rule.extensions.needs.is_empty()
@@ -334,11 +345,14 @@ impl Layout {
                 maps |= matches!(self.roles.get(id), Some(EntryType::MapPack));
                 graphics |= matches!(self.roles.get(id), Some(EntryType::GraphicsPack { .. }));
             }
+            if self.unavailable.contains_key(&row.id) {
+                continue;
+            }
             ensure!(!(maps && graphics), "Separate maps and graphics");
             if maps || graphics {
                 ensure!(row.page == Page::Files, "Pack outside Files");
             }
-            if row.page != Page::Files || self.unavailable.contains_key(&row.id) {
+            if row.page != Page::Files {
                 continue;
             }
             for p in profiles {
@@ -439,19 +453,105 @@ impl Component {
     }
 }
 
+fn needs_upgrade(value: &serde_json::Value) -> bool {
+    value
+        .get("needs")
+        .is_some_and(|n| n.as_array().is_some_and(|a| !a.is_empty()))
+}
+
+// Future kinds own their own payload (including fields named "package" or
+// "for"). Read only the shared identity and dependency contract for them.
+fn components<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Vec<Component>, D::Error> {
+    use serde::de::Error;
+    Vec::<serde_json::Value>::deserialize(d)?
+        .into_iter()
+        .map(|mut raw| {
+            let role = Role::deserialize(&raw["type"]).map_err(D::Error::custom)?;
+            if role == Role::Unknown
+                || (role == Role::ServerLayer && raw["server"].as_str().is_some_and(|s| s != "p99"))
+            {
+                let fields = raw
+                    .as_object_mut()
+                    .ok_or_else(|| D::Error::custom("Expected component"))?;
+                fields.retain(|key, _| matches!(key.as_str(), "id" | "requires" | "label"));
+                fields.insert("type".into(), "unknown".into());
+            } else if needs_upgrade(&raw) && role != Role::ServerLayer {
+                // Keep ownership, paths, and dependency checks on known kinds.
+                raw.as_object_mut().unwrap().retain(|key, _| {
+                    matches!(
+                        key.as_str(),
+                        "type"
+                            | "id"
+                            | "needs"
+                            | "requires"
+                            | "overrides"
+                            | "stock"
+                            | "for"
+                            | "map_for"
+                            | "label"
+                    )
+                });
+            }
+            serde_json::from_value(raw).map_err(D::Error::custom)
+        })
+        .collect()
+}
+
+fn profiles(
+    raw: Vec<serde_json::Value>,
+    generation: &str,
+    layout: &mut Layout,
+) -> Result<Vec<Profile>> {
+    let mut profiles = vec![];
+    let mut seen = BTreeSet::new();
+    for v in raw {
+        let id = v["id"].as_str().context("Missing profile ID")?;
+        ensure!(
+            valid_id(id) && seen.insert(id.to_owned()),
+            "Invalid or duplicate profile {id}"
+        );
+        let compatible = match v["server"].as_str().context("Missing server")? {
+            "p99" => generation == "titanium",
+            "quarm" | "takp" => generation == "takp",
+            "eqemu" => matches!(generation, "titanium" | "rof2"),
+            _ => false,
+        };
+        if !compatible
+            || !matches!(
+                v["executable"].as_str().context("Missing executable")?,
+                "native" | "original"
+            )
+            || needs_upgrade(&v)
+        {
+            layout
+                .publication_errors
+                .push(format!("Unsupported profile {id}"));
+            continue;
+        }
+        let p: Profile = serde_json::from_value(v)?;
+        layout.report_fields(&p.id, &p.extensions.extra);
+        profiles.push(p);
+    }
+    Ok(profiles)
+}
+
 pub(super) fn parse(bytes: &[u8]) -> Result<Manifest> {
-    serde_json::from_slice::<unique::Unique>(bytes)?;
+    serde_json::from_slice::<Unique>(bytes)?;
     let mut d: Document = serde_json::from_slice(bytes).context(Unsupported)?;
-    ensure!(d.schema == 2, Unsupported);
+    ensure!(d.schema == 2 && d.extensions.needs.is_empty(), Unsupported);
     ensure!(
         d.sections.len() <= 128 && d.components.len() <= 4096 && d.items.len() <= 256,
         "Inventory too large"
     );
     let mut layout = Layout::default();
+    layout.report_fields("manifest", &d.extensions.extra);
+    let mut profiles = profiles(d.profiles, &d.generation, &mut layout)?;
     // Dependencies remain strict even for an unavailable component.
     let ids = d.components.iter().map(|c| &c.id).collect();
     Manifest::validate_graph(&d.components, &ids)?;
-    for p in &d.profiles {
+    for p in &profiles {
         let mut seen = BTreeSet::new();
         for id in p.components.iter().chain(&p.optional) {
             ensure!(
@@ -493,6 +593,11 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Manifest> {
                 "Invalid server layer"
             );
             server = true;
+            if c.id != format!("p99-v{version}") {
+                layout
+                    .publication_errors
+                    .push(format!("Expected p99-v{version} for server layer {}", c.id));
+            }
             if let Some(pkg) = c.package.take() {
                 p99 = Some(P99Release {
                     version,
@@ -506,7 +611,23 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Manifest> {
         }
         layout.roles.insert(c.id.clone(), role);
     }
-    for item in d.items {
+    for raw in d.items {
+        let kind = ProgramType::deserialize(&raw["type"])?;
+        if matches!(kind, ProgramType::Unknown) || needs_upgrade(&raw) {
+            let id = raw["id"].as_str().context("Missing item ID")?;
+            layout.upgrade(id);
+            let action = matches!(kind, ProgramType::Client)
+                .then_some(ClientAction::Unavailable(Reason::Upgrade.label()));
+            layout.item(
+                id,
+                raw["label"].as_str().unwrap_or(id),
+                vec![],
+                true,
+                action,
+            )?;
+            continue;
+        }
+        let item: Program = serde_json::from_value(raw)?;
         if layout.unsupported(&item.id, &item.extensions, &item.when) {
             layout.upgrade(&item.id);
         }
@@ -523,20 +644,50 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Manifest> {
         };
         layout.item(&item.id, &item.label, item.when, item.enabled, action)?;
     }
-    for row in d.sections {
+    for mut raw in d.sections {
+        if needs_upgrade(&raw)
+            || raw.get("page").is_some_and(|p| {
+                p.as_str()
+                    .is_some_and(|s| !matches!(s, "play" | "files" | "tools"))
+            })
+        {
+            let fields = raw.as_object_mut().context("Expected section")?;
+            fields.retain(|k, _| matches!(k.as_str(), "entries" | "id" | "label"));
+            fields.insert("choice".into(), "unknown".into());
+        }
+        let row: Row = serde_json::from_value(raw)?;
+        if row.view == View::Unknown {
+            layout
+                .publication_errors
+                .push(format!("Unknown view for {}", row.id));
+        }
         if layout.unsupported(&row.id, &row.extensions, &row.when)
             || row.page == Page::Unknown
-            || row.view == View::Unknown
             || row.choice == Mode::Unknown
         {
             layout.upgrade(&row.id);
             for id in &row.entries {
-                layout.unavailable.insert(id.clone(), Reason::Upgrade);
+                layout
+                    .unavailable
+                    .entry(id.clone())
+                    .or_insert(Reason::Upgrade);
             }
         }
         layout.rows.push(row);
     }
-    layout.validate(&d.profiles)?;
+    for (owner, value, is_client) in &layout.conditions {
+        let valid = if *is_client {
+            value == "none" || layout.items.get(value).is_some_and(|i| i.action.is_some())
+        } else {
+            profiles.iter().any(|p| p.id == *value)
+        };
+        if !valid {
+            layout
+                .publication_errors
+                .push(format!("Unknown condition {value} for {owner}"));
+        }
+    }
+    layout.validate(&profiles)?;
     for c in &d.components {
         if let Some(base) = &c.replaces
             && !layout.unavailable.contains_key(base)
@@ -550,26 +701,36 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Manifest> {
             );
         }
     }
+    let index: BTreeMap<_, _> = d.components.iter().map(|c| (c.id.as_str(), c)).collect();
+    let mut files = Vec::new();
+    for raw in d.files {
+        let owner = raw["component"].as_str().context("Missing file owner")?;
+        let component = index.get(owner).context("Unknown file owner")?;
+        if component.role == Role::Unknown {
+            continue;
+        }
+        let f: File = serde_json::from_value(raw)?;
+        ensure!(valid_pin(&f.sha256), "Invalid SHA-256");
+        validate_path(&f.path)?;
+        ensure!(
+            !f.extra.contains_key("kind"),
+            "File kind is derived from the component"
+        );
+        if !f.extra.is_empty() {
+            layout.report_fields(&f.path, &f.extra);
+            layout.upgrade(&f.component);
+        }
+        files.push(component.entry(f)?);
+    }
     layout.propagate(&d.components);
+    files.retain(|f| !layout.unavailable.contains_key(&f.component));
     if let Some(release) = &mut p99 {
         release.enabled &= !d
             .components
             .iter()
             .any(|c| c.role == Role::ServerLayer && layout.unavailable.contains_key(&c.id));
     }
-    let index: BTreeMap<_, _> = d.components.iter().map(|c| (&c.id, c)).collect();
-    let mut files = Vec::new();
-    for f in d.files {
-        let component = index.get(&f.component).context("Unknown file owner")?;
-        ensure!(valid_pin(&f.sha256), "Invalid SHA-256");
-        if component.role == Role::Unknown {
-            continue;
-        }
-        if !layout.unavailable.contains_key(&f.component) {
-            files.push(component.entry(f)?);
-        }
-    }
-    d.profiles.retain(|p| {
+    profiles.retain(|p| {
         !p.components
             .iter()
             .any(|id| layout.unavailable.contains_key(id))
@@ -582,7 +743,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Manifest> {
         .flat_map(|r| r.entries.iter().map(String::as_str))
         .collect();
     let mut unlisted = BTreeSet::new();
-    for p in &mut d.profiles {
+    for p in &mut profiles {
         p.optional.retain(|id| {
             if layout.unavailable.contains_key(id) {
                 return false;
@@ -607,7 +768,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Manifest> {
         revision: d.revision,
         generation: d.generation,
         components: d.components,
-        profiles: d.profiles,
+        profiles,
         files,
         compositions: d.compositions,
         p99,
@@ -696,13 +857,25 @@ impl Layout {
             .iter()
             .find(|r| r.page == Page::Play && r.choice == Mode::One)?;
         if self.unavailable.contains_key(&row.id) {
-            return Some(ClientRow::default());
+            let mut fallback = ClientRow::default();
+            if self
+                .items
+                .get("ma")
+                .is_some_and(|item| item.action.is_some())
+                && self.unavailable.get("ma") == Some(&Reason::Paused)
+            {
+                fallback.actions[1] = ClientAction::Unavailable(Reason::Paused.label());
+            }
+            return Some(fallback);
         }
-        let actions: Vec<_> = row
+        let mut actions: Vec<_> = row
             .entries
             .iter()
             .filter_map(|id| {
                 let action = self.items[id].action?;
+                if id == "titanium" {
+                    return Some(ClientAction::Titanium);
+                }
                 Some(if let Some(reason) = self.unavailable.get(id) {
                     ClientAction::Unavailable(reason.label())
                 } else {
@@ -711,7 +884,7 @@ impl Layout {
             })
             .collect();
         if !actions.contains(&ClientAction::Titanium) {
-            return Some(ClientRow::default());
+            actions.insert(0, ClientAction::Titanium);
         }
         Some(ClientRow::new(&row.id, &row.label, actions))
     }
@@ -794,6 +967,7 @@ impl Layout {
 impl From<&Entry> for File {
     fn from(e: &Entry) -> Self {
         Self {
+            extra: Extra::new(),
             path: e.path.clone(),
             component: e.component.clone(),
             size: e.size,
@@ -877,7 +1051,7 @@ mod tests {
         }
         let mut v = sample();
         v["files"][0]["extra"] = true.into();
-        assert!(parse(&v).is_err());
+        assert!(parse(&v)?.check_publication().is_err());
         let mut v = sample();
         v["components"][0]["type"] = "future".into();
         v["components"][0]["requires"] = json!(["missing"]);

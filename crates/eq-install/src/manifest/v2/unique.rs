@@ -2,7 +2,7 @@
 //! would silently accept two different values for one field.
 use serde::Deserialize;
 use std::collections::BTreeSet;
-pub(super) struct Unique;
+pub(crate) struct Unique;
 impl<'de> Deserialize<'de> for Unique {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
         d.deserialize_any(Unique)

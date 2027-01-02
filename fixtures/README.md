@@ -25,10 +25,11 @@ $demo = Get-Content -LiteralPath fixtures/demo.json -Raw | ConvertFrom-Json
 $root = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 $donor = Join-Path $root donor
 $target = Join-Path $root target
+$replacements = $demo.components | Where-Object type -eq 'graphics_replacement'
 foreach ($file in $demo.files) {
     # Original-client variants reuse the corresponding native pack bytes.
     # Leave the donor's root demo.dds at stock.
-    if ($file.component.StartsWith('legacy-')) { continue }
+    if ($file.component -in $replacements.id) { continue }
     $path = Join-Path $donor $file.path
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
     [IO.File]::WriteAllText($path, $file.path, [Text.Encoding]::ASCII)
@@ -128,7 +129,7 @@ For example, `graphics/packs/bright/forest.s3d/tree.bmp` refers to a texture
 in one particular archive. MA Client controls pack selection. UI skins
 remain separate under `uifiles/`.
 
-For whole S3D archives, declare the `legacy-<id>` component and its stock
+For whole S3D archives, declare a `graphics_replacement` with `for` set to the native pack ID. Declare its stock
 dependencies and overrides in the original-client profile. List each
 pack file just once in the named folder. The launcher derives a Titanium
 replacement when a declared stock component owns the same root path.
@@ -139,7 +140,7 @@ and explicitly require and override its base component. In `classic-original`,
 `legacy-eq-classic-hd` and `legacy-highres-4x-hd` each override
 `stock-texture` at `demo.dds`. The selected pack determines the expected
 bytes at that path. Its cached variant lives at `graphics/packs/<id>/<rel>`,
-where `<id>` omits the `legacy-` prefix and `<rel>` is the original asset
+where `<id>` is the declared `for` value and `<rel>` is the original asset
 path. The stock backup belongs at `.eq-launcher-graphics/original/<rel>`.
 For example, the Highres variant uses `graphics/packs/highres-4x-hd/demo.dds`
 and the stock backup uses `.eq-launcher-graphics/original/demo.dds`.

@@ -39,8 +39,9 @@ struct Manifest {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Profile {
+    #[serde(flatten)]
+    extensions: v2::Extensions,
     id: String,
     label: Option<String>,
     server: String,
@@ -253,15 +254,8 @@ pub(crate) fn graphics_profile(json: &[u8], server: Option<&str>) -> Result<Stri
     Ok(profile.id)
 }
 
-/// Legacy overrides and their native counterparts share a pack directory.
-impl Entry {
-    pub fn graphics_pack_id(&self) -> &str {
-        self.component
-            .strip_prefix("legacy-")
-            .unwrap_or(&self.component)
-    }
-}
-
+/// A switch uses the native pack ID for cache entries and the switch journal.
+/// Profile choices and installation inventories retain the component IDs.
 #[derive(Clone, Debug)]
 pub struct TextureChange {
     pub original: Entry,
@@ -362,10 +356,23 @@ pub fn texture_changes(
             "No verified graphics replacement for {}",
             original.path
         );
+        // Resolve the declared link while the manifest is still available.
+        // Stock files must never be assigned to a replacement pack.
+        let mapped = |mut e: Entry| -> Result<Entry> {
+            if e != original {
+                e.component = native_id(&doc.layout, &e.component)
+                    .context("Missing graphics replacement source")?
+                    .to_owned();
+            }
+            Ok(e)
+        };
         changes.push(TextureChange {
+            desired: mapped(next.clone())?,
+            variants: alternatives
+                .into_iter()
+                .map(mapped)
+                .collect::<Result<_>>()?,
             original,
-            desired: next.clone(),
-            variants: alternatives,
         });
     }
     ensure!(
@@ -620,7 +627,10 @@ fn project_archives(
             || entry.kind != Kind::Skin
             || !mirror.overrides.iter().any(|owner| {
                 !graphics.contains_key(owner.as_str())
-                    && !p99_version(owner)
+                    && !matches!(
+                        layout.roles.get(owner),
+                        Some(sections::EntryType::ServerLayer)
+                    )
                     && roots.contains_key(&(path, owner.as_str()))
             })
         {
@@ -744,22 +754,6 @@ impl Manifest {
                 valid_id(&p.id) && names.insert(&p.id),
                 "invalid or duplicate profile {:?}",
                 p.id
-            );
-            ensure!(
-                matches!(p.executable.as_str(), "native" | "original"),
-                "unsupported executable"
-            );
-            let compatible = match p.server.as_str() {
-                "p99" => doc.generation == "titanium",
-                "quarm" | "takp" => doc.generation == "takp",
-                "eqemu" => matches!(doc.generation.as_str(), "titanium" | "rof2"),
-                _ => false,
-            };
-            ensure!(
-                compatible,
-                "incompatible server {} for generation {}",
-                p.server,
-                doc.generation
             );
             ensure!(!p.components.is_empty(), "empty profile {}", p.id);
         }
@@ -1378,7 +1372,8 @@ mod tests {
         }
         let mut doc = demo();
         doc["unknown"] = json!(1);
-        assert!(check(&doc, &[]).is_err());
+        let parsed = Parsed::parse(&serde_json::to_vec(&doc).unwrap()).unwrap();
+        assert!(parsed.check_publication().is_err());
     }
 }
 

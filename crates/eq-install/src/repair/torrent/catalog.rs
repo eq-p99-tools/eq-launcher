@@ -170,24 +170,27 @@ pub fn parse(bytes: &[u8]) -> Result<Catalog> {
 pub fn published(manifest: &crate::manifest::Parsed, bytes: &[u8]) -> Result<Catalog> {
     use crate::manifest::v2::{File, Unsupported};
     ensure!(bytes.len() <= MAX_BYTES, "Oversized repair catalog");
-    let doc: Document<File> = serde_json::from_slice(bytes).context(Unsupported)?;
+    serde_json::from_slice::<crate::manifest::v2::Unique>(bytes)?;
+    let doc: Document<serde_json::Value> = serde_json::from_slice(bytes).context(Unsupported)?;
     ensure!(doc.schema == 2, Unsupported);
     ensure!((1..=256).contains(&doc.layers.len()), "Invalid layer count");
     manifest.check_download_owners()?;
     let entries = manifest.inventory();
     let mut layers = Vec::new();
     for layer in doc.layers {
-        if layer
-            .files
-            .iter()
-            .any(|f| manifest.unavailable(&f.component))
-        {
+        if layer.files.iter().any(|f| {
+            f["component"]
+                .as_str()
+                .is_some_and(|id| manifest.unavailable(id))
+        }) {
             continue;
         }
         let files = layer
             .files
             .into_iter()
-            .map(|f| {
+            .map(|raw| {
+                let f: File = serde_json::from_value(raw)?;
+                ensure!(f.extra.is_empty(), "Unknown catalog file field");
                 let e = entries
                     .get(&(f.component.as_str(), f.path.as_str()))
                     .context("Unknown catalog entry")?;

@@ -1,5 +1,5 @@
-//! Contract captured before the section refactor. Use EQ_SECTION_MANIFEST for
-//! an offline copy of titanium-packs-13. Only synthetic inventories live in git.
+//! Contract captured before the section refactor. Set EQ_STAGED_DATA to the parent
+//! of v2/ for the offline titanium-packs-13 comparison. Only synthetic inventories live in git.
 use super::*;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fmt::Write};

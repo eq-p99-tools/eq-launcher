@@ -1019,7 +1019,7 @@ fn p99_wins_scans_switches_restores_and_stale_graphics_approvals() -> Result<()>
     stock.generation = "titanium".into();
     let original = stock.files[0].clone();
     let mut variant = original.clone();
-    variant.component = "legacy-bright".into();
+    variant.component = "bright".into();
     fs::write(f.donor.join("zone.s3d"), b"new")?;
     variant.sha256 = hash_file(&f.donor.join("zone.s3d"), &control())?;
     let mut switch = crate::manifest::TextureChange {

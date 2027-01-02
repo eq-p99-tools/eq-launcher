@@ -126,8 +126,13 @@ fn manifest_cannot_override_a_torrent_tracker() -> Result<()> {
     f.write(1, |_, m, _| {
         m["tracker"] = json!("https://alternate.example.org/announce")
     })?;
-    assert!(repo.update(Settings::default(), &control()).is_err());
-    assert!(!repo.path().exists());
+    let release = repo.update(Settings::default(), &control())?;
+    // Future top-level metadata cannot configure a tracker. Publishers must
+    // still see the unknown key before signing a release.
+    let err = manifest::Parsed::parse(release.manifest())?
+        .check_publication()
+        .unwrap_err();
+    assert!(err.to_string().contains("manifest.tracker"));
     f.publish(2)?;
     assert_eq!(refresh(&repo)?.version(), 2);
     Ok(())

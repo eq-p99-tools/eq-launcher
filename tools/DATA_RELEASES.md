@@ -13,8 +13,14 @@ Local play remains available.
 
 The publisher rejects unknown fields. A future publisher adding a restriction
 must include its feature name in the item's or section's `needs` array.
-Readers ignore additive metadata on items and sections. The envelope stays strict. They always reject duplicate
-keys and malformed file records, dependency graphs or P99 package fields.
+Readers ignore descriptive metadata on the manifest, profiles, items and
+sections. A top-level requirement applies to the whole list. An unsupported
+server or executable affects only the related profiles. Unknown views use
+standard controls. An unknown field on a file disables its component. Duplicate
+keys, invalid paths or checksums for known files, malformed dependency graphs
+and invalid P99 packages remain errors. Name the P99 layer `p99-v<version>`
+to match installed receipts. Use `for` to link a graphics replacement to its
+native pack, regardless of the replacement ID.
 
 Use `data_release` to validate the manifest and catalog before signing. It
 checks section membership, stock labels and Titanium pack controls. The catalog

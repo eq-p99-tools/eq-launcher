@@ -34,9 +34,9 @@ fn combine_restore_and_detect() -> Result<()> {
         "schema":2,"revision":"demo","generation":"titanium",
         "profiles":[
             {"id":"native","server":"eqemu","executable":"native","components":["base"],"optional":["hd","lights"]},
-            {"id":"legacy","server":"eqemu","executable":"original","components":["base"],"optional":["legacy-hd"]}],
+            {"id":"legacy","server":"eqemu","executable":"original","components":["base"],"optional":["replacement-world"]}],
         "components":[{"id":"base","type":"content"},{"id":"hd","type":"graphics_pack"},
-            {"id":"legacy-hd","type":"graphics_replacement","for":"hd","requires":["base"],"overrides":["base"]},
+            {"id":"replacement-world","type":"graphics_replacement","for":"hd","requires":["base"],"overrides":["base"]},
             {"id":"lights","type":"texture_addon"}],
         "files":[entry(archive,"base",Kind::Required,&stock),replacement,member],
         "compositions":[composition(&stock,&first),composition(&hd,&second)]

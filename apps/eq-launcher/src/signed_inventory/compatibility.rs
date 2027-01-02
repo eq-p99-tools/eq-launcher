@@ -44,7 +44,18 @@ fn refresh(v: &Value) -> Result<Catalog> {
         rows.iter()
             .any(|r| r.key == "content" && !r.entries.is_empty())
     );
-    let maps = rows.iter().find(|r| r.key == "map-packs").unwrap();
+    let (row, pack) = if v["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == "map-packs" && r["page"] == "packs")
+    {
+        assert!(!rows.iter().any(|r| r.key == "map-packs"));
+        ("skins", "skin-duxaui")
+    } else {
+        ("map-packs", "goods")
+    };
+    let available = rows.iter().find(|r| r.key == row).unwrap();
     if !cat.options.iter().any(|c| c.id == "brewalls") {
         assert!(!cat.extras.contains("brewalls"));
         assert!(
@@ -53,21 +64,21 @@ fn refresh(v: &Value) -> Result<Catalog> {
                 .all(|clicks| !clicks.contains_key("brewalls"))
         );
     }
-    let goods = *maps
+    let option = *available
         .entries
         .iter()
-        .find(|&&n| cat.options[n].id == "goods")
+        .find(|&&n| cat.options[n].id == pack)
         .unwrap();
-    cat.set_extra(goods, true);
+    cat.set_extra(option, true);
     let files = cat
         .selection()?
         .files
         .into_iter()
-        .filter(|f| f.component == "goods")
+        .filter(|f| f.component == pack)
         .collect::<Vec<_>>();
     assert!(!files.is_empty());
     let mut layers = vec![];
-    for (n, id) in ["future", "goods"].iter().enumerate() {
+    for (n, id) in ["future", pack].iter().enumerate() {
         let members = v["files"]
             .as_array()
             .unwrap()
@@ -213,5 +224,171 @@ fn removed_section_does_not_block_the_rest() -> Result<()> {
             .iter()
             .any(|r| r.key == "skins")
     );
+    Ok(())
+}
+
+fn verify_addition(v: &Value) -> Result<Catalog> {
+    let cat = refresh(v)?;
+    refused_by_publisher(v)?;
+    Ok(cat)
+}
+
+#[test]
+fn another_server_layer_is_isolated() -> Result<()> {
+    let mut v = fixture();
+    v["components"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"quarm-files","type":"server_layer","server":"quarm","version":1}));
+    verify_addition(&v)?;
+    Ok(())
+}
+
+#[test]
+fn future_profiles_do_not_displace_known_profiles() -> Result<()> {
+    for (field, value) in [
+        ("server", json!("quarm")),
+        ("executable", json!("steam")),
+        ("needs", json!(["new"])),
+    ] {
+        let mut v = fixture();
+        let mut p = v["profiles"][0].clone();
+        p["id"] = "another".into();
+        p[field] = value;
+        v["profiles"].as_array_mut().unwrap().push(p);
+        assert!(!verify_addition(&v)?.profiles.iter().any(|p| p == "another"));
+    }
+    Ok(())
+}
+
+#[test]
+fn profile_and_root_metadata_are_additive() -> Result<()> {
+    let mut v = fixture();
+    v["profiles"][0]["icon"] = "x".into();
+    assert_eq!(verify_addition(&v)?.profile, "zone-and-pack-audit");
+    let mut v = fixture();
+    v["news"] = json!([]);
+    verify_addition(&v)?;
+    v["needs"] = json!(["future"]);
+    assert!(catalog(&v).is_err());
+    Ok(())
+}
+
+#[test]
+fn future_page_skips_only_its_row() -> Result<()> {
+    let mut v = fixture();
+    v["sections"][2]["page"] = "packs".into();
+    verify_addition(&v)?;
+    Ok(())
+}
+
+#[test]
+fn new_view_uses_standard_controls() -> Result<()> {
+    let mut v = fixture();
+    v["sections"][3]["view"] = "grid".into();
+    let cat = verify_addition(&v)?;
+    let rows =
+        cat.layout
+            .as_ref()
+            .unwrap()
+            .sections(&cat.options, &cat.profile, cat.section_client());
+    let skins = rows.iter().find(|r| r.key == "skins").unwrap();
+    assert_eq!(
+        skins.presentation,
+        eq_install::manifest::sections::Presentation::Standard
+    );
+    assert!(!skins.entries.is_empty());
+    Ok(())
+}
+
+#[test]
+fn future_type_owns_its_package_links_and_files() -> Result<()> {
+    for extra in [
+        json!({"package":{"url":"x"}}),
+        json!({"for":"brewalls"}),
+        json!({"for":{"new":1}}),
+        json!({}),
+    ] {
+        let mut v = fixture();
+        let mut c = json!({"id":"future","type":"hologram"});
+        c.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        v["components"].as_array_mut().unwrap().push(c);
+        v["files"].as_array_mut().unwrap().push(json!({"component":"future","path":"x/y","size":2,"sha256":"a".repeat(64),"mode":"exec"}));
+        verify_addition(&v)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn new_file_field_disables_only_its_owner() -> Result<()> {
+    let mut v = fixture();
+    v["files"][0]["mode"] = "exec".into();
+    assert!(
+        !verify_addition(&v)?
+            .options
+            .iter()
+            .any(|o| o.id == "brewalls")
+    );
+    for (key, bad) in [
+        ("path", json!("../x")),
+        ("size", json!(-1)),
+        ("sha256", json!("bad")),
+    ] {
+        let mut broken = v.clone();
+        broken["files"][0][key] = bad;
+        assert!(catalog(&broken).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn titanium_is_local_and_ma_respects_its_pause() -> Result<()> {
+    for paused in [true, false] {
+        let mut v = fixture();
+        v["items"][0]["enabled"] = false.into();
+        v["items"][1]["enabled"] = (!paused).into();
+        let cat = refresh(&v)?;
+        let actions = cat.layout.unwrap().clients().unwrap().actions;
+        assert_eq!(
+            actions,
+            [
+                ClientAction::Titanium,
+                if paused {
+                    ClientAction::Unavailable("Paused")
+                } else {
+                    ClientAction::Ma
+                }
+            ]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn publisher_rejects_unmatched_conditions_and_noncanonical_p99() -> Result<()> {
+    for rule in [
+        json!({"client":"titanum","hidden":true}),
+        json!({"profile":"typo","hidden":true}),
+    ] {
+        let mut v = fixture();
+        v["sections"][0]["when"] = json!([rule]);
+        verify_addition(&v)?;
+    }
+    let mut v = fixture();
+    let layer = v["components"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|c| c["type"] == "server_layer")
+        .unwrap();
+    layer["version"] = 65.into();
+    refused_by_publisher(&v)?;
+    v["components"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"p99-v66","type":"server_layer","server":"p99","version":66}));
+    assert!(catalog(&v).is_err());
     Ok(())
 }

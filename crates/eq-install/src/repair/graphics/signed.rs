@@ -356,7 +356,7 @@ fn layer_plan(
                     .layers
                     .builds
                     .values()
-                    .any(|b| Some(b.base.graphics_pack_id()) == pack)),
+                    .any(|b| b.named_base && Some(b.base.component.as_str()) == pack)),
         "Graphics pack is unavailable for this installation"
     );
     Ok((plan, profile, archives))
@@ -366,7 +366,7 @@ fn selected_pack(archives: &[Archive]) -> Option<&str> {
     archives
         .iter()
         .find(|a| a.desired != a.stock && !overlay::generated(&a.desired))
-        .map(|a| a.desired.graphics_pack_id())
+        .map(|a| a.desired.component.as_str())
 }
 
 /// Read and verify a Titanium switch without creating any files.
@@ -429,7 +429,7 @@ fn preview_detected(
     check_cache(root)?;
     let (extras, overlays) = choices;
     let mut changes = manifest::texture_changes(bytes, profile, extras)?;
-    let layers = overlay::Layers::resolve(root, bytes, profile, extras, overlays, &mut changes)?;
+    let layers = overlay::Layers::resolve(root, bytes, profile, overlays, &mut changes)?;
     ensure!(!changes.is_empty(), "Missing graphics profile");
     let plan = preview_with_downloads(&root.path, donor, &changes, downloads, layers, control)?;
     let switching = plan
@@ -437,7 +437,6 @@ fn preview_detected(
         .iter()
         .map(|s| s.stock.path.as_str())
         .collect::<HashSet<_>>();
-    let mut selected_pack = None;
     let mut archives = Vec::with_capacity(changes.len());
     for change in changes {
         let path = change.original.path.as_str();
@@ -450,11 +449,9 @@ fn preview_detected(
         );
         single_link(&plan.target.path.join(path))?;
         if change.desired != change.original {
-            let id = change.desired.graphics_pack_id();
             ensure!(
                 overlay::generated(&change.desired)
-                    || (change.desired.component == format!("legacy-{id}")
-                        && selected_pack.get_or_insert_with(|| id.to_owned()) == id),
+                    || plan.layers.pack.as_ref() == Some(&change.desired.component),
                 "Conflicting graphics replacements"
             );
             // An already active replacement must still be reversible.

@@ -28,7 +28,7 @@ fn changes(stock: bool) -> Result<Vec<TextureChange>> {
                 "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
             );
             let variant = entry(
-                "legacy-light",
+                "light",
                 "cb8379ac2098aa165029e3938a51da0bcecfc008fd6795f401178647f96c5b34",
             );
             Ok(TextureChange {

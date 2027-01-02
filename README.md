@@ -177,7 +177,7 @@ build are untested. Partial media installs are unsupported.
 Setup and Play use the same P99 release entry in the trusted resource
 manifest. It supplies the version, download URL, file size and SHA-256.
 The [current release entry](https://github.com/eq-p99-tools/eq-launcher-data/blob/main/stable/v2/manifest.json)
-is the top-level `p99` object. A matching filename in the working directory
+uses the `server_layer` component for `p99` and its `package` object. A matching filename in the working directory
 takes precedence over downloading the selected version.
 Both sources must match the manifest before the launcher inspects the ZIP.
 New installations fetch the package only after you approve setup. The

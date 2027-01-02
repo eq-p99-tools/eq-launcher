@@ -452,3 +452,23 @@ fn last_pack_is_advisory_and_does_not_override_file_checks() -> Result<()> {
     assert!(preview().is_err());
     Ok(())
 }
+
+#[test]
+fn replacement_id_does_not_name_the_cache_or_receipt() -> Result<()> {
+    let (_dir, root, bytes) = setup(STOCK)?;
+    let manifest = String::from_utf8(bytes)?.replace("legacy-bright", "arbitrary-id");
+    let (plan, archives) = preview_profile(
+        &root.path,
+        None,
+        manifest.as_bytes(),
+        STOCK,
+        &["arbitrary-id".into()],
+        &control(),
+    )?;
+    apply(&plan, &control())?;
+    save_receipt(&root, &archives)?;
+    assert_eq!(active_pack(&root.path)?.as_deref(), Some("bright"));
+    assert_eq!(fs::read(root.path.join("a.s3d"))?, b"bbb");
+    assert!(!root.path.join("graphics/packs/arbitrary-id").exists());
+    Ok(())
+}
