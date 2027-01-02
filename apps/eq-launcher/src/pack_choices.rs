@@ -87,6 +87,19 @@ pub(super) fn cursor_swatch(
 }
 
 impl Catalog {
+    /// Keep the current client's own clicks for its next visit or a new list.
+    pub(super) fn remember_clicks(&mut self) {
+        if let Some(client) = &self.client {
+            let clicks = client
+                .touched
+                .iter()
+                .map(|id| (id.clone(), self.extras.contains(id)))
+                .collect();
+            self.remembered
+                .insert((client.root.clone(), client.ma), clicks);
+        }
+    }
+
     pub(super) fn bind_client(&mut self, root: &Path, ma: bool) {
         if self.name != torrents::NAME
             || self
@@ -96,14 +109,8 @@ impl Catalog {
         {
             return;
         }
+        self.remember_clicks();
         if let Some(previous) = &self.client {
-            let clicks = previous
-                .touched
-                .iter()
-                .map(|id| (id.clone(), self.extras.contains(id)))
-                .collect();
-            self.remembered
-                .insert((previous.root.clone(), previous.ma), clicks);
             // Carry Content and skins into a new folder, but do not carry
             // inferred selections from a scan of the previous folder.
             if let Some(found) = &previous.detected {
