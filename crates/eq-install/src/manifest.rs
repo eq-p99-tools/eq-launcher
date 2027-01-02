@@ -57,8 +57,9 @@ impl Profile {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Component {
+    #[serde(flatten)]
+    extensions: v2::Extensions,
     #[serde(rename = "type")]
     role: v2::Role,
     #[serde(default)]
@@ -729,7 +730,7 @@ impl Manifest {
                 component.id
             );
         }
-        doc.validate_graph(&ids)?;
+
         ensure!(!doc.profiles.is_empty(), "no profiles");
         let mut names = BTreeSet::new();
         for p in &doc.profiles {
@@ -761,14 +762,6 @@ impl Manifest {
                 doc.generation
             );
             ensure!(!p.components.is_empty(), "empty profile {}", p.id);
-            let mut seen = BTreeSet::new();
-            for id in p.components.iter().chain(&p.optional) {
-                ensure!(
-                    ids.contains(id) && seen.insert(id),
-                    "unknown or duplicate component {id} in profile {}",
-                    p.id
-                );
-            }
         }
         // A signed pack folder can also supply Titanium replacements, but
         // only for exact root destinations with a declared stock owner.
@@ -824,11 +817,11 @@ impl Manifest {
 
     // Process leaves before dependants. Neither graph checking nor resolution
     // depends on the call stack, even for deeply nested expansion dependencies.
-    fn validate_graph(&self, ids: &BTreeSet<&String>) -> Result<()> {
+    fn validate_graph(components: &[Component], ids: &BTreeSet<&String>) -> Result<()> {
         let mut remaining = BTreeMap::new();
         let mut dependants: BTreeMap<_, Vec<_>> = BTreeMap::new();
         let mut ready = Vec::new();
-        for component in &self.components {
+        for component in components {
             let mut seen = BTreeSet::new();
             for required in &component.requires {
                 ensure!(

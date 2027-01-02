@@ -163,8 +163,10 @@ label on Titanium. A client choice always uses a built-in program source.
 
 Each document covers one installation generation. The revision is an inventory
 identifier. Profile IDs, component IDs and revision use ASCII letters, digits,
-hyphens, underscores and periods. IDs are case sensitive. Unknown fields or
-schema versions fail validation.
+hyphens, underscores and periods. IDs are case sensitive. Publication rejects unknown fields and
+schema versions. Schema 2 readers ignore new descriptive fields, but a nonempty
+`needs` list or an unknown condition disables that item or row and its dependents.
+File records and the P99 package remain strict. Duplicate keys are invalid.
 
 - `generation` identifies the file family. Schema 2 recognizes `titanium`
   with `p99` or `eqemu`, `takp` with `quarm` or `takp`, and `rof2` with

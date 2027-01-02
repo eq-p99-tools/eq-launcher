@@ -248,6 +248,11 @@ impl Launcher {
                 next.conflict = next.selection().err().map(|e| e.to_string());
             }
             next.remembered = std::mem::take(&mut self.catalog.remembered);
+            let offered: std::collections::BTreeSet<_> =
+                next.options.iter().map(|c| &c.id).collect();
+            for clicks in next.remembered.values_mut() {
+                clicks.retain(|id, _| offered.contains(id));
+            }
             self.catalog = next;
             self.include_damaged = false;
         }
@@ -292,6 +297,9 @@ impl Launcher {
         }
     }
 }
+
+#[cfg(test)]
+mod compatibility;
 
 #[cfg(test)]
 mod tests {

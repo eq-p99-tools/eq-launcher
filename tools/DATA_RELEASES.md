@@ -5,7 +5,16 @@
 The launcher accepts schema 2 in `stable/v2/` on signed channel `stable-v2`.
 The index envelope keeps schema 1 and starts at version 10 or higher.
 Only this channel's cache and history can prove an installed pack is unchanged.
-An unsupported schema, type or field disables downloads. Local play remains available.
+An unsupported schema disables downloads. Within schema 2, unknown types,
+program sources, conditions and required features disable only the affected
+items or rows and their dependents. Keep independent downloads in separate
+torrent layers. A layer containing an unavailable item cannot be used.
+Local play remains available.
+
+The publisher rejects unknown fields. A future publisher adding a restriction
+must include its feature name in the item's or section's `needs` array.
+Readers ignore additive metadata on items and sections. The envelope stays strict. They always reject duplicate
+keys and malformed file records, dependency graphs or P99 package fields.
 
 Use `data_release` to validate the manifest and catalog before signing. It
 checks section membership, stock labels and Titanium pack controls. The catalog

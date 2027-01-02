@@ -177,7 +177,11 @@ pub fn published(manifest: &crate::manifest::Parsed, bytes: &[u8]) -> Result<Cat
     let entries = manifest.inventory();
     let mut layers = Vec::new();
     for layer in doc.layers {
-        if layer.files.iter().any(|f| manifest.paused(&f.component)) {
+        if layer
+            .files
+            .iter()
+            .any(|f| manifest.unavailable(&f.component))
+        {
             continue;
         }
         let files = layer
